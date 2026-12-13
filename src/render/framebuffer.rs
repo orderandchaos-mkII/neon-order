@@ -18,6 +18,8 @@ use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
+use crate::engine::deck::{delete_army, load_all_armies, save_army, ArmyDeck};
+use crate::engine::factions::{faction_transports, faction_units_in_tab};
 use crate::engine::formation::{plan_deploy_formation, plan_oriented_formation};
 use crate::engine::maps::{deploy_max_x, map_road_splines, MAPS};
 use crate::engine::math::{cos_256, sin_256, FP_SHIFT};
@@ -43,7 +45,7 @@ pub const MAX_FB_H: usize = 1440;
 
 pub const TOP_H: i32 = 28;
 pub const REPLAY_H: i32 = 28;
-pub const DOCK_H: i32 = 72;
+pub const DOCK_H: i32 = 96;
 
 // 2:1 Isometric Canvas Constants for 240x240 Square WARNO Battlefield (3840x3840 world px -> true 2:1 landscape diamond!)
 pub const ISO_ORIGIN_X: i32 = WORLD_H_PX; // 3840
@@ -304,20 +306,40 @@ pub struct UiLayout {
     pub inspector_rect: Rect,
     pub deck_rect: Rect,
     pub deck_btns: [Rect; 11],
+    pub tab_btns: [Rect; NUM_TABS],
+    pub callin_card_rects: [(Rect, u8); 8],
+    pub callin_card_cnt: usize,
     pub btn_formation: Rect,
-    pub controls_rect: Rect, // w == 0 if narrow tiled pane (< 1060px)
+    pub controls_rect: Rect, // w == 0 if narrow tiled pane (< 1080px)
     pub minimap_rect: Rect,
 
-    // Live Squad Control Group pills along bottom-left of viewport (updated each frame!)
+    // Live Squad Control Group pills & context action pills along bottom-left of viewport
     pub group_pills: [Rect; 10],
+    pub btn_radar_toggle: Rect,
+    pub btn_fire_pos: Rect,
+    pub btn_fire_smoke: Rect,
 
     // Dynamic centered overlays
     pub btn_launch_battle: Rect,
     pub launch_card: Rect,
     pub launch_map_tabs: [Rect; 3],
     pub launch_modes: [Rect; 4],
+    pub launch_btn_armory: Rect,
     pub launch_btn_video: Rect,
     pub launch_btn_keys: Rect,
+    pub launch_blue_panel: Rect,
+    pub launch_red_panel: Rect,
+    pub launch_blue_fac_btns: [Rect; 3],
+    pub launch_red_fac_btns: [Rect; 3],
+    pub launch_blue_army_prev: Rect,
+    pub launch_blue_army_next: Rect,
+    pub launch_blue_army_box: Rect,
+    pub launch_red_army_prev: Rect,
+    pub launch_red_army_next: Rect,
+    pub launch_red_army_box: Rect,
+
+    // Full-Screen WARNO 50-AP Armory Designer Layout
+    pub armory: ArmoryLayout,
 
     // [VIDEO] Settings modal rects
     pub video_card: Rect,
@@ -337,6 +359,200 @@ pub struct UiLayout {
     pub btn_end_replay: Rect,
     pub btn_end_rematch: Rect,
     pub btn_end_menu: Rect,
+}
+
+#[derive(Clone, Copy)]
+pub struct ArmoryLayout {
+    pub header_rect: Rect,
+    pub btn_back: Rect,
+    pub fac_tabs: [Rect; NUM_LAUNCH_FACTIONS],
+    pub exp_tabs: [Rect; 4],
+    pub btn_army_prev: Rect,
+    pub army_name_box: Rect,
+    pub btn_army_next: Rect,
+    pub btn_new: Rect,
+    pub btn_save: Rect,
+    pub btn_clone: Rect,
+    pub btn_del: Rect,
+    pub ap_bar_rect: Rect,
+    pub valid_badge_rect: Rect,
+    pub btn_launch_deck: Rect,
+
+    pub matrix_rect: Rect,
+    pub tab_hdr_rects: [Rect; NUM_TABS],
+    pub slot_rects: [[Rect; 8]; NUM_TABS],
+
+    pub sidebar_rect: Rect,
+    pub turntable_rect: Rect,
+    pub sidebar_vet_btns: [Rect; 4],
+    pub sidebar_trn_btns: [Rect; 4],
+    pub btn_remove_card: Rect,
+    pub btn_dup_card: Rect,
+
+    pub picker_rect: Rect,
+    pub picker_close_btn: Rect,
+    pub picker_card_rects: [Rect; 12],
+    pub picker_vet_btns: [Rect; 4],
+    pub picker_trn_btns: [Rect; 4],
+    pub picker_add_btn: Rect,
+}
+
+impl ArmoryLayout {
+    pub fn compute(w: i32, h: i32) -> Self {
+        let header_h = 70;
+        let header_rect = Rect::new(0, 0, w, header_h);
+        let compact = w < 1100;
+        let btn_back = Rect::new(8, 6, if compact { 72 } else { 94 }, 24);
+
+        let fac_x0 = btn_back.x + btn_back.w + 6;
+        let fac_w = if compact { 68 } else { 94 };
+        let fac_gap = if compact { 3 } else { 4 };
+        let mut fac_tabs = [Rect::new(0, 0, 0, 0); NUM_LAUNCH_FACTIONS];
+        for (i, tab) in fac_tabs.iter_mut().enumerate() {
+            *tab = Rect::new(fac_x0 + (i as i32) * (fac_w + fac_gap), 6, fac_w, 24);
+        }
+
+        let exp_x0 = fac_tabs[NUM_LAUNCH_FACTIONS - 1].x + fac_w + 8;
+        let exp_w = if w >= 1220 { 68 } else if w >= 1060 { 52 } else { 0 };
+        let mut exp_tabs = [Rect::new(0, 0, 0, 0); 4];
+        if exp_w > 0 {
+            for (i, tab) in exp_tabs.iter_mut().enumerate() {
+                *tab = Rect::new(exp_x0 + (i as i32) * (exp_w + 3), 6, exp_w, 24);
+            }
+        }
+
+        // Right-aligned Saved Army controls
+        let mut rx = w - 8;
+        let mut rbtn = |bw: i32| -> Rect {
+            rx -= bw;
+            let r = Rect::new(rx, 6, bw, 24);
+            rx -= 4;
+            r
+        };
+        let btn_del = rbtn(if compact { 34 } else { 40 });
+        let btn_clone = rbtn(if compact { 42 } else { 48 });
+        let btn_save = rbtn(if compact { 38 } else { 44 });
+        let btn_new = rbtn(if compact { 34 } else { 40 });
+        let btn_army_next = rbtn(22);
+        drop(rbtn);
+        let rx_after_next = rx;
+
+        let left_used = if exp_w > 0 {
+            exp_tabs[3].x + exp_tabs[3].w + 10
+        } else {
+            fac_tabs[NUM_LAUNCH_FACTIONS - 1].x + fac_w + 10
+        };
+        let army_box_w = (rx_after_next - 26 - left_used).clamp(112, 262);
+        let army_name_box = Rect::new(rx_after_next - army_box_w, 6, army_box_w, 24);
+        let btn_army_prev = Rect::new(army_name_box.x - 4 - 22, 6, 22, 24);
+
+        // Row 2: AP progress bar & validation
+        let btn_launch_deck = Rect::new(w - 164, 38, 156, 24);
+        let valid_badge_rect = Rect::new(btn_launch_deck.x - 166, 38, 160, 24);
+        let ap_bar_x = if w >= 1160 { 516 } else { 320 };
+        let ap_bar_w = (valid_badge_rect.x - ap_bar_x - 168).clamp(100, 250);
+        let ap_bar_rect = Rect::new(ap_bar_x, 39, ap_bar_w, 14);
+
+        // Main body split: Matrix (Left/Center) + Tactical Dossier Sidebar (Right)
+        let body_y = header_h + 4;
+        let body_h = (h - body_y - 6).max(360);
+        let sidebar_w = if w >= 1200 { 340 } else if w >= 960 { 286 } else { 244 };
+        let sidebar_rect = Rect::new(w - sidebar_w - 8, body_y, sidebar_w, body_h);
+        let matrix_rect = Rect::new(8, body_y, (sidebar_rect.x - 14).max(400), body_h);
+
+        let row_gap = 3;
+        let row_h = ((matrix_rect.h - 6 - 6 * row_gap) / (NUM_TABS as i32)).max(46);
+        let hdr_w = if matrix_rect.w >= 760 { 62 } else { 48 };
+        let slots_x0 = matrix_rect.x + hdr_w + 8;
+        let slots_avail_w = (matrix_rect.w - hdr_w - 12).max(240);
+        let slot_gap = if slots_avail_w >= 680 { 4 } else { 2 };
+        let slot_w = ((slots_avail_w - 7 * slot_gap) / 8).max(36);
+        let slot_h = (row_h - 6).max(40);
+
+        let mut tab_hdr_rects = [Rect::new(0, 0, 0, 0); NUM_TABS];
+        let mut slot_rects = [[Rect::new(0, 0, 0, 0); 8]; NUM_TABS];
+        for t in 0..NUM_TABS {
+            let ry = matrix_rect.y + 3 + (t as i32) * (row_h + row_gap);
+            tab_hdr_rects[t] = Rect::new(matrix_rect.x + 4, ry + 3, hdr_w, slot_h);
+            for (s_idx, srect) in slot_rects[t].iter_mut().enumerate() {
+                *srect = Rect::new(
+                    slots_x0 + (s_idx as i32) * (slot_w + slot_gap),
+                    ry + 3,
+                    slot_w,
+                    slot_h,
+                );
+            }
+        }
+
+        // Right Sidebar internals
+        let sx = sidebar_rect.x;
+        let sy = sidebar_rect.y;
+        let sw = sidebar_rect.w;
+        let sh = sidebar_rect.h;
+        let tt_h = if sh >= 600 { 130 } else { 104 };
+        let turntable_rect = Rect::new(sx + 8, sy + 8, sw - 16, tt_h);
+
+        let ed_y = (sy + sh - 178).max(sy + tt_h + 250);
+        let vbw = (sw - 16 - 12) / 4;
+        let mut sidebar_vet_btns = [Rect::new(0, 0, 0, 0); 4];
+        for (v, btn) in sidebar_vet_btns.iter_mut().enumerate() {
+            *btn = Rect::new(sx + 8 + (v as i32) * (vbw + 4), ed_y + 16, vbw, 24);
+        }
+        let tbw = (sw - 16 - 4) / 2;
+        let mut sidebar_trn_btns = [Rect::new(0, 0, 0, 0); 4];
+        for (k, btn) in sidebar_trn_btns.iter_mut().enumerate() {
+            let col = (k % 2) as i32;
+            let row = (k / 2) as i32;
+            *btn = Rect::new(sx + 8 + col * (tbw + 4), ed_y + 56 + row * 28, tbw, 24);
+        }
+        let act_w = (sw - 16 - 6) / 2;
+        let act_y = sy + sh - 34;
+        let btn_remove_card = Rect::new(sx + 8, act_y, act_w, 26);
+        let btn_dup_card = Rect::new(sx + 8 + act_w + 6, act_y, act_w, 26);
+
+        // Unit Picker Modal (overlays Matrix while keeping Right Tactical Dossier live!)
+        let picker_rect = Rect::new(matrix_rect.x + 6, matrix_rect.y + 4, matrix_rect.w - 12, matrix_rect.h - 8);
+        let px = picker_rect.x;
+        let py = picker_rect.y;
+        let pw = picker_rect.w;
+        let ph = picker_rect.h;
+        let picker_close_btn = Rect::new(px + pw - 98, py + 8, 88, 22);
+
+        let footer_h = 144;
+        let grid_y0 = py + 40;
+        let grid_h = (ph - 40 - footer_h - 8).max(200);
+        let pgap = 8;
+        let pcw = (pw - 20 - 3 * pgap) / 4;
+        let pch = (grid_h - 2 * pgap) / 3;
+        let mut picker_card_rects = [Rect::new(0, 0, 0, 0); 12];
+        for (i, cr) in picker_card_rects.iter_mut().enumerate() {
+            let col = (i % 4) as i32;
+            let row = (i / 4) as i32;
+            *cr = Rect::new(px + 10 + col * (pcw + pgap), grid_y0 + row * (pch + pgap), pcw, pch);
+        }
+
+        let fy0 = py + ph - footer_h;
+        let pvbw = (pw - 112 - 18) / 4;
+        let mut picker_vet_btns = [Rect::new(0, 0, 0, 0); 4];
+        for (v, btn) in picker_vet_btns.iter_mut().enumerate() {
+            *btn = Rect::new(px + 96 + (v as i32) * (pvbw + 6), fy0 + 10, pvbw, 26);
+        }
+        let mut picker_trn_btns = [Rect::new(0, 0, 0, 0); 4];
+        for (k, btn) in picker_trn_btns.iter_mut().enumerate() {
+            *btn = Rect::new(px + 96 + (k as i32) * (pvbw + 6), fy0 + 44, pvbw, 26);
+        }
+        let add_w = 228.min(pw / 3);
+        let picker_add_btn = Rect::new(px + pw - add_w - 12, fy0 + 88, add_w, 36);
+
+        Self {
+            header_rect, btn_back, fac_tabs, exp_tabs,
+            btn_army_prev, army_name_box, btn_army_next, btn_new, btn_save, btn_clone, btn_del,
+            ap_bar_rect, valid_badge_rect, btn_launch_deck,
+            matrix_rect, tab_hdr_rects, slot_rects,
+            sidebar_rect, turntable_rect, sidebar_vet_btns, sidebar_trn_btns, btn_remove_card, btn_dup_card,
+            picker_rect, picker_close_btn, picker_card_rects, picker_vet_btns, picker_trn_btns, picker_add_btn,
+        }
+    }
 }
 
 impl UiLayout {
@@ -386,14 +602,14 @@ impl UiLayout {
         let scrub_w = (rx - scrub_x - 4).max(40);
         let scrub_rect = Rect::new(scrub_x, by, scrub_w, 20);
 
-        // Bottom Dock responsive 4-box layout
-        let dy = dock_y0 + 4;
-        let dh = DOCK_H - 8;
-        let mini_w = 132;
+        // Bottom Dock responsive 4-box layout (96px tall -> WARNO 7-Tab Unit Card Call-In Bar!)
+        let dy = dock_y0 + 3;
+        let dh = DOCK_H - 6;
+        let mini_w = if w >= 860 { 132 } else { 116 };
         let minimap_rect = Rect::new(w - mini_w - 6, dy, mini_w, dh);
 
-        let show_ctrl = w >= 1060;
-        let ctrl_w = if show_ctrl { 164.min((w - 890).max(132)) } else { 0 };
+        let show_ctrl = w >= 1080;
+        let ctrl_w = if show_ctrl { 152.min((w - 920).max(132)) } else { 0 };
         let controls_rect = if show_ctrl {
             Rect::new(minimap_rect.x - ctrl_w - 4, dy, ctrl_w, dh)
         } else {
@@ -401,53 +617,106 @@ impl UiLayout {
         };
 
         let right_edge = if show_ctrl { controls_rect.x - 4 } else { minimap_rect.x - 4 };
-        let insp_w = if w >= 1160 { 236 } else if w >= 920 { 204 } else { 176 };
+        let insp_w = if w >= 1160 { 224 } else if w >= 920 { 196 } else { 172 };
         let inspector_rect = Rect::new(6, dy, insp_w, dh);
 
         let deck_x = inspector_rect.x + inspector_rect.w + 4;
         let deck_w = (right_edge - deck_x).max(360);
         let deck_rect = Rect::new(deck_x, dy, deck_w, dh);
 
-        // 6x2 tactical deck grid: 11 unit cards (incl. APC!) + 12th slot [T] Formation selector!
-        let card_gap = if deck_w >= 540 { 4 } else { 3 };
-        let card_w = ((deck_w - 8 - card_gap * 5) / 6).clamp(58, 118);
-        let total_cards_w = card_w * 6 + card_gap * 5;
-        let card_x0 = deck_x + (deck_w - total_cards_w) / 2;
+        // WARNO 7-Tab Bar across top of deck_rect + clickable [T] Formation selector on right!
+        let form_w = if deck_w >= 620 { 92 } else if deck_w >= 500 { 74 } else { 58 };
+        let tab_gap = if deck_w >= 580 { 3 } else { 2 };
+        let tabs_avail = (deck_w - 8 - form_w - 4).max(200);
+        let tab_w = (tabs_avail - 6 * tab_gap) / (NUM_TABS as i32);
+        let mut tab_btns = [Rect::new(0, 0, 0, 0); NUM_TABS];
+        for (t, tb) in tab_btns.iter_mut().enumerate() {
+            *tb = Rect::new(deck_x + 4 + (t as i32) * (tab_w + tab_gap), dy + 2, tab_w, 18);
+        }
+        let btn_formation = Rect::new(deck_x + deck_w - form_w - 4, dy + 2, form_w, 18);
+
+        // Legacy 11-slot compatibility rects kept cleanly inside deck_rect (tests/determinism.rs test_8!)
+        let lcard_gap = 3;
+        let lcard_w = ((deck_w - 8 - lcard_gap * 5) / 6).clamp(48, 114);
         let mut deck_btns = [Rect::new(0, 0, 0, 0); 11];
-        for i in 0..11 {
+        for (i, db) in deck_btns.iter_mut().enumerate() {
             let col = (i % 6) as i32;
             let row = (i / 6) as i32;
-            deck_btns[i] = Rect::new(card_x0 + col * (card_w + card_gap), dy + 6 + row * 28, card_w, 25);
+            *db = Rect::new(deck_x + 4 + col * (lcard_w + lcard_gap), dy + 22 + row * 32, lcard_w, 30);
         }
-        let btn_formation = Rect::new(card_x0 + 5 * (card_w + card_gap), dy + 6 + 28, card_w, 25);
+        let callin_card_rects = [(Rect::new(0, 0, 0, 0), 0u8); 8];
+        let callin_card_cnt = 0;
+
         let group_pills = [Rect::new(0, 0, 0, 0); 10];
+        let btn_radar_toggle = Rect::new(0, 0, 0, 0);
+        let btn_fire_pos = Rect::new(0, 0, 0, 0);
+        let btn_fire_smoke = Rect::new(0, 0, 0, 0);
 
         // Pre-game Deploy Launch button centered top of viewport
         let btn_launch_battle = Rect::new((w - 376).max(16) / 2, map_y0 + 10, 376.min(w - 16), 28);
 
-        // Launch Overlay centered dynamically inside viewport!
-        let lcw = 660.min(w - 24);
-        let lch = 356.min(view_h - 16);
+        // Launch Overlay centered dynamically inside viewport (with Faction/Army Selectors + Armory CTA!)
+        let lcw = 816.min(w - 24);
+        let lch = 488.min(view_h - 12);
         let lcx = (w - lcw) / 2;
         let lcy = map_y0 + (view_h - lch) / 2;
         let launch_card = Rect::new(lcx, lcy, lcw, lch);
 
-        let tab_w = (lcw - 56) / 3;
+        let l_compact = lch < 440;
+        let launch_btn_video  = Rect::new(lcx + lcw - 88, lcy + 12, 74, 22);
+        let launch_btn_keys   = Rect::new(launch_btn_video.x - 74, lcy + 12, 68, 22);
+        let launch_btn_armory = Rect::new(launch_btn_keys.x - 134, lcy + 12, 128, 22);
+
+        let map_y = if l_compact { lcy + 44 } else { lcy + 62 };
+        let map_h = if l_compact { 26 } else { 32 };
+        let map_tab_w = (lcw - 48) / 3;
         let launch_map_tabs = [
-            Rect::new(lcx + 20, lcy + 70, tab_w, 32),
-            Rect::new(lcx + 28 + tab_w, lcy + 70, tab_w, 32),
-            Rect::new(lcx + 36 + tab_w * 2, lcy + 70, tab_w, 32),
+            Rect::new(lcx + 16, map_y, map_tab_w, map_h),
+            Rect::new(lcx + 24 + map_tab_w, map_y, map_tab_w, map_h),
+            Rect::new(lcx + 32 + map_tab_w * 2, map_y, map_tab_w, map_h),
         ];
-        let mw = (lcw - 52) / 2;
-        let mh = 82.min((lch - 170) / 2).max(60);
+
+        // Side-by-side Blue Force & Red Force Faction + Saved Army panels
+        let fac_y = if l_compact { map_y + map_h + 6 } else { map_y + map_h + 18 };
+        let fac_h = if l_compact { 86 } else { 116 };
+        let panel_w = (lcw - 44) / 2;
+        let launch_blue_panel = Rect::new(lcx + 16, fac_y, panel_w, fac_h);
+        let launch_red_panel  = Rect::new(lcx + 28 + panel_w, fac_y, panel_w, fac_h);
+
+        let make_fac_controls = |p: Rect| -> ([Rect; 3], Rect, Rect, Rect) {
+            let fy = if l_compact { p.y + 16 } else { p.y + 20 };
+            let fh = if l_compact { 18 } else { 22 };
+            let bw = (p.w - 16 - 8) / 3;
+            let fbtns = [
+                Rect::new(p.x + 8, fy, bw, fh),
+                Rect::new(p.x + 12 + bw, fy, bw, fh),
+                Rect::new(p.x + 16 + bw * 2, fy, bw, fh),
+            ];
+            let ay = fy + fh + 4;
+            let ah = if l_compact { 20 } else { 22 };
+            let prev = Rect::new(p.x + 8, ay, 22, ah);
+            let next = Rect::new(p.x + p.w - 30, ay, 22, ah);
+            let abox = Rect::new(prev.x + prev.w + 4, ay, (next.x - (prev.x + prev.w + 8)).max(40), ah);
+            (fbtns, prev, next, abox)
+        };
+        let (launch_blue_fac_btns, launch_blue_army_prev, launch_blue_army_next, launch_blue_army_box) =
+            make_fac_controls(launch_blue_panel);
+        let (launch_red_fac_btns, launch_red_army_prev, launch_red_army_next, launch_red_army_box) =
+            make_fac_controls(launch_red_panel);
+
+        let mode_y0 = if l_compact { fac_y + fac_h + 6 } else { fac_y + fac_h + 18 };
+        let mode_gap = if l_compact { 6 } else { 10 };
+        let footer_reserve = if l_compact { 26 } else { 42 };
+        let mh = (((lcy + lch - footer_reserve - mode_y0) - mode_gap) / 2).clamp(52, 90);
+        let mw = panel_w;
         let launch_modes = [
-            Rect::new(lcx + 20, lcy + 112, mw, mh),
-            Rect::new(lcx + 32 + mw, lcy + 112, mw, mh),
-            Rect::new(lcx + 20, lcy + 120 + mh, mw, mh),
-            Rect::new(lcx + 32 + mw, lcy + 120 + mh, mw, mh),
+            Rect::new(lcx + 16, mode_y0, mw, mh),
+            Rect::new(lcx + 28 + mw, mode_y0, mw, mh),
+            Rect::new(lcx + 16, mode_y0 + mh + mode_gap, mw, mh),
+            Rect::new(lcx + 28 + mw, mode_y0 + mh + mode_gap, mw, mh),
         ];
-        let launch_btn_video = Rect::new(lcx + lcw - 140, lcy + 14, 120, 22);
-        let launch_btn_keys  = Rect::new(lcx + lcw - 228, lcy + 14, 82, 22);
+
+        let armory = ArmoryLayout::compute(w, h);
 
         // [VIDEO] Display & Resolution Modal centered cleanly!
         let vcw = 540.min(w - 24);
@@ -458,13 +727,13 @@ impl UiLayout {
 
         let rbw = (vcw - 48 - 16) / 5;
         let mut video_res_btns = [Rect::new(0, 0, 0, 0); 5];
-        for i in 0..5 {
-            video_res_btns[i] = Rect::new(vcx + 20 + (i as i32) * (rbw + 5), vcy + 78, rbw, 26);
+        for (i, btn) in video_res_btns.iter_mut().enumerate() {
+            *btn = Rect::new(vcx + 20 + (i as i32) * (rbw + 5), vcy + 78, rbw, 26);
         }
         let sbw = (vcw - 48 - 10) / 3;
         let mut video_scale_btns = [Rect::new(0, 0, 0, 0); 3];
-        for i in 0..3 {
-            video_scale_btns[i] = Rect::new(vcx + 20 + (i as i32) * (sbw + 5), vcy + 132, sbw, 26);
+        for (i, btn) in video_scale_btns.iter_mut().enumerate() {
+            *btn = Rect::new(vcx + 20 + (i as i32) * (sbw + 5), vcy + 132, sbw, 26);
         }
         let fbw = (vcw - 48 - 15) / 4;
         let video_fit_btns = [
@@ -499,9 +768,16 @@ impl UiLayout {
             btn_pause, btn_replay, btn_speed, tick_text_x, scrub_rect,
             btn_ai, btn_rollback, btn_verify, btn_stress, btn_los, btn_fog,
             btn_music, btn_mute, btn_keys, btn_video, btn_save, btn_load, btn_menu,
-            inspector_rect, deck_rect, deck_btns, btn_formation, controls_rect, minimap_rect,
-            group_pills,
-            btn_launch_battle, launch_card, launch_map_tabs, launch_modes, launch_btn_video, launch_btn_keys,
+            inspector_rect, deck_rect, deck_btns, tab_btns, callin_card_rects, callin_card_cnt,
+            btn_formation, controls_rect, minimap_rect,
+            group_pills, btn_radar_toggle, btn_fire_pos, btn_fire_smoke,
+            btn_launch_battle, launch_card, launch_map_tabs, launch_modes,
+            launch_btn_armory, launch_btn_video, launch_btn_keys,
+            launch_blue_panel, launch_red_panel,
+            launch_blue_fac_btns, launch_red_fac_btns,
+            launch_blue_army_prev, launch_blue_army_next, launch_blue_army_box,
+            launch_red_army_prev, launch_red_army_next, launch_red_army_box,
+            armory,
             video_card, video_res_btns, video_scale_btns, video_fit_btns,
             video_fullscreen_btn, video_edgepan_btn, video_close_btn,
             keys_card, keys_close_btn,
@@ -520,6 +796,351 @@ pub enum AbilityMode {
     Load,
     UnloadAt,
     Spawn(u8),
+    SpawnCard(u8),
+    FirePos { smoke: bool },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArmoryAction {
+    None,
+    BackToMenu,
+    SelectFaction(u8),
+    PrevArmy,
+    NextArmy,
+    NewArmy,
+    SaveArmy,
+    CloneArmy,
+    DeleteArmy,
+    SelectDeckCard(usize),
+    RemoveDeckCard(usize),
+    DuplicateSelectedCard,
+    SetSelectedVet(u8),
+    SetSelectedTransport(u8),
+    OpenPicker(u8),
+    ClosePicker,
+    PickerSelectUnit(u8),
+    PickerSetVet(u8),
+    PickerSetTransport(u8),
+    PickerAddCard,
+    LaunchWithDeck,
+}
+
+#[derive(Clone, Debug)]
+pub struct ArmoryUiState {
+    pub saved_armies: Vec<ArmyDeck>,
+    pub active_deck: ArmyDeck,
+    pub active_army_idx: usize,
+    pub preview_expansion: Option<u8>,
+    pub selected_card_idx: Option<usize>,
+    pub inspected_unit: u8,
+    pub picker_tab: Option<u8>,
+    pub picker_unit: u8,
+    pub picker_vet: u8,
+    pub picker_transport: u8,
+    pub turntable_frame: u32,
+    pub status_msg: String,
+    pub status_col: u32,
+    // Launch menu selected Blue & Red factions and saved army indices (within that faction's armies!)
+    pub blue_faction: u8,
+    pub blue_army_idx: usize,
+    pub red_faction: u8,
+    pub red_army_idx: usize,
+}
+
+impl Default for ArmoryUiState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ArmoryUiState {
+    pub fn new() -> Self {
+        let saved_armies = load_all_armies();
+        let active_idx = saved_armies
+            .iter()
+            .position(|d| d.faction == FACTION_AEGIS)
+            .unwrap_or(0);
+        let active_deck = saved_armies
+            .get(active_idx)
+            .cloned()
+            .unwrap_or_else(|| ArmyDeck::starter_deck(FACTION_AEGIS));
+        let inspected_unit = active_deck
+            .cards
+            .first()
+            .map(|c| c.unit_type)
+            .unwrap_or(UTYPE_WALKER);
+        let selected_card_idx = if active_deck.cards.is_empty() { None } else { Some(0) };
+        Self {
+            saved_armies,
+            active_deck,
+            active_army_idx: active_idx,
+            preview_expansion: None,
+            selected_card_idx,
+            inspected_unit,
+            picker_tab: None,
+            picker_unit: 0,
+            picker_vet: 1,
+            picker_transport: NO_TRANSPORT,
+            turntable_frame: 24,
+            status_msg: String::new(),
+            status_col: 0x4ade80,
+            blue_faction: FACTION_AEGIS,
+            blue_army_idx: 0,
+            red_faction: FACTION_FERRUM,
+            red_army_idx: 0,
+        }
+    }
+
+    pub fn refresh_from_disk(&mut self) {
+        let cur_name = self.active_deck.name.clone();
+        let cur_fac = self.active_deck.faction;
+        self.saved_armies = load_all_armies();
+        if let Some(idx) = self.saved_armies.iter().position(|d| d.name == cur_name && d.faction == cur_fac) {
+            self.active_army_idx = idx;
+        }
+        self.clamp_launch_indices();
+    }
+
+    pub fn armies_for_faction(&self, faction: u8) -> Vec<usize> {
+        self.saved_armies
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| d.faction == faction)
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    pub fn clamp_launch_indices(&mut self) {
+        let bc = self.armies_for_faction(self.blue_faction).len().max(1);
+        self.blue_army_idx %= bc;
+        let rc = self.armies_for_faction(self.red_faction).len().max(1);
+        self.red_army_idx %= rc;
+    }
+
+    pub fn launch_deck_for(&self, team: u8) -> ArmyDeck {
+        let (fac, rel_idx) = if team == 0 {
+            (self.blue_faction, self.blue_army_idx)
+        } else {
+            (self.red_faction, self.red_army_idx)
+        };
+        let list = self.armies_for_faction(fac);
+        if let Some(&global_idx) = list.get(rel_idx % list.len().max(1))
+            && let Some(d) = self.saved_armies.get(global_idx)
+        {
+            return d.clone();
+        }
+        ArmyDeck::starter_deck(fac)
+    }
+
+    pub fn set_launch_faction(&mut self, team: u8, fac: u8) {
+        let f = fac.min((NUM_LAUNCH_FACTIONS - 1) as u8);
+        if team == 0 {
+            self.blue_faction = f;
+            self.blue_army_idx = 0;
+        } else {
+            self.red_faction = f;
+            self.red_army_idx = 0;
+        }
+        self.clamp_launch_indices();
+    }
+
+    pub fn cycle_launch_army(&mut self, team: u8, delta: isize) {
+        let fac = if team == 0 { self.blue_faction } else { self.red_faction };
+        let cnt = self.armies_for_faction(fac).len().max(1) as isize;
+        if team == 0 {
+            self.blue_army_idx = ((self.blue_army_idx as isize + delta).rem_euclid(cnt)) as usize;
+        } else {
+            self.red_army_idx = ((self.red_army_idx as isize + delta).rem_euclid(cnt)) as usize;
+        }
+    }
+
+    pub fn select_faction(&mut self, fac: u8) {
+        if (fac as usize) >= NUM_LAUNCH_FACTIONS {
+            self.preview_expansion = Some(fac.min((NUM_FACTIONS_TOTAL - 1) as u8));
+            self.picker_tab = None;
+            return;
+        }
+        self.preview_expansion = None;
+        self.picker_tab = None;
+        let list = self.armies_for_faction(fac);
+        if let Some(&idx) = list.first() {
+            self.active_army_idx = idx;
+            self.active_deck = self.saved_armies[idx].clone();
+        } else {
+            self.active_deck = ArmyDeck::starter_deck(fac);
+        }
+        self.selected_card_idx = if self.active_deck.cards.is_empty() { None } else { Some(0) };
+        self.inspected_unit = self.active_deck.cards.first().map(|c| c.unit_type).unwrap_or_else(|| {
+            faction_units_in_tab(fac, TAB_LOG).first().copied().unwrap_or(0)
+        });
+        self.status_msg.clear();
+    }
+
+    pub fn open_picker(&mut self, tab: u8) {
+        let t = tab % (NUM_TABS as u8);
+        self.preview_expansion = None;
+        self.picker_tab = Some(t);
+        let units = faction_units_in_tab(self.active_deck.faction, t);
+        let pick = units
+            .iter()
+            .copied()
+            .find(|&ut| self.active_deck.unit_card_count(ut) < UNIT_DEFS[ut as usize].max_cards)
+            .or_else(|| units.first().copied())
+            .unwrap_or(0);
+        self.select_picker_unit(pick);
+    }
+
+    pub fn select_picker_unit(&mut self, ut: u8) {
+        let uid = (ut as usize).min(NUM_UNIT_TYPES - 1) as u8;
+        self.picker_unit = uid;
+        self.inspected_unit = uid;
+        self.picker_vet = ArmyDeck::default_vet_for(uid);
+        self.picker_transport = NO_TRANSPORT;
+    }
+
+    pub fn sync_active_back_to_list(&mut self) {
+        if self.active_army_idx < self.saved_armies.len()
+            && self.saved_armies[self.active_army_idx].faction == self.active_deck.faction
+        {
+            self.saved_armies[self.active_army_idx] = self.active_deck.clone();
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct UnitCardVisual {
+    pub unit_type: u8,
+    pub vet: u8,
+    pub transport_type: u8,
+    pub avail_rem: u8,
+    pub avail_max: u8,
+    pub show_ratio: bool,
+    pub deploy_cost: i32,
+    pub selected: bool,
+    pub hovered: bool,
+    pub disabled: bool,
+    pub compact: bool,
+    pub badge_right: Option<(u8, u8)>,
+    pub hotkey_idx: Option<u8>,
+    pub team: u8,
+}
+
+#[inline]
+pub fn affinity_badge(aff: u8) -> (&'static str, u32, u32) {
+    match aff {
+        AFFINITY_WOODS => ("WDS", 0x4ade80, 0x0b2919),
+        AFFINITY_URBAN => ("URB", 0xf59e0b, 0x2b1d08),
+        AFFINITY_OPEN  => ("OPN", 0x38bdf8, 0x0b2236),
+        AFFINITY_AMP   => ("AMP", 0x2dd4bf, 0x0a2926),
+        _              => ("ALL", 0x94a3b8, 0x161f2e),
+    }
+}
+
+pub fn affinity_explanation(aff: u8) -> &'static str {
+    match aff {
+        AFFINITY_WOODS => "WOODS: +25% SPD, +35% STEALTH, +20% ACC IN TREES",
+        AFFINITY_URBAN => "URBAN: +25% CQB DMG & +30% SUPP IN TOWNS/BLDGS",
+        AFFINITY_OPEN  => "OPEN: +15% STAND-OFF RNG/ACC | WEAK IN WOODS",
+        AFFINITY_AMP   => "AMPHIB: CROSSES DEEP RIVERS & FORDS DIRECTLY",
+        _              => "ALL-TERRAIN: BALANCED ACROSS BIOMES & ROADS",
+    }
+}
+
+pub fn domain_badge(domain: u8) -> (&'static str, u32) {
+    match domain {
+        TARGET_AIR  => ("AIR",  0x38bdf8),
+        TARGET_BOTH => ("BOTH", 0x4ade80),
+        TARGET_SEAD => ("SEAD", 0xf43f5e),
+        _           => ("GND",  0x94a3b8),
+    }
+}
+
+pub fn dmg_family_label(fam: u8) -> &'static str {
+    match fam {
+        DMG_SMALL_ARMS  => "SMALL ARMS",
+        DMG_AUTOCANNON  => "AUTOCANNON",
+        DMG_KINETIC_AP  => "KINETIC AP",
+        DMG_HEAT_AT     => "HEAT / ATGM",
+        DMG_HE_BLAST    => "HE BLAST",
+        DMG_EMP_PHASE   => "EMP / PHASE",
+        DMG_AA_FLAK     => "AA FLAK",
+        DMG_THERMOBARIC => "THERMOBARIC",
+        DMG_NEURO_TOXIN => "NEURO-TOXIN",
+        DMG_SEAD_ARM    => "SEAD ARM",
+        _               => "ORDNANCE",
+    }
+}
+
+pub fn collect_trait_chips(traits: u32) -> ([(&'static str, u32); 6], usize) {
+    const TABLE: [(u32, &str, u32); 23] = [
+        (TRAIT_SEAD,           "SEAD", 0xf43f5e),
+        (TRAIT_RADAR_AA,       "RDR",  0x38bdf8),
+        (TRAIT_SUBTERRANEAN,   "SUB",  0xfb923c),
+        (TRAIT_INDIRECT_ARTY,  "IND",  0xfacc15),
+        (TRAIT_SMOKE_ARTY,     "SMK",  0xcbd5e1),
+        (TRAIT_ERA,            "ERA",  0xfacc15),
+        (TRAIT_THERMOBARIC,    "THM",  0xf97316),
+        (TRAIT_NEURO_TOXIN,    "TOX",  0xa855f7),
+        (TRAIT_TERROR_AURA,    "TRR",  0xe879f9),
+        (TRAIT_OVERSEER,       "OVS",  0xfbbf24),
+        (TRAIT_EXPENDABLE,     "EXP",  0xf87171),
+        (TRAIT_SALVAGE,        "SLV",  0x34d399),
+        (TRAIT_GSR,            "GSR",  0x22d3ee),
+        (TRAIT_EW_JAMMER,      "ECM",  0xf472b6),
+        (TRAIT_SNIPER,         "SNP",  0xa78bfa),
+        (TRAIT_SPECIAL_FORCES, "SF",   0x67e8f9),
+        (TRAIT_FORWARD_DEPLOY, "FWD",  0x4ade80),
+        (TRAIT_SHOCK,          "SHK",  0xfb923c),
+        (TRAIT_STABILIZED,     "STB",  0x38bdf8),
+        (TRAIT_RESOLUTE,       "RSL",  0x93c5fd),
+        (TRAIT_SECURITY,       "SEC",  0x94a3b8),
+        (TRAIT_AMPHIBIOUS,     "AMP",  0x2dd4bf),
+        (TRAIT_AIRBORNE_VTL,   "VTL",  0x38bdf8),
+    ];
+    let mut out = [("", 0u32); 6];
+    let mut n = 0usize;
+    for &(bit, lbl, col) in &TABLE {
+        if (traits & bit) != 0 && n < out.len() {
+            out[n] = (lbl, col);
+            n += 1;
+        }
+    }
+    (out, n)
+}
+
+#[inline]
+pub fn transport_micro_tag(trn_ut: u8) -> Option<(&'static str, u32)> {
+    if trn_ut == NO_TRANSPORT || (trn_ut as usize) >= NUM_UNIT_TYPES {
+        return None;
+    }
+    let def = &UNIT_DEFS[trn_ut as usize];
+    let tag = match def.chassis_kind {
+        CHASSIS_VEH_DRILL => ("+DRL", 0xfb923c),
+        CHASSIS_VEH_IFV   => ("+IFV", 0xfacc15),
+        CHASSIS_VEH_SCOUT => ("+BGY", 0xe879f9),
+        CHASSIS_VEH_HOVER => ("+HVR", 0xe879f9),
+        _                 => ("+APC", 0x34d399),
+    };
+    Some(tag)
+}
+
+#[inline]
+pub fn vet_stars(vet: u8) -> &'static str {
+    match vet {
+        1 => "*",
+        2 => "**",
+        3.. => "***",
+        _ => "",
+    }
+}
+
+#[inline]
+fn clip_str(s: &str, max_chars: usize) -> &str {
+    if s.len() <= max_chars {
+        s
+    } else {
+        &s[..max_chars]
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1067,9 +1688,12 @@ pub struct PixelRenderer {
     pub rain_fx: bool,
     pub show_los_tool: bool,
     pub show_launch_menu: bool,
+    pub show_armory: bool,
     pub show_video_menu: bool,
     pub show_keys_overlay: bool,
     pub show_objectives: bool,
+    pub armory: ArmoryUiState,
+    pub active_deck_tab: u8,
     pub active_formation: u8,
     pub reverse_move_mode: bool,
     pub control_groups: [Vec<usize>; 10],
@@ -1127,6 +1751,12 @@ pub struct PixelRenderer {
     pub explosions: Vec<ActiveExplosion>,
 }
 
+impl Default for PixelRenderer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl PixelRenderer {
     pub fn new() -> Self {
         Self::with_size(DEFAULT_FB_W, DEFAULT_FB_H)
@@ -1169,9 +1799,12 @@ impl PixelRenderer {
             rain_fx: true,    // Blade Runner diagonal acid-rain atmosphere pass
             show_los_tool: false,
             show_launch_menu: true,
+            show_armory: false,
             show_video_menu: false,
             show_keys_overlay: false,
             show_objectives: false,
+            armory: ArmoryUiState::new(),
+            active_deck_tab: TAB_INF,
             active_formation: FORM_PRESERVE,
             reverse_move_mode: false,
             control_groups: std::array::from_fn(|_| Vec::new()),
@@ -1725,8 +2358,7 @@ impl PixelRenderer {
     }
 
     pub fn ingest_events(&mut self, sim: &Simulation, s: &SimState) {
-        for i in 0..sim.ev_count {
-            let ev = &sim.events[i];
+        for ev in sim.events.iter().take(sim.ev_count) {
             let (x0, y0, x1, y1) = (ev.x0 as i32, ev.y0 as i32, ev.x1 as i32, ev.y1 as i32);
             let ez0 = world_elev_z(s, x0, y0);
             let ez1 = world_elev_z(s, x1, y1);
@@ -1833,6 +2465,7 @@ impl PixelRenderer {
     }
 
     pub fn step_fx(&mut self) {
+        self.armory.turntable_frame = self.armory.turntable_frame.wrapping_add(1);
         if self.toast_timer > 0 { self.toast_timer -= 1; }
         self.particles.retain_mut(|p| {
             p.wx += p.vwx; p.wy += p.vwy; p.wz += p.vwz;
@@ -2092,6 +2725,7 @@ impl PixelRenderer {
         self.fill_rect(x + w - 1, y, 1, h, col);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn draw_line_clipped(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, col: u32, alpha: u32, additive: bool) {
         let dx = (x1 - x0).abs();
         let dy = -(y1 - y0).abs();
@@ -2117,6 +2751,7 @@ impl PixelRenderer {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn draw_dashed_line_clipped(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, col: u32, alpha: u32, dash_len: i32) {
         let dx = (x1 - x0).abs();
         let dy = -(y1 - y0).abs();
@@ -2141,6 +2776,7 @@ impl PixelRenderer {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn draw_arrow_clipped(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, col: u32, alpha: u32, dashed: bool) {
         if dashed {
             self.draw_dashed_line_clipped(x0, y0, x1, y1, col, alpha, 5);
@@ -2207,6 +2843,7 @@ impl PixelRenderer {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn draw_iso_world_circle_outline(&mut self, wx: i32, wy: i32, wz: i32, r_world: i32, col: u32, alpha: u32, dashed: bool) {
         Self::draw_iso_world_circle_outline_strip(
             &mut self.fb, self.fb_w, 0, self.layout.map_y0, self.layout.map_y1,
@@ -2421,6 +3058,7 @@ impl PixelRenderer {
         );
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn draw_iso_world_arc(&mut self, wx: i32, wy: i32, wz: i32, r_world: i32, start256: i32, len256: i32, col: u32) {
         let fw = self.fb_w;
         let fw_i = fw as i32;
@@ -2431,7 +3069,7 @@ impl PixelRenderer {
             let pxw = wx + ((cos_256(a) as i32 * r_world) >> 8);
             let pyw = wy + ((sin_256(a) as i32 * r_world) >> 8);
             let (px, py) = self.world3_to_fb(pxw, pyw, wz);
-            if px >= 1 && px < fw_i - 1 && py >= my0 + 1 && py < my1 - 1 {
+            if px >= 1 && px < fw_i - 1 && py > my0 && py < my1 - 1 {
                 let idx = (py as usize) * fw + (px as usize);
                 self.fb[idx] = col;
                 self.fb[idx + 1] = col;
@@ -2801,6 +3439,16 @@ impl PixelRenderer {
         display: &DisplaySettings,
     ) {
         let s = &*session.state;
+        if self.show_armory {
+            self.render_armory();
+            if self.show_keys_overlay {
+                self.draw_keys_overlay();
+            }
+            if self.show_video_menu {
+                self.draw_video_overlay(display);
+            }
+            return;
+        }
         let did_full_rebuild = s.map_id != self.cached_map_id || self.cached_terrain_ver < 0 || s.terrain_ver < self.cached_terrain_ver;
         if did_full_rebuild {
             self.rebuild_terrain_cache(s);
@@ -3032,8 +3680,8 @@ impl PixelRenderer {
                                         let ay0 = (av_fp >> 16).clamp(0, AOC_H as i32 - 1) as usize;
                                         let ax1 = (ax0 + 1).min(AOC_W - 1);
                                         let ay1 = (ay0 + 1).min(AOC_H - 1);
-                                        let fx = ((au_fp >> 12) & 15) as i32;
-                                        let fy = ((av_fp >> 12) & 15) as i32;
+                                        let fx = (au_fp >> 12) & 15;
+                                        let fy = (av_fp >> 12) & 15;
                                         let r0 = ay0 * AOC_W;
                                         let r1 = ay1 * AOC_W;
                                         let v00 = aoc_ref[r0 + ax0] as i32;
@@ -3172,12 +3820,10 @@ impl PixelRenderer {
             let ez = world_elev_z(s, wx, wy);
             let is_sel = selected.contains(&i);
 
-            if is_sel || (!dense && (def.is_command || def.is_supply || def.is_jammer)) {
-                if def.is_command || def.is_supply || def.is_jammer {
-                    let ar = if def.is_jammer { 145 } else if def.is_command { 120 } else { 105 };
-                    let ac = if def.is_jammer { 0xf472b6 } else if def.is_command { 0xfacc15 } else { 0x2dd4bf };
-                    self.draw_iso_world_circle_outline(wx, wy, ez, ar, ac, 64, true);
-                }
+            if (is_sel || !dense) && (def.is_command || def.is_supply || def.is_jammer) {
+                let ar = if def.is_jammer { 145 } else if def.is_command { 120 } else { 105 };
+                let ac = if def.is_jammer { 0xf472b6 } else if def.is_command { 0xfacc15 } else { 0x2dd4bf };
+                self.draw_iso_world_circle_outline(wx, wy, ez, ar, ac, 64, true);
             }
             let has_order = s.u_state[i] == STATE_MOVE
                 || s.u_state[i] == STATE_ATTACK_MOVE
@@ -3323,7 +3969,7 @@ impl PixelRenderer {
                     {
                         if zoom_thin {
                             if ((tx ^ ty) & 1) == 0 { continue; }
-                        } else if (tile_hash(tx, ty, 31) % 3) == 0 {
+                        } else if tile_hash(tx, ty, 31).is_multiple_of(3) {
                             continue;
                         }
                     }
@@ -3913,6 +4559,21 @@ impl PixelRenderer {
 
                 if (s.u_order_flags[i] & FLAG_LEADER_AURA) != 0 { self.fill_rect(bx + bw + 2, by, 2, 2, 0xfacc15); }
                 if (s.u_order_flags[i] & FLAG_JAMMED) != 0 { self.fill_rect(bx - 4, by, 2, 2, 0xf472b6); }
+
+                // Radar AA active/muted overhead badge ([R] SEAD counterplay!)
+                if (def.traits & TRAIT_RADAR_AA) != 0 && (team == 0 || is_sel) {
+                    let rdr_off = s.u_radar_off[i] != 0 || (s.u_order_flags[i] & FLAG_RADAR_OFF) != 0;
+                    let rlbl = if rdr_off { "RDR:OFF" } else { "RDR:ON" };
+                    let rcol = if rdr_off { 0x94a3b8 } else { 0x22d3ee };
+                    let rw = (rlbl.len() as i32) * 6 + 4;
+                    let rx_p = ux - rw / 2;
+                    let ry_p = by - 21;
+                    if ry_p >= lay.map_y0 + 2 {
+                        self.fill_rect_alpha(rx_p, ry_p, rw, 9, 0x070b12, 210);
+                        self.stroke_rect(rx_p, ry_p, rw, 9, rcol);
+                        draw_text_centered(&mut self.fb, fw, fh, ux, ry_p + 1, rlbl, rcol, 1);
+                    }
+                }
             }
         }
 
@@ -4092,17 +4753,15 @@ impl PixelRenderer {
                             let ccol = if cap > 0 { 0x22d3ee } else { 0xf87171 };
                             status_txt = Some((format!("CAPTURING {}%", cap.abs()), ccol));
                         }
-                    } else if s.sec_owner[k] != 0 {
-                        if sec_blue_non_cv[k] && !sec_blue_cv[k] {
-                            status_txt = Some(("NEED [CMD] CV".to_string(), 0x67e8f9));
-                        }
+                    } else if s.sec_owner[k] != 0 && sec_blue_non_cv[k] && !sec_blue_cv[k] {
+                        status_txt = Some(("NEED [CMD] CV".to_string(), 0x67e8f9));
                     }
-                    if let Some((stxt, scol)) = status_txt {
-                        if cur_y < lay.map_y1 - 10 {
-                            let spw = (stxt.len() as i32) * 6 + 8;
-                            self.fill_rect_alpha(sx - spw / 2, cur_y - 1, spw, 10, 0x070a10, 215);
-                            draw_text_centered(&mut self.fb, fw, fh, sx, cur_y, &stxt, scol, 1);
-                        }
+                    if let Some((stxt, scol)) = status_txt
+                        && cur_y < lay.map_y1 - 10
+                    {
+                        let spw = (stxt.len() as i32) * 6 + 8;
+                        self.fill_rect_alpha(sx - spw / 2, cur_y - 1, spw, 10, 0x070a10, 215);
+                        draw_text_centered(&mut self.fb, fw, fh, sx, cur_y, &stxt, scol, 1);
                     }
                 }
             }
@@ -4123,22 +4782,45 @@ impl PixelRenderer {
         }
         if self.ability_mode != AbilityMode::None && !modal_open {
             let ez = world_elev_z(s, self.mouse_world_x, self.mouse_world_y);
-            let (col, lbl, r_w) = match self.ability_mode {
-                AbilityMode::Phase => (0x22d3ee, "PHASE BLINK", 16),
-                AbilityMode::Jetpack => (0xfb923c, "JETPACK LEAP", 16),
-                AbilityMode::Smoke => (0xcbd5e1, "POP SMOKE", 58),
-                AbilityMode::AttackMove => (0xfacc15, "ATTACK-MOVE", 14),
-                AbilityMode::Load => (0x4ade80, "BOARD TRANSPORT (IFV/APC)", 18),
+            let (col, lbl, r_w): (u32, String, i32) = match self.ability_mode {
+                AbilityMode::Phase => (0x22d3ee, "PHASE BLINK".to_string(), 16),
+                AbilityMode::Jetpack => (0xfb923c, "JETPACK LEAP".to_string(), 16),
+                AbilityMode::Smoke => (0xcbd5e1, "POP SMOKE".to_string(), 58),
+                AbilityMode::AttackMove => (0xfacc15, "ATTACK-MOVE".to_string(), 14),
+                AbilityMode::Load => (0x4ade80, "BOARD TRANSPORT (IFV/APC)".to_string(), 18),
                 AbilityMode::UnloadAt => {
                     if hovered_bldg >= 0 && s.b_team[hovered_bldg as usize] != 1 {
                         self.draw_building_footprint(s, hovered_bldg as usize, 0x34d399, 245);
-                        (0x4ade80, "UNLOAD -> GARRISON BLDG", 18)
+                        (0x4ade80, "UNLOAD -> GARRISON BLDG".to_string(), 18)
                     } else {
-                        (0x34d399, "UNLOAD AT POSITION", 18)
+                        (0x34d399, "UNLOAD AT POSITION".to_string(), 18)
                     }
                 }
-                AbilityMode::Spawn(ut) => (0xfacc15, UNIT_DEFS[ut as usize].code, 16),
-                AbilityMode::None => (0xffffff, "", 0),
+                AbilityMode::Spawn(ut) => {
+                    let def = &UNIT_DEFS[(ut as usize).min(NUM_UNIT_TYPES - 1)];
+                    (0xfacc15, format!("DEPLOY {}", def.code), 16)
+                }
+                AbilityMode::SpawnCard(slot) => {
+                    let si = (slot as usize).min(MAX_DECK_CARDS - 1);
+                    let ut = s.deck_unit[0][si];
+                    let trn = s.deck_trn[0][si];
+                    let def = &UNIT_DEFS[(ut as usize).min(NUM_UNIT_TYPES - 1)];
+                    let fac_col = FACTION_META[(def.faction as usize) % FACTION_META.len()].primary_rgb;
+                    let lbl = if let Some((ttag, _)) = transport_micro_tag(trn) {
+                        format!("DEPLOY {}{} ({})", def.code, ttag, s.deck_rem[0][si])
+                    } else {
+                        format!("DEPLOY {} ({})", def.code, s.deck_rem[0][si])
+                    };
+                    (fac_col, lbl, 18)
+                }
+                AbilityMode::FirePos { smoke } => {
+                    if smoke {
+                        (0xcbd5e1, "ARTY SMOKE BARRAGE [LMB]".to_string(), 52)
+                    } else {
+                        (0xf97316, "ARTY HE FIRE POS [LMB]".to_string(), 46)
+                    }
+                }
+                AbilityMode::None => (0xffffff, String::new(), 0),
             };
             self.draw_iso_world_circle_outline(self.mouse_world_x, self.mouse_world_y, ez, r_w, col, 235, false);
             let (mx, my) = self.world3_to_fb(self.mouse_world_x, self.mouse_world_y, ez);
@@ -4146,7 +4828,7 @@ impl PixelRenderer {
                 let pw = (lbl.len() as i32) * 6 + 10;
                 self.fill_rect_alpha(mx - pw / 2, my - 21, pw, 12, 0x070a10, 220);
                 self.stroke_rect(mx - pw / 2, my - 21, pw, 12, col);
-                draw_text_centered(&mut self.fb, fw, fh, mx, my - 18, lbl, col, 1);
+                draw_text_centered(&mut self.fb, fw, fh, mx, my - 18, &lbl, col, 1);
             }
         } else if !selected.is_empty() && !modal_open && self.rmb_drag_preview.is_none() {
             // Smart hover cue for RMB-boarding friendly IFV/APC when infantry are selected!
@@ -4239,7 +4921,7 @@ impl PixelRenderer {
             self.stroke_rect(b.x, b.y, b.w, b.h, 0x4ade80);
             draw_text_centered(&mut self.fb, fw, fh, b.x + b.w / 2, b.y + 5, "DEPLOY PHASE // [LAUNCH BATTLE (SPACE)]", 0x4ade80, 1);
             let hint = if b.w >= 340 {
-                "RMB-DRAG:PLACE FORM | SHIFT+RMB:QUEUE | Y:DROP@ | K:KEYS"
+                "RMB-DRAG:PLACE FORM | SHIFT+RMB:QUEUE | Y:DROP-AT | K:KEYS"
             } else {
                 "RMB-DRAG:FORM | SHIFT+RMB:QUEUE | SPACE:GO"
             };
@@ -4912,8 +5594,7 @@ impl PixelRenderer {
             for m in 0..alive_men { order[m] = (offs[m].0 + offs[m].1, m); }
             order[..alive_men].sort_unstable_by_key(|k| k.0);
 
-            for k in 0..alive_men {
-                let m = order[k].1;
+            for &(_, m) in order.iter().take(alive_men) {
                 let anim = if s.u_state[i] == STATE_JUMPING || firing {
                     5
                 } else if moving {
@@ -5256,10 +5937,12 @@ impl PixelRenderer {
                         }
 
                         let mut opaque = has_smoke && smoke_gen_map[idx] == smoke_gen;
-                        if !opaque && !is_air && obs_el < occ_thresh[idx] {
-                            if !has_own_bldg || (tile_bldg[idx] as i16) != obs_bldg {
-                                opaque = true;
-                            }
+                        if !opaque
+                            && !is_air
+                            && obs_el < occ_thresh[idx]
+                            && (!has_own_bldg || (tile_bldg[idx] as i16) != obs_bldg)
+                        {
+                            opaque = true;
                         }
 
                         if blocked {
@@ -5333,7 +6016,7 @@ impl PixelRenderer {
 
         if observers.len() >= 6 {
             let n_obs = observers.len();
-            let chunks = (n_obs + 3) / 4;
+            let chunks = n_obs.div_ceil(4);
             let obs_slice = &observers;
             RenderPool::global().parallel_for(chunks, move |ci| {
                 let i0 = ci * 4;
@@ -5787,6 +6470,10 @@ impl PixelRenderer {
 
         let active_tier = match self.ability_mode {
             AbilityMode::Spawn(ut) if (ut as usize) < UNIT_DEFS.len() => Some(UNIT_DEFS[ut as usize].deploy_tier),
+            AbilityMode::SpawnCard(slot) if (slot as usize) < MAX_DECK_CARDS => {
+                let ut = s.deck_unit[0][slot as usize] as usize;
+                if ut < UNIT_DEFS.len() { Some(UNIT_DEFS[ut].deploy_tier) } else { None }
+            }
             _ => None,
         };
 
@@ -6005,12 +6692,83 @@ impl PixelRenderer {
         }
 
         // Compact Reverse-Move status badge when Z-toggle is active!
-        if self.reverse_move_mode && px + 116 < fw as i32 - 8 {
+        if self.reverse_move_mode && px + 88 < fw as i32 - 8 {
             let lbl = "REVERSE [Z]";
             let pw = (lbl.len() as i32) * 6 + 10;
             self.fill_rect_alpha(px, py, pw, 17, 0x2a1d06, 230);
             self.stroke_rect(px, py, pw, 17, 0xfacc15);
             draw_text_centered(&mut self.fb, fw, fh, px + pw / 2, py + 5, lbl, 0xfacc15, 1);
+            px += pw + 4;
+        }
+
+        // Context-sensitive WARNO Command Strip pills for Radar AA ([R]) & Indirect Artillery ([B] / [SH+B])!
+        let mut radar_total = 0usize;
+        let mut radar_on = 0usize;
+        let mut has_arty = false;
+        let mut arty_firing = false;
+        for &u in selected {
+            if u < MAX_UNITS && s.u_active[u] != 0 && s.u_team[u] == 0 {
+                let tr = UNIT_DEFS[s.u_type[u] as usize].traits;
+                if (tr & TRAIT_RADAR_AA) != 0 {
+                    radar_total += 1;
+                    if s.u_radar_off[u] == 0 && (s.u_order_flags[u] & FLAG_RADAR_OFF) == 0 {
+                        radar_on += 1;
+                    }
+                }
+                if (tr & TRAIT_INDIRECT_ARTY) != 0 {
+                    has_arty = true;
+                    if s.u_fire_pos_active[u] != 0 {
+                        arty_firing = true;
+                    }
+                }
+            }
+        }
+        self.layout.btn_radar_toggle = Rect::new(0, 0, 0, 0);
+        self.layout.btn_fire_pos = Rect::new(0, 0, 0, 0);
+        self.layout.btn_fire_smoke = Rect::new(0, 0, 0, 0);
+
+        if radar_total > 0 {
+            let is_on = radar_on > 0;
+            let lbl = if is_on { "[R] RADAR: ON" } else { "[R] RADAR: OFF" };
+            let pw = (lbl.len() as i32) * 6 + 12;
+            if px + pw < fw as i32 - 8 {
+                let r = Rect::new(px, py, pw, 17);
+                self.layout.btn_radar_toggle = r;
+                let hov = r.contains(self.mouse_fb_x, self.mouse_fb_y);
+                let col = if is_on { 0x22d3ee } else { 0xf59e0b };
+                let bg = if is_on { 0x0b2a38 } else { 0x281c08 };
+                self.fill_rect_alpha(r.x, r.y, r.w, r.h, if hov { 0x16384a } else { bg }, 235);
+                self.stroke_rect(r.x, r.y, r.w, r.h, col);
+                draw_text_centered(&mut self.fb, fw, fh, r.x + r.w / 2, r.y + 5, lbl, col, 1);
+                px += pw + 4;
+            }
+        }
+        if has_arty {
+            let he_active = matches!(self.ability_mode, AbilityMode::FirePos { smoke: false });
+            let lbl_he = if arty_firing { "[B] FIRING POS" } else { "[B] FIRE POS" };
+            let pw_he = (lbl_he.len() as i32) * 6 + 10;
+            if px + pw_he < fw as i32 - 8 {
+                let r = Rect::new(px, py, pw_he, 17);
+                self.layout.btn_fire_pos = r;
+                let hov = r.contains(self.mouse_fb_x, self.mouse_fb_y);
+                let col = if he_active || arty_firing { 0xfacc15 } else { 0xf97316 };
+                self.fill_rect_alpha(r.x, r.y, r.w, r.h, if he_active || hov { 0x331b08 } else { 0x1c1008 }, 235);
+                self.stroke_rect(r.x, r.y, r.w, r.h, col);
+                draw_text_centered(&mut self.fb, fw, fh, r.x + r.w / 2, r.y + 5, lbl_he, col, 1);
+                px += pw_he + 4;
+            }
+            let smk_active = matches!(self.ability_mode, AbilityMode::FirePos { smoke: true });
+            let lbl_smk = "[SH+B] SMOKE";
+            let pw_smk = (lbl_smk.len() as i32) * 6 + 10;
+            if px + pw_smk < fw as i32 - 8 {
+                let r = Rect::new(px, py, pw_smk, 17);
+                self.layout.btn_fire_smoke = r;
+                let hov = r.contains(self.mouse_fb_x, self.mouse_fb_y);
+                let col = if smk_active { 0x67e8f9 } else { 0xcbd5e1 };
+                self.fill_rect_alpha(r.x, r.y, r.w, r.h, if smk_active || hov { 0x1e293b } else { 0x0f172a }, 235);
+                self.stroke_rect(r.x, r.y, r.w, r.h, col);
+                draw_text_centered(&mut self.fb, fw, fh, r.x + r.w / 2, r.y + 5, lbl_smk, col, 1);
+            }
         }
     }
 
@@ -6571,15 +7329,19 @@ impl PixelRenderer {
         let fh = self.fb_h;
         self.fill_rect(0, lay.dock_y0, fw as i32, DOCK_H, 0x0e131d);
 
+        let blue_fac = s.team_faction_id(0) as usize;
+        let blue_meta = &FACTION_META[blue_fac % FACTION_META.len()];
+
         // Box 1: Squad & Terrain Inspector
         let ir = lay.inspector_rect;
         self.fill_rect(ir.x, ir.y, ir.w, ir.h, 0x0a0e16);
         self.stroke_rect(ir.x, ir.y, ir.w, ir.h, 0x253247);
+        self.fill_rect(ir.x + 1, ir.y + 1, 2, ir.h - 2, blue_meta.primary_rgb);
         let mtx = ((self.mouse_world_x / TILE_PX).clamp(0, MAP_W as i32 - 1)) as usize;
         let mty = ((self.mouse_world_y / TILE_PX).clamp(0, MAP_H as i32 - 1)) as usize;
         let mtp = &TERRAIN_PROPS[s.tile_type[mty * MAP_W + mtx] as usize];
         let mel = match s.tile_elev[mty * MAP_W + mtx] { 2 => "HI", 0 => "LO", _ => "LV1" };
-        let max_chars = ((ir.w - 12) / 6).max(16) as usize;
+        let max_chars = ((ir.w - 14) / 6).max(16) as usize;
         let clip = |t: String| -> String { if t.len() > max_chars { t[..max_chars].to_string() } else { t } };
 
         let b_hov = s.building_at_world(self.mouse_world_x, self.mouse_world_y);
@@ -6598,11 +7360,11 @@ impl PixelRenderer {
             } else {
                 format!("{}F +{}% | CAP:?/{}", st, BLDG_RANGE_PCT[st] - 100, s.b_cap[hb])
             };
-            draw_text(&mut self.fb, fw, fh, ir.x + 6, ir.y + 5, &clip(bldg_txt), 0xfacc15, 1);
+            draw_text(&mut self.fb, fw, fh, ir.x + 7, ir.y + 5, &clip(bldg_txt), 0xfacc15, 1);
         } else {
             let mtt = s.tile_type[mty * MAP_W + mtx];
             let tcol = if mtt == TERRAIN_WRECK { 0xf97316 } else if mtt == TERRAIN_FORD { 0x38bdf8 } else if mtt == TERRAIN_WATER { 0x0ea5e9 } else { 0x4ade80 };
-            draw_text(&mut self.fb, fw, fh, ir.x + 6, ir.y + 5, &clip(format!("{} [{}] {}%CV", mtp.name, mel, (100 - mtp.inf_dmg_pct).max(0))), tcol, 1);
+            draw_text(&mut self.fb, fw, fh, ir.x + 7, ir.y + 5, &clip(format!("{} [{}] {}%CV", mtp.name, mel, (100 - mtp.inf_dmg_pct).max(0))), tcol, 1);
         }
         if selected.is_empty() {
             let mtt = s.tile_type[mty * MAP_W + mtx];
@@ -6615,9 +7377,11 @@ impl PixelRenderer {
             } else {
                 format!("SPD INF:{}% WHL:{}% MCH:{}%", mtp.speed_inf_pct, mtp.speed_whl_pct, mtp.speed_wlk_pct)
             };
-            draw_text(&mut self.fb, fw, fh, ir.x + 6, ir.y + 18, &clip(spd_txt), 0x38bdf8, 1);
-            draw_text(&mut self.fb, fw, fh, ir.x + 6, ir.y + 30, &clip("1-0:GRPS | RMB-DRAG:FORM".to_string()), 0x94a3b8, 1);
-            draw_text(&mut self.fb, fw, fh, ir.x + 6, ir.y + 42, &clip("U:DROP Y:DROP@ L:BOARD K:KEYS".to_string()), 0x7c8ea6, 1);
+            draw_text(&mut self.fb, fw, fh, ir.x + 7, ir.y + 18, &clip(spd_txt), 0x38bdf8, 1);
+            draw_text(&mut self.fb, fw, fh, ir.x + 7, ir.y + 32, &clip(format!("FORCE: {}", blue_meta.name)), blue_meta.primary_rgb, 1);
+            draw_text(&mut self.fb, fw, fh, ir.x + 7, ir.y + 45, &clip(format!("DECK: {}", session.blue_deck.name)), 0xdce6f2, 1);
+            draw_text(&mut self.fb, fw, fh, ir.x + 7, ir.y + 58, &clip("F1-F7:TABS | R:RADAR | B:ARTY".to_string()), 0x94a3b8, 1);
+            draw_text(&mut self.fb, fw, fh, ir.x + 7, ir.y + 72, &clip("1-0:GRPS | RMB-DRAG:FORM".to_string()), 0x7c8ea6, 1);
         } else if selected.len() == 1 {
             let id = *selected.iter().next().unwrap();
             if s.u_active[id] != 0 {
@@ -6625,9 +7389,8 @@ impl PixelRenderer {
                 let st = s.u_stress[id];
                 let coh = if st < 250 { "HIGH" } else if st < 500 { "NORM" } else if st < 750 { "SHAKEN" } else if st < 950 { "PANIC" } else { "ROUTED" };
                 let g_st = Simulation::unit_garrison_stories(s, id);
-                let hg = if g_st > 0 { format!(" [{}F+{}%]", g_st, BLDG_RANGE_PCT[g_st] - 100) } else if (s.u_order_flags[id] & FLAG_HIGH_GROUND) != 0 { " ^HI".to_string() } else { String::new() };
-                draw_text(&mut self.fb, fw, fh, ir.x + 6, ir.y + 17, &clip(format!("{} V:{}{}", def.name, s.u_vet[id], hg)), def.accent_rgb, 1);
-                // Live terrain movement speed multiplier for selected unit!
+                let hg = if g_st > 0 { format!(" [{}F]", g_st) } else if (s.u_order_flags[id] & FLAG_HIGH_GROUND) != 0 { " +HI".to_string() } else { String::new() };
+                draw_text(&mut self.fb, fw, fh, ir.x + 7, ir.y + 17, &clip(format!("{} {}{}", def.name, vet_stars(s.u_vet[id]), hg)), def.accent_rgb, 1);
                 let utx = ((s.u_x[id] >> (FP_SHIFT + 4)).clamp(0, MAP_W as i32 - 1)) as usize;
                 let uty = ((s.u_y[id] >> (FP_SHIFT + 4)).clamp(0, MAP_H as i32 - 1)) as usize;
                 let utt = s.tile_type[uty * MAP_W + utx];
@@ -6638,97 +7401,205 @@ impl PixelRenderer {
                     MOVE_WALKER => utp.speed_wlk_pct,
                     _ => 100,
                 };
-                draw_text(&mut self.fb, fw, fh, ir.x + 6, ir.y + 28, &clip(format!("HP:{}/{} {} SPD:{}%", s.u_hp[id], s.u_max_hp[id], coh, cur_spd_pct)), 0xdce6f2, 1);
+                draw_text(&mut self.fb, fw, fh, ir.x + 7, ir.y + 29, &clip(format!("HP:{}/{} {} SPD:{}%", s.u_hp[id], s.u_max_hp[id], coh, cur_spd_pct)), 0xdce6f2, 1);
                 if def.transport_cap > 0 {
-                    // Draw crisp cyan Transport Passenger Pips [■□] right in the Inspector Box!
                     let cap = def.transport_cap as i32;
                     let cnt = s.u_passenger_cnt[id] as i32;
                     for p in 0..cap {
-                        let px = ir.x + 6 + p * 8;
-                        let py = ir.y + 40;
+                        let px = ir.x + 7 + p * 8;
+                        let py = ir.y + 42;
                         if p < cnt {
                             self.fill_rect(px, py, 6, 6, 0x22d3ee);
                         } else {
                             self.stroke_rect(px, py, 6, 6, 0x475569);
                         }
                     }
-                    let txt_x = ir.x + 8 + cap * 8;
+                    let txt_x = ir.x + 9 + cap * 8;
                     let rem_chars = ((ir.x + ir.w - 4 - txt_x) / 6).max(8) as usize;
                     let cargo_s = if cnt > 0 {
-                        format!("CARGO {}/{} [U:DRP Y:AT]", cnt, cap)
+                        format!("CARGO {}/{} [U/Y]", cnt, cap)
                     } else {
-                        format!("CARGO 0/{} [L/RMB:BRD]", cap)
+                        format!("CARGO 0/{} [L:BRD]", cap)
                     };
-                    let cargo_clip = if cargo_s.len() > rem_chars { &cargo_s[..rem_chars] } else { &cargo_s };
-                    draw_text(&mut self.fb, fw, fh, txt_x, ir.y + 40, cargo_clip, 0x34d399, 1);
-                    draw_text(&mut self.fb, fw, fh, ir.x + 6, ir.y + 52, &clip(format!("F{}/S{}/R{} AM:{}", def.front_armor, def.side_armor, def.rear_armor, s.u_ammo[id])), 0xfacc15, 1);
+                    draw_text(&mut self.fb, fw, fh, txt_x, ir.y + 42, clip_str(&cargo_s, rem_chars), 0x34d399, 1);
+                    draw_text(&mut self.fb, fw, fh, ir.x + 7, ir.y + 54, &clip(format!("F{}/S{}/R{} AM:{}", def.front_armor, def.side_armor, def.rear_armor, s.u_ammo[id])), 0xfacc15, 1);
                 } else {
                     let l3 = if g_st > 0 {
                         format!("GARRISON RNG:{}PX | E:EVAC", Simulation::unit_effective_range_px(s, id, 1))
                     } else if utt == TERRAIN_WATER {
-                        format!("WADING DEEP RIVER ({}% SPD)", cur_spd_pct)
+                        format!("WADING RIVER ({}% SPD)", cur_spd_pct)
                     } else if utt == TERRAIN_FORD {
-                        format!("CROSSING RIVER FORD ({}% SPD)", cur_spd_pct)
+                        format!("CROSSING FORD ({}% SPD)", cur_spd_pct)
                     } else if def.front_armor > 0 {
                         format!("F{}/S{}/R{} ERA:{} AM:{}", def.front_armor, def.side_armor, def.rear_armor, s.u_era[id], s.u_ammo[id])
                     } else {
-                        format!("{} AM:{} ({} MEN)", def.role, s.u_ammo[id], def.squad_size)
+                        format!("{} AM:{} ({}M)", def.role, s.u_ammo[id], def.squad_size)
                     };
-                    draw_text(&mut self.fb, fw, fh, ir.x + 6, ir.y + 41, &clip(l3), 0xfacc15, 1);
+                    draw_text(&mut self.fb, fw, fh, ir.x + 7, ir.y + 42, &clip(l3), 0xfacc15, 1);
+
+                    // Context special line: Radar AA toggle, Indirect Artillery Fire Pos, or Terrain Affinity + Traits!
+                    if (def.traits & TRAIT_RADAR_AA) != 0 {
+                        let rdr_off = s.u_radar_off[id] != 0 || (s.u_order_flags[id] & FLAG_RADAR_OFF) != 0;
+                        let (rtxt, rcol) = if rdr_off {
+                            ("[R] RADAR: OFF (SEAD SAFE)", 0xf59e0b)
+                        } else {
+                            ("[R] RADAR: ON (SEAD VULN)", 0x22d3ee)
+                        };
+                        draw_text(&mut self.fb, fw, fh, ir.x + 7, ir.y + 55, &clip(rtxt.to_string()), rcol, 1);
+                    } else if (def.traits & TRAIT_INDIRECT_ARTY) != 0 {
+                        let atxt = if s.u_fire_pos_active[id] != 0 {
+                            "[B] BARRAGE ACTIVE | X:STOP"
+                        } else {
+                            "[B] FIRE POS | SH+B:SMOKE"
+                        };
+                        draw_text(&mut self.fb, fw, fh, ir.x + 7, ir.y + 55, &clip(atxt.to_string()), 0xf97316, 1);
+                    } else if (def.traits & TRAIT_SUBTERRANEAN) != 0 {
+                        let stxt = if s.u_sub_depth[id] > 0 {
+                            format!("SUBTERRANEAN BURROW ({}%)", (s.u_sub_depth[id] as i32 * 5).min(100))
+                        } else {
+                            "SUB-DRILL READY (OPEN SOIL)".to_string()
+                        };
+                        draw_text(&mut self.fb, fw, fh, ir.x + 7, ir.y + 55, &clip(stxt), 0xfb923c, 1);
+                    } else {
+                        let (aff_lbl, aff_col, _) = affinity_badge(def.terrain_affinity);
+                        let (chips, n_chips) = collect_trait_chips(def.traits);
+                        let mut line = format!("[{}]", aff_lbl);
+                        for (clbl, _) in chips.iter().take(n_chips.min(3)) {
+                            line.push(' ');
+                            line.push_str(clbl);
+                        }
+                        draw_text(&mut self.fb, fw, fh, ir.x + 7, ir.y + 55, &clip(line), aff_col, 1);
+                    }
                 }
+                // Compact bottom counterplay / range line inside 90px inspector
+                let rng_s = if def.range_px > 0 {
+                    format!("RNG:{} AP:{} DMG:{}", def.range_px, def.pen, def.damage)
+                } else {
+                    "LOGISTICS / SUPPORT".to_string()
+                };
+                draw_text(&mut self.fb, fw, fh, ir.x + 7, ir.y + 72, &clip(rng_s), 0x94a3b8, 1);
             }
         } else {
-            draw_text(&mut self.fb, fw, fh, ir.x + 6, ir.y + 18, &clip(format!("{} SQUADS | FORM:{}", selected.len(), formation_label(self.active_formation))), 0x22d3ee, 1);
-            draw_text(&mut self.fb, fw, fh, ir.x + 6, ir.y + 30, &clip("RMB-DRAG:LINE | T:FORM | CTRL+1-0".to_string()), 0x94a3b8, 1);
-            draw_text(&mut self.fb, fw, fh, ir.x + 6, ir.y + 42, &clip("U:DROP Y:DROP@ L:BOARD Z:REV".to_string()), 0xfacc15, 1);
+            draw_text(&mut self.fb, fw, fh, ir.x + 7, ir.y + 18, &clip(format!("{} SQUADS | FORM:{}", selected.len(), formation_label(self.active_formation))), 0x22d3ee, 1);
+            draw_text(&mut self.fb, fw, fh, ir.x + 7, ir.y + 32, &clip("RMB-DRAG:LINE | T:FORM | CTRL+1-0".to_string()), 0x94a3b8, 1);
+            draw_text(&mut self.fb, fw, fh, ir.x + 7, ir.y + 46, &clip("U:DROP Y:DROP-AT L:BRD Z:REV".to_string()), 0xfacc15, 1);
+            draw_text(&mut self.fb, fw, fh, ir.x + 7, ir.y + 60, &clip("R:RADAR AA | B:ARTY FIRE POS".to_string()), 0xf97316, 1);
+            draw_text(&mut self.fb, fw, fh, ir.x + 7, ir.y + 74, &clip("Q:ATK-MOVE | X:STOP | E:EVAC".to_string()), 0x7c8ea6, 1);
         }
 
-        // Box 2: 11-Card Responsive Tactical Deck (6x2 grid: 11 units incl. APC + 12th slot Formation selector!)
+        // Box 2: WARNO 7-Tab Call-In Bar (F1 LOG .. F7 VTL + Live Unit Cards from Player Deck!)
         let dr = lay.deck_rect;
         self.fill_rect(dr.x, dr.y, dr.w, dr.h, 0x0a0e16);
         self.stroke_rect(dr.x, dr.y, dr.w, dr.h, 0x253247);
-        for (idx, def) in UNIT_DEFS.iter().enumerate() {
-            if idx >= lay.deck_btns.len() { break; }
-            let r = lay.deck_btns[idx];
-            let active = matches!(self.ability_mode, AbilityMode::Spawn(u) if u == idx as u8);
-            let hover = r.contains(self.mouse_fb_x, self.mouse_fb_y);
-            self.fill_rect(r.x, r.y, r.w, r.h, if active { 0x262008 } else if hover { 0x162133 } else { 0x0e1420 });
-            self.stroke_rect(r.x, r.y, r.w, r.h, if active { 0xfacc15 } else if hover { 0x22d3ee } else { 0x223044 });
-            // Forward deploy tier corner stripe (emerald=Recon, orange=Infiltrator)
-            if def.deploy_tier == DEPLOY_RECON {
-                self.fill_rect(r.x + 1, r.y + 1, 2, r.h - 2, 0x4ade80);
-            } else if def.deploy_tier == DEPLOY_INFILTRATE {
-                self.fill_rect(r.x + 1, r.y + 1, 2, r.h - 2, 0xfb923c);
+
+        let card_cnt = (s.deck_card_cnt[0].max(0) as usize).min(MAX_DECK_CARDS);
+        let mut tab_rem_totals = [0u16; NUM_TABS];
+        let mut tab_card_slots: [Vec<u8>; NUM_TABS] = std::array::from_fn(|_| Vec::new());
+        for slot in 0..card_cnt {
+            let ut = s.deck_unit[0][slot];
+            if (ut as usize) < NUM_UNIT_TYPES {
+                let t = (UNIT_DEFS[ut as usize].tab as usize) % NUM_TABS;
+                tab_card_slots[t].push(slot as u8);
+                tab_rem_totals[t] = tab_rem_totals[t].saturating_add(s.deck_rem[0][slot] as u16);
             }
-            let fkey = match idx {
-                0..=8 => format!("F{}", idx + 1),
-                9 => "F10".to_string(),
-                _ => "F12".to_string(),
-            };
-            let title = if r.w >= 86 {
-                format!("[{}]{}", fkey, def.code)
-            } else {
-                format!("{}{}", fkey, def.code)
-            };
-            draw_text(&mut self.fb, fw, fh, r.x + 4, r.y + 3, &title, def.accent_rgb, 1);
-            let cost_s = format!("{}", def.cost);
-            let cost_x = r.x + r.w - (cost_s.len() as i32) * 6 - 3;
-            draw_text(&mut self.fb, fw, fh, cost_x, r.y + 3, &cost_s, 0xfacc15, 1);
-            let sub_max = ((r.w - 8) / 6).max(6) as usize;
-            let sub = if def.role.len() > sub_max { &def.role[..sub_max] } else { def.role };
-            draw_text(&mut self.fb, fw, fh, r.x + 4, r.y + 14, sub, 0x7c8ea6, 1);
         }
-        // 12th slot: Clickable Squad Formation Mode Cycle Card ([T] FORM: KEEP/LINE/WEDGE/COL/SPREAD)
+
+        // Row 1 inside deck_rect: 7 WARNO Category Tabs + [T] Formation Mode button!
+        let active_tab = (self.active_deck_tab as usize) % NUM_TABS;
+        for t in 0..NUM_TABS {
+            let tr = lay.tab_btns[t];
+            let is_act = t == active_tab;
+            let hov = tr.contains(self.mouse_fb_x, self.mouse_fb_y);
+            let empty = tab_rem_totals[t] == 0;
+            let bg = if is_act { 0x10283b } else if hov { 0x172436 } else { 0x0d1420 };
+            let border = if is_act { blue_meta.primary_rgb } else if hov { 0x67e8f9 } else if empty { 0x1b2433 } else { 0x26354d };
+            let fg = if is_act { 0xffffff } else if empty { 0x475569 } else if hov { 0x67e8f9 } else { 0xcbd5e1 };
+            self.fill_rect(tr.x, tr.y, tr.w, tr.h, bg);
+            self.stroke_rect(tr.x, tr.y, tr.w, tr.h, border);
+            if is_act {
+                self.fill_rect(tr.x + 1, tr.y + 1, tr.w - 2, 2, blue_meta.primary_rgb);
+            }
+            let short_tab = if t == TAB_AA as usize && tr.w < 74 { "AA" } else { TAB_NAMES[t] };
+            let lbl = if tr.w >= 82 {
+                format!("F{} {}:{}", t + 1, short_tab, tab_rem_totals[t])
+            } else if tr.w >= 62 {
+                format!("F{} {}", t + 1, short_tab)
+            } else {
+                short_tab.to_string()
+            };
+            draw_text_centered(&mut self.fb, fw, fh, tr.x + tr.w / 2, tr.y + 6, &lbl, fg, 1);
+        }
         {
             let fr = lay.btn_formation;
             let hover = fr.contains(self.mouse_fb_x, self.mouse_fb_y);
             self.fill_rect(fr.x, fr.y, fr.w, fr.h, if hover { 0x123044 } else { 0x0d1b29 });
             self.stroke_rect(fr.x, fr.y, fr.w, fr.h, if hover { 0x67e8f9 } else { 0x22d3ee });
-            draw_text(&mut self.fb, fw, fh, fr.x + 4, fr.y + 3, "[T] FORM", 0xfacc15, 1);
-            let flbl = format!("MODE:{}", formation_label(self.active_formation));
-            let fmax = ((fr.w - 8) / 6).max(6) as usize;
-            let ftxt = if flbl.len() > fmax { formation_label(self.active_formation) } else { &flbl };
-            draw_text(&mut self.fb, fw, fh, fr.x + 4, fr.y + 14, ftxt, 0x4ade80, 1);
+            let flbl = if fr.w >= 82 {
+                format!("[T] {}", formation_label(self.active_formation))
+            } else {
+                format!("T:{}", formation_label(self.active_formation))
+            };
+            draw_text_centered(&mut self.fb, fw, fh, fr.x + fr.w / 2, fr.y + 6, &flbl, 0x4ade80, 1);
+        }
+
+        // Row 2 inside deck_rect: Compact WARNO Unit Cards for Active Tab!
+        let active_slots = &tab_card_slots[active_tab];
+        let n_show = active_slots.len().min(8);
+        self.layout.callin_card_cnt = n_show;
+        let tray_y = dr.y + 22;
+        let tray_h = (dr.h - 25).max(58);
+        if n_show == 0 {
+            draw_text_centered(
+                &mut self.fb,
+                fw,
+                fh,
+                dr.x + dr.w / 2,
+                tray_y + tray_h / 2 - 4,
+                &format!("NO {} CARDS IN ACTIVE BATTLEGROUP", TAB_NAMES[active_tab]),
+                0x64748b,
+                1,
+            );
+        } else {
+            let cgap = if dr.w >= 620 { 4 } else { 3 };
+            let avail_w = dr.w - 8;
+            let cw = ((avail_w - ((n_show as i32) - 1) * cgap) / (n_show as i32)).clamp(52, 114);
+            let cx0 = dr.x + 4;
+            for (k, &slot) in active_slots.iter().take(n_show).enumerate() {
+                let r = Rect::new(cx0 + (k as i32) * (cw + cgap), tray_y, cw, tray_h);
+                self.layout.callin_card_rects[k] = (r, slot);
+                let si = slot as usize;
+                let ut = s.deck_unit[0][si];
+                let trn = s.deck_trn[0][si];
+                let vet = s.deck_vet[0][si];
+                let rem = s.deck_rem[0][si];
+                let max_a = s.deck_max[0][si];
+                let mut total_cost = UNIT_DEFS[ut as usize].cost;
+                if trn != NO_TRANSPORT && (trn as usize) < NUM_UNIT_TYPES {
+                    total_cost += UNIT_DEFS[trn as usize].cost;
+                }
+                let is_sel = matches!(self.ability_mode, AbilityMode::SpawnCard(cs) if cs == slot);
+                let is_hov = r.contains(self.mouse_fb_x, self.mouse_fb_y);
+                let disabled = rem == 0 || s.req[0] < total_cost;
+                self.draw_unit_card(
+                    r,
+                    UnitCardVisual {
+                        unit_type: ut,
+                        vet,
+                        transport_type: trn,
+                        avail_rem: rem,
+                        avail_max: max_a,
+                        show_ratio: true,
+                        deploy_cost: total_cost,
+                        selected: is_sel,
+                        hovered: is_hov,
+                        disabled,
+                        compact: true,
+                        badge_right: None,
+                        hotkey_idx: Some((k + 1) as u8),
+                        team: 0,
+                    },
+                );
+            }
         }
 
         // Box 3: Conflict-Free Quick Controls Reference (clickable -> opens full [KEYS] overlay!)
@@ -6737,11 +7608,13 @@ impl PixelRenderer {
             let hov = cr.contains(self.mouse_fb_x, self.mouse_fb_y);
             self.fill_rect(cr.x, cr.y, cr.w, cr.h, if hov { 0x111a28 } else { 0x0a0e16 });
             self.stroke_rect(cr.x, cr.y, cr.w, cr.h, if hov { 0xfacc15 } else { 0x253247 });
-            draw_text(&mut self.fb, fw, fh, cr.x + 6, cr.y + 5,  "1-0:GRPS CTRL:SET", 0x67e8f9, 1);
-            draw_text(&mut self.fb, fw, fh, cr.x + 6, cr.y + 17, "RMB-DRAG:FORM [T]", 0xdce6f2, 1);
-            draw_text(&mut self.fb, fw, fh, cr.x + 6, cr.y + 29, "U:DRP Y:AT L:BRD", 0x34d399, 1);
-            draw_text(&mut self.fb, fw, fh, cr.x + 6, cr.y + 41, "Q:AMV Z:REV E:EV", 0xdce6f2, 1);
-            draw_text(&mut self.fb, fw, fh, cr.x + 6, cr.y + 53, "[K] ALL KEYS [V]", 0xfacc15, 1);
+            let cm = ((cr.w - 10) / 6).max(16) as usize;
+            draw_text(&mut self.fb, fw, fh, cr.x + 5, cr.y + 6,  clip_str("F1-F7:TABS ALT+1-8", cm), 0x38bdf8, 1);
+            draw_text(&mut self.fb, fw, fh, cr.x + 5, cr.y + 19, clip_str("1-0:GRPS CTRL:SET", cm), 0x67e8f9, 1);
+            draw_text(&mut self.fb, fw, fh, cr.x + 5, cr.y + 32, clip_str("RMB-DRAG:FORM [T]", cm), 0xdce6f2, 1);
+            draw_text(&mut self.fb, fw, fh, cr.x + 5, cr.y + 45, clip_str("R:RADAR B:ARTY POS", cm), 0xf97316, 1);
+            draw_text(&mut self.fb, fw, fh, cr.x + 5, cr.y + 58, clip_str("U:DRP Y:AT L:BRD", cm), 0x34d399, 1);
+            draw_text(&mut self.fb, fw, fh, cr.x + 5, cr.y + 72, clip_str("[K] ALL KEYS [V]", cm), 0xfacc15, 1);
         }
 
         // Box 4: Interactive Elevation-Shaded Minimap (precomputed X-LUT + SWAR blending!)
@@ -6858,34 +7731,97 @@ impl PixelRenderer {
         let lay = self.layout;
         let fw = self.fb_w;
         let fh = self.fb_h;
-        self.fill_rect_alpha(0, lay.map_y0, fw as i32, lay.view_h, 0x05080e, 200);
+        self.fill_rect_alpha(0, lay.map_y0, fw as i32, lay.view_h, 0x05080e, 208);
         let card = lay.launch_card;
-        self.fill_rect(card.x, card.y, card.w, card.h, 0x0d1422);
+        let compact = card.h < 440;
+        self.fill_rect(card.x, card.y, card.w, card.h, 0x0c1321);
         self.stroke_rect(card.x, card.y, card.w, card.h, 0x22d3ee);
         self.stroke_rect(card.x + 2, card.y + 2, card.w - 4, card.h - 4, 0x164e63);
 
-        draw_text_shadow(&mut self.fb, fw, fh, card.x + 20, card.y + 16, "NEON ORDER // STRATEGIC RTS", 0x22d3ee, 2);
-        self.draw_button(lay.launch_btn_keys, "KEYS [K]", self.show_keys_overlay, 0xfacc15);
-        self.draw_button(lay.launch_btn_video, "DISPLAY [V]", false, 0x38bdf8);
-        draw_text(&mut self.fb, fw, fh, card.x + 20, card.y + 40, "240X240 WARNO-SCALE 3-LANE MAPS | SMOOTH ZOOM & NATIVE RESOLUTION", 0x94a3b8, 1);
-        draw_text(&mut self.fb, fw, fh, card.x + 20, card.y + 54, "SELECT THEATER OF OPERATIONS:", 0xfacc15, 1);
+        draw_text_shadow(&mut self.fb, fw, fh, card.x + 16, card.y + 13, "NEON ORDER // STRATEGIC RTS", 0x22d3ee, if card.w >= 680 { 2 } else { 1 });
+        self.draw_button(lay.launch_btn_armory, "ARMORY / DECKS [A]", self.show_armory, 0xfacc15);
+        self.draw_button(lay.launch_btn_keys, "KEYS [K]", self.show_keys_overlay, 0x67e8f9);
+        self.draw_button(lay.launch_btn_video, "VIDEO [V]", false, 0x38bdf8);
+
+        if !compact {
+            draw_text(&mut self.fb, fw, fh, card.x + 16, card.y + 34, "ROGUE-AI BATTLEGROUPS | 240X240 WARNO-SCALE MAPS | 50-AP DECKS", 0x94a3b8, 1);
+            draw_text(&mut self.fb, fw, fh, card.x + 16, card.y + 50, "1. SELECT THEATER OF OPERATIONS:", 0xfacc15, 1);
+        }
 
         for (idx, m) in MAPS.iter().enumerate() {
             let r = lay.launch_map_tabs[idx];
             let active = self.selected_map_id == idx as i32;
             let hover = r.contains(self.mouse_fb_x, self.mouse_fb_y);
-            self.fill_rect(r.x, r.y, r.w, r.h, if active { 0x123045 } else if hover { 0x162234 } else { 0x0a101b });
+            self.fill_rect(r.x, r.y, r.w, r.h, if active { 0x123045 } else if hover { 0x162234 } else { 0x09101b });
             self.stroke_rect(r.x, r.y, r.w, r.h, if active { 0x22d3ee } else if hover { 0x67e8f9 } else { 0x26354d });
-            draw_text_centered(&mut self.fb, fw, fh, r.x + r.w / 2, r.y + 6, m.code, if active { 0x22d3ee } else { 0xdce6f2 }, 1);
-            let tag = match idx { 0 => "3-LANE COMBINED ARMS", 1 => "URBAN RIVER WARFARE", _ => "AIRFIELD ARMOR & MESA" };
-            draw_text_centered(&mut self.fb, fw, fh, r.x + r.w / 2, r.y + 19, tag, 0x7c8ea6, 1);
+            if r.h >= 30 {
+                draw_text_centered(&mut self.fb, fw, fh, r.x + r.w / 2, r.y + 6, m.code, if active { 0x22d3ee } else { 0xdce6f2 }, 1);
+                let tag = match idx { 0 => "3-LANE COMBINED ARMS", 1 => "URBAN RIVER WARFARE", _ => "AIRFIELD ARMOR & MESA" };
+                draw_text_centered(&mut self.fb, fw, fh, r.x + r.w / 2, r.y + 19, tag, 0x7c8ea6, 1);
+            } else {
+                draw_text_centered(&mut self.fb, fw, fh, r.x + r.w / 2, r.y + 9, m.code, if active { 0x22d3ee } else { 0xdce6f2 }, 1);
+            }
         }
 
+        // Section 2: Blue Force & Red Force Faction + Saved Army Selectors!
+        if !compact {
+            draw_text(&mut self.fb, fw, fh, card.x + 16, lay.launch_blue_panel.y - 11, "2. SELECT ROGUE-AI FACTIONS & SAVED BATTLEGROUPS:", 0xfacc15, 1);
+        }
+        let blue_deck = self.armory.launch_deck_for(0);
+        let red_deck = self.armory.launch_deck_for(1);
+        let blue_fac_id = self.armory.blue_faction;
+        let red_fac_id = self.armory.red_faction;
+        let sides = [
+            (0u8, "BLUE FORCE (PLAYER)", 0x38bdf8, blue_fac_id, &blue_deck, lay.launch_blue_panel, lay.launch_blue_fac_btns, lay.launch_blue_army_prev, lay.launch_blue_army_box, lay.launch_blue_army_next),
+            (1u8, "RED FORCE (ENEMY AI)", 0xf87171, red_fac_id, &red_deck, lay.launch_red_panel, lay.launch_red_fac_btns, lay.launch_red_army_prev, lay.launch_red_army_box, lay.launch_red_army_next),
+        ];
+        for &(_team, header, team_col, fac_id, deck, panel, fbtns, prev_r, box_r, next_r) in &sides {
+            let meta = &FACTION_META[(fac_id as usize) % NUM_LAUNCH_FACTIONS];
+            self.fill_rect(panel.x, panel.y, panel.w, panel.h, 0x090f1a);
+            self.stroke_rect(panel.x, panel.y, panel.w, panel.h, 0x26354d);
+            self.fill_rect(panel.x + 1, panel.y + 1, panel.w - 2, 2, meta.primary_rgb);
+
+            draw_text(&mut self.fb, fw, fh, panel.x + 8, panel.y + 7, header, team_col, 1);
+            let ap_lbl = format!("AP:{}/{}", deck.used_ap(), MAX_DECK_AP);
+            draw_text(&mut self.fb, fw, fh, panel.x + panel.w - (ap_lbl.len() as i32) * 6 - 8, panel.y + 7, &ap_lbl, if deck.validate().is_ok() { 0x4ade80 } else { 0xf87171 }, 1);
+
+            for fi in 0..NUM_LAUNCH_FACTIONS {
+                let fm = &FACTION_META[fi];
+                self.draw_button(fbtns[fi], fm.code, fac_id == fi as u8, fm.primary_rgb);
+            }
+            self.draw_button(prev_r, "<", false, meta.primary_rgb);
+            self.fill_rect(box_r.x, box_r.y, box_r.w, box_r.h, 0x0d1726);
+            self.stroke_rect(box_r.x, box_r.y, box_r.w, box_r.h, meta.primary_rgb);
+            let max_ac = ((box_r.w - 10) / 6).max(10) as usize;
+            draw_text_centered(&mut self.fb, fw, fh, box_r.x + box_r.w / 2, box_r.y + (box_r.h - 7) / 2, clip_str(&deck.name, max_ac), 0xffffff, 1);
+            self.draw_button(next_r, ">", false, meta.primary_rgb);
+
+            let max_pc = ((panel.w - 16) / 6).max(20) as usize;
+            let info_y = box_r.y + box_r.h + 6;
+            if panel.h >= 104 {
+                let motto_line = format!("{} - {}", meta.name, meta.motto);
+                draw_text(&mut self.fb, fw, fh, panel.x + 8, info_y, clip_str(&motto_line, max_pc), meta.primary_rgb, 1);
+                draw_text(&mut self.fb, fw, fh, panel.x + 8, info_y + 12, clip_str(meta.doctrine, max_pc), 0x94a3b8, 1);
+                let stat_s = format!("{} CARDS | {} UNITS | {}", deck.cards.len(), deck.total_units(), if deck.validate().is_ok() { "BATTLE READY" } else { "NEEDS CMD" });
+                draw_text(&mut self.fb, fw, fh, panel.x + 8, info_y + 24, clip_str(&stat_s, max_pc), if deck.validate().is_ok() { 0x4ade80 } else { 0xf87171 }, 1);
+            } else {
+                let stat_s = format!("{} | {} CARDS | {}U", meta.code, deck.cards.len(), deck.total_units());
+                draw_text(&mut self.fb, fw, fh, panel.x + 8, info_y, clip_str(&stat_s, max_pc), meta.primary_rgb, 1);
+            }
+        }
+
+        // Section 3: Operation Modes (2x2)
+        if !compact {
+            draw_text(&mut self.fb, fw, fh, card.x + 16, lay.launch_modes[0].y - 11, "3. LAUNCH OPERATION:", 0xfacc15, 1);
+        }
+        let b_code = FACTION_META[(blue_fac_id as usize) % NUM_LAUNCH_FACTIONS].code;
+        let r_code = FACTION_META[(red_fac_id as usize) % NUM_LAUNCH_FACTIONS].code;
+        let vs_desc = format!("{} VS {} ACROSS ALL 5 SECTORS!", b_code, r_code);
         let cards = [
-            ("GUIDED COMBINED-ARMS OP",    "1. OP FULDA SPRAWL",          "DRONE RECON, RIDGE VAULT [J],",   "PHASE [P], APC/IFV DROPS, CAP +2"),
-            ("LIVE 3-LANE AI VS AI",       "2. AUTO-DEMO THEATER",        "WATCH AEGIS VS IRON CLASH ACROSS", "ALL 5 SECTORS OR SCRUB REPLAYS!"),
-            ("PRE-BATTLE DEPLOY SETUP",    "3. CONQUEST SKIRMISH [DEPLOY]", "BELTS (MAIN/RECON/INFIL) + DRAG",  "FORMATIONS, APC DROPS, SPACE=GO!"),
-            ("WARNO-SCALE BENCHMARK",      "4. MEGA-BATTLE (300+)",       "300+ UNITS PUSHING ALL 3 LANES",  "+ 64-VOICE LOCK-FREE SPATIAL AUDIO"),
+            ("GUIDED COMBINED-ARMS OP",    "1. OP FULDA SPRAWL",            "DRONE RECON, RIDGE VAULT [J],".to_string(),   "PHASE [P], APC/IFV DROPS, CAP +2".to_string()),
+            ("LIVE 3-LANE AI VS AI",       "2. AUTO-DEMO THEATER",          vs_desc,                                       "USES SELECTED BLUE & RED ARMIES!".to_string()),
+            ("PRE-BATTLE DEPLOY SETUP",    "3. CONQUEST SKIRMISH [DEPLOY]", format!("COMMAND {} VS {} AI!", b_code, r_code), "BELTS + DRAG FORMATIONS + 7-TAB HUD".to_string()),
+            ("WARNO-SCALE BENCHMARK",      "4. MEGA-BATTLE (300+)",         "300+ UNITS PUSHING ALL 3 LANES".to_string(),  "+ 64-VOICE LOCK-FREE SPATIAL AUDIO".to_string()),
         ];
         for (i, (tag, title, d1, d2)) in cards.iter().enumerate() {
             let r = lay.launch_modes[i];
@@ -6893,17 +7829,29 @@ impl PixelRenderer {
             let is_deploy_card = i == 2;
             self.fill_rect(r.x, r.y, r.w, r.h, if hover { 0x132638 } else if is_deploy_card { 0x091915 } else { 0x0a101b });
             self.stroke_rect(r.x, r.y, r.w, r.h, if hover { 0x22d3ee } else if is_deploy_card { 0x4ade80 } else { 0x26354d });
-            draw_text(&mut self.fb, fw, fh, r.x + 10, r.y + 8, tag, if is_deploy_card { 0x4ade80 } else { 0xfacc15 }, 1);
-            draw_text_shadow(&mut self.fb, fw, fh, r.x + 10, r.y + 22, title, 0xffffff, 1);
-            if r.h >= 72 {
-                draw_text(&mut self.fb, fw, fh, r.x + 10, r.y + 40, d1, 0x94a3b8, 1);
-                draw_text(&mut self.fb, fw, fh, r.x + 10, r.y + 52, d2, 0x94a3b8, 1);
+            let max_mc = ((r.w - 20) / 6).max(16) as usize;
+            draw_text(&mut self.fb, fw, fh, r.x + 10, r.y + 8, clip_str(tag, max_mc), if is_deploy_card { 0x4ade80 } else { 0xfacc15 }, 1);
+            draw_text_shadow(&mut self.fb, fw, fh, r.x + 10, r.y + 22, clip_str(title, max_mc), 0xffffff, 1);
+            if r.h >= 68 {
+                draw_text(&mut self.fb, fw, fh, r.x + 10, r.y + 40, clip_str(d1, max_mc), 0x94a3b8, 1);
+                draw_text(&mut self.fb, fw, fh, r.x + 10, r.y + 52, clip_str(d2, max_mc), 0x94a3b8, 1);
             }
         }
 
         let sel_sub = MAPS[(self.selected_map_id as usize) % NUM_MAPS].subtitle;
-        draw_text_centered(&mut self.fb, fw, fh, card.x + card.w / 2, card.y + card.h - 32, sel_sub, 0x67e8f9, 1);
-        draw_text_centered(&mut self.fb, fw, fh, card.x + card.w / 2, card.y + card.h - 18, "CTRL+1-0:SQUAD GRPS | RMB-DRAG:FORMATIONS | [K] KEYS | [V] VIDEO", 0x4ade80, 1);
+        if !compact {
+            draw_text_centered(&mut self.fb, fw, fh, card.x + card.w / 2, card.y + card.h - 32, sel_sub, 0x67e8f9, 1);
+        }
+        draw_text_centered(
+            &mut self.fb,
+            fw,
+            fh,
+            card.x + card.w / 2,
+            card.y + card.h - 17,
+            "[A] ARMORY | F1-F7:CALL-IN TABS | [R] RADAR | [B] ARTY POS | [K] KEYS",
+            0x4ade80,
+            1,
+        );
     }
 
     fn draw_keys_overlay(&mut self) {
@@ -6975,16 +7923,16 @@ impl PixelRenderer {
         }
 
         yr += 10;
-        draw_text(&mut self.fb, fw, fh, col_r, yr, "DECK, ABILITIES & CAMERA", 0xa78bfa, 1);
+        draw_text(&mut self.fb, fw, fh, col_r, yr, "7-TAB DECK, RADAR, ARTY & CAM", 0xa78bfa, 1);
         yr += 14;
         for (k, d) in [
-            ("ALT+1-0/F1-10","BUY & DEPLOY UNIT (F12 / DECK = APC)"),
+            ("F1-F7/ALT1-8", "SWITCH WARNO TAB / CALL-IN CARD"),
+            ("R / SH+R",     "TOGGLE RADAR AA (SEAD) / RAIN FX"),
+            ("B / SH+B",     "ARTY FIRE POS HE / SMOKE (ALT+RMB)"),
             ("G / J / P",    "SMOKE / JETPACK VAULT / PHASE BLINK"),
-            ("C (HOLD)",     "3D LINE OF SIGHT & RANGE RAYCASTER"),
-            ("F / R",        "FOG OF WAR TOGGLE / ACID RAIN FX"),
+            ("C / F",        "HOLD 3D LOS RAYCASTER / FOG OF WAR"),
             ("WASD / MMB",   "PAN CAMERA | WHEEL: SMOOTH ZOOM"),
-            ("HOME / F11",   "CENTER MAP / BORDERLESS FULLSCREEN"),
-            ("K / V / M",    "KEYS OVERLAY / DISPLAY / MUSIC"),
+            ("A / K / V",    "ARMORY / KEYS / DISPLAY SETTINGS"),
         ] {
             draw_text(&mut self.fb, fw, fh, col_r, yr, k, 0xfacc15, 1);
             draw_text(&mut self.fb, fw, fh, col_r + key_col_w, yr, clip_s(d), 0xdce6f2, 1);
@@ -7014,7 +7962,9 @@ impl PixelRenderer {
 
         let c = lay.end_card;
         let blue_won = s.winner == 0;
-        let border_col = if blue_won { 0x22d3ee } else { 0xf87171 };
+        let win_idx = if blue_won { 0usize } else { 1usize };
+        let win_fac = &FACTION_META[(s.team_faction_id(win_idx as u8) as usize) % FACTION_META.len()];
+        let border_col = if blue_won { win_fac.primary_rgb } else { 0xf87171 };
         let inner_col  = if blue_won { 0x164e63 } else { 0x7f1d1d };
         let title_col  = if blue_won { 0xfacc15 } else { 0xf87171 };
 
@@ -7023,21 +7973,20 @@ impl PixelRenderer {
         self.stroke_rect(c.x + 2, c.y + 2, c.w - 4, c.h - 4, inner_col);
         self.fill_rect(c.x + 3, c.y + 3, c.w - 6, 4, border_col);
 
-        let banner = if blue_won { "AEGIS VICTORY" } else { "IRON SYNDICATE VICTORY" };
+        let banner = format!("{} VICTORY", win_fac.code);
         let sub_hdr = if blue_won {
-            "AEGIS VICTORY // CONQUEST COMPLETE"
+            format!("{} // CONQUEST COMPLETE", win_fac.name)
         } else {
-            "IRON SYNDICATE VICTORY // DEFEAT"
+            format!("{} // DEFEAT", win_fac.name)
         };
-        let win_idx = if blue_won { 0 } else { 1 };
         let reason = if s.score[win_idx] >= CONQUEST_WIN_VP {
             "CONQUEST SCORE LIMIT REACHED"
         } else {
             "ALL ENEMY COMMAND UNITS ELIMINATED"
         };
 
-        draw_text_centered(&mut self.fb, fw, fh, c.x + c.w / 2, c.y + 16, banner, title_col, 2);
-        draw_text_centered(&mut self.fb, fw, fh, c.x + c.w / 2, c.y + 38, sub_hdr, border_col, 1);
+        draw_text_centered(&mut self.fb, fw, fh, c.x + c.w / 2, c.y + 16, &banner, title_col, 2);
+        draw_text_centered(&mut self.fb, fw, fh, c.x + c.w / 2, c.y + 38, &sub_hdr, border_col, 1);
         draw_text_centered(&mut self.fb, fw, fh, c.x + c.w / 2, c.y + 52, reason, 0xcbd5e1, 1);
         self.fill_rect(c.x + 20, c.y + 66, c.w - 40, 1, 0x253247);
 
@@ -7065,9 +8014,9 @@ impl PixelRenderer {
         // Battle Summary Stats Box (Sectors Held, Units Destroyed, Match Duration)
         let mut b_secs = 0i32;
         let mut r_secs = 0i32;
-        for k in 0..NUM_SECTORS {
-            if s.sec_owner[k] == 0 { b_secs += 1; }
-            else if s.sec_owner[k] == 1 { r_secs += 1; }
+        for &owner in &s.sec_owner {
+            if owner == 0 { b_secs += 1; }
+            else if owner == 1 { r_secs += 1; }
         }
         let total_sec = (s.tick / (TICK_RATE as i32)).max(0);
         let mins = total_sec / 60;
@@ -7142,6 +8091,1819 @@ impl PixelRenderer {
 
         draw_text_centered(&mut self.fb, fw, fh, c.x + c.w / 2, c.y + c.h - 56, "TIP: USE WHEEL FOR SMOOTH CURSOR ZOOM, MMB DRAG OR WASD TO PAN, [HOME] TO CENTER", 0x94a3b8, 1);
         self.draw_button(lay.video_close_btn, "APPLY & CLOSE [ESC]", true, 0x4ade80);
+    }
+
+    // =========================================================================
+    // WARNO-STYLE UNIT CARD RENDERER & FULL-SCREEN 50-AP BATTLEGROUP ARMORY
+    // =========================================================================
+
+    fn sprite_content_bounds(sp: &Sprite) -> (i32, i32, i32, i32) {
+        let mut min_x = sp.w as i32;
+        let mut max_x = 0i32;
+        let mut min_y = sp.h as i32;
+        let mut max_y = 0i32;
+        for y in 0..sp.h {
+            let (rx0, rx1) = if y < sp.row_bounds.len() {
+                sp.row_bounds[y]
+            } else {
+                (0, sp.w as u16)
+            };
+            if rx0 >= rx1 {
+                continue;
+            }
+            let row = &sp.pixels[y * sp.w..(y + 1) * sp.w];
+            let mut row_has_solid = false;
+            for (x, &px) in row.iter().enumerate().take(rx1 as usize).skip(rx0 as usize) {
+                if px >= OPAQUE_FLAG {
+                    let xi = x as i32;
+                    if xi < min_x { min_x = xi; }
+                    if xi + 1 > max_x { max_x = xi + 1; }
+                    row_has_solid = true;
+                }
+            }
+            if row_has_solid {
+                let yi = y as i32;
+                if yi < min_y { min_y = yi; }
+                if yi + 1 > max_y { max_y = yi + 1; }
+            }
+        }
+        if min_x >= max_x || min_y >= max_y {
+            (0, 0, sp.w as i32, sp.h as i32)
+        } else {
+            (min_x, min_y, max_x, max_y)
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn blit_sprite_clipped_box(
+        &mut self,
+        sp: &Sprite,
+        dst_ax: i32,
+        dst_ay: i32,
+        scale: f32,
+        clip: Rect,
+        alpha: u32,
+        desaturate: bool,
+    ) {
+        if sp.w == 0 || sp.h == 0 || scale <= 0.01 {
+            return;
+        }
+        let dw = ((sp.w as f32) * scale).round() as i32;
+        let dh = ((sp.h as f32) * scale).round() as i32;
+        if dw <= 0 || dh <= 0 {
+            return;
+        }
+        let x0 = dst_ax - ((sp.anchor_x as f32) * scale).round() as i32;
+        let y0 = dst_ay - ((sp.anchor_y as f32) * scale).round() as i32;
+
+        let cx0 = clip.x.max(0);
+        let cy0 = clip.y.max(0);
+        let cx1 = (clip.x + clip.w).min(self.fb_w as i32);
+        let cy1 = (clip.y + clip.h).min(self.fb_h as i32);
+        let px_start = x0.max(cx0);
+        let px_end = (x0 + dw).min(cx1);
+        let py_start = y0.max(cy0);
+        let py_end = (y0 + dh).min(cy1);
+        if px_start >= px_end || py_start >= py_end {
+            return;
+        }
+
+        let fw = self.fb_w;
+        let sw = sp.w;
+        let sh = sp.h;
+        let step_fp = (65536.0 / scale).round().max(1.0) as i32;
+        let half_step = step_fp >> 1;
+        let max_sx = (sw - 1) as i32;
+        let max_sy = (sh - 1) as i32;
+        let downsample = scale < 0.78 && sw >= 24 && sh >= 24;
+        let mut sy_fp = (py_start - y0) * step_fp;
+
+        for py in py_start..py_end {
+            let sy0 = (sy_fp >> 16).clamp(0, max_sy) as usize;
+            let sy1 = ((sy_fp + half_step) >> 16).clamp(0, max_sy) as usize;
+            sy_fp += step_fp;
+
+            let srow0 = &sp.pixels[sy0 * sw..(sy0 + 1) * sw];
+            let srow1 = &sp.pixels[sy1 * sw..(sy1 + 1) * sw];
+            let drow = (py as usize) * fw;
+            let mut sx_fp = (px_start - x0) * step_fp;
+
+            if downsample {
+                for px in px_start..px_end {
+                    let sx0 = (sx_fp >> 16).clamp(0, max_sx) as usize;
+                    let sx1 = ((sx_fp + half_step) >> 16).clamp(0, max_sx) as usize;
+                    sx_fp += step_fp;
+
+                    let p0 = srow0[sx0];
+                    let p1 = srow0[sx1];
+                    let p2 = srow1[sx0];
+                    let p3 = srow1[sx1];
+                    if (p0 | p1 | p2 | p3) == 0 {
+                        continue;
+                    }
+                    let mut r_sum = 0u32;
+                    let mut g_sum = 0u32;
+                    let mut b_sum = 0u32;
+                    let mut solid = 0u32;
+                    let mut shad = 0u32;
+                    for p in [p0, p1, p2, p3] {
+                        if p >= OPAQUE_FLAG {
+                            r_sum += (p >> 16) & 255;
+                            g_sum += (p >> 8) & 255;
+                            b_sum += p & 255;
+                            solid += 1;
+                        } else if p == SHADOW_FLAG {
+                            shad += 1;
+                        }
+                    }
+                    let dst = &mut self.fb[drow + px as usize];
+                    if let Some(r_base) = r_sum.checked_div(solid) {
+                        let mut r = r_base;
+                        let mut g = g_sum / solid;
+                        let mut b = b_sum / solid;
+                        if desaturate {
+                            let l = (r * 77 + g * 150 + b * 29) >> 8;
+                            r = (r + l * 3) >> 2;
+                            g = (g + l * 3) >> 2;
+                            b = (b + l * 3) >> 2;
+                        }
+                        let col = (r << 16) | (g << 8) | b;
+                        let cov = match solid {
+                            1 => 155,
+                            2 => 225,
+                            _ => 255,
+                        };
+                        let eff_a = (cov * alpha) >> 8;
+                        *dst = if eff_a >= 254 { col } else { blend_alpha(*dst, col, eff_a) };
+                    } else if shad >= 2 {
+                        *dst = blend_black(*dst, (110 * alpha) >> 8);
+                    }
+                }
+            } else {
+                for px in px_start..px_end {
+                    let sx = (sx_fp >> 16).clamp(0, max_sx) as usize;
+                    sx_fp += step_fp;
+                    let p = srow0[sx];
+                    if p == 0 {
+                        continue;
+                    }
+                    let dst = &mut self.fb[drow + px as usize];
+                    if p >= OPAQUE_FLAG {
+                        let mut col = p & 0x00FF_FFFF;
+                        if desaturate {
+                            let r = (col >> 16) & 255;
+                            let g = (col >> 8) & 255;
+                            let b = col & 255;
+                            let l = (r * 77 + g * 150 + b * 29) >> 8;
+                            col = (((r + l * 3) >> 2) << 16)
+                                | (((g + l * 3) >> 2) << 8)
+                                | ((b + l * 3) >> 2);
+                        }
+                        *dst = if alpha >= 255 { col } else { blend_alpha(*dst, col, alpha) };
+                    } else if p == SHADOW_FLAG {
+                        *dst = blend_black(*dst, (115 * alpha) >> 8);
+                    }
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_unit_sprite_in_box(
+        &mut self,
+        box_r: Rect,
+        team: u8,
+        ut: u8,
+        heading256: i16,
+        turret256: i16,
+        anim: usize,
+        alpha: u32,
+        desaturate: bool,
+        max_scale: f32,
+    ) {
+        if box_r.w <= 4 || box_r.h <= 4 {
+            return;
+        }
+        // Fetch via the required SpriteAtlas contract (works for all 92 units!)
+        let _sheet = self.atlas.unit_sheet(ut);
+        let (bx0, by0, bx1, by1, b_ax, b_ay) = {
+            let body = self.atlas.get_body(team, ut, heading256, anim);
+            let (x0, y0, x1, y1) = Self::sprite_content_bounds(body);
+            let mut ux0 = x0 - body.anchor_x;
+            let mut uy0 = y0 - body.anchor_y;
+            let mut ux1 = x1 - body.anchor_x;
+            let mut uy1 = y1 - body.anchor_y;
+            if let Some(tur) = self.atlas.get_turret(team, ut, turret256) {
+                let (tx0, ty0, tx1, ty1) = Self::sprite_content_bounds(tur);
+                ux0 = ux0.min(tx0 - tur.anchor_x);
+                uy0 = uy0.min(ty0 - tur.anchor_y);
+                ux1 = ux1.max(tx1 - tur.anchor_x);
+                uy1 = uy1.max(ty1 - tur.anchor_y);
+            }
+            (ux0, uy0, ux1, uy1, body.anchor_x, body.anchor_y)
+        };
+        let _ = (b_ax, b_ay);
+        let cw = (bx1 - bx0).max(8) as f32;
+        let ch = (by1 - by0).max(8) as f32;
+        let pad_x = (box_r.w - 6).max(8) as f32;
+        let pad_y = (box_r.h - 4).max(8) as f32;
+        let scale = (pad_x / cw).min(pad_y / ch).clamp(0.20, max_scale);
+
+        let mid_ox = ((bx0 + bx1) as f32) * 0.5;
+        let mid_oy = ((by0 + by1) as f32) * 0.5;
+        let dst_ax = box_r.x + box_r.w / 2 - (mid_ox * scale).round() as i32;
+        let dst_ay = box_r.y + box_r.h / 2 - (mid_oy * scale).round() as i32;
+
+        // Clone-free raw pointer borrow split: read from self.atlas while mutating self.fb
+        let body_ptr: *const Sprite = self.atlas.get_body(team, ut, heading256, anim);
+        let tur_ptr: Option<*const Sprite> = self.atlas.get_turret(team, ut, turret256).map(|t| t as *const Sprite);
+        // SAFETY: `blit_sprite_clipped_box` only mutates `self.fb` and never mutates `self.atlas`.
+        unsafe {
+            self.blit_sprite_clipped_box(&*body_ptr, dst_ax, dst_ay, scale, box_r, alpha, desaturate);
+            if let Some(tp) = tur_ptr {
+                self.blit_sprite_clipped_box(&*tp, dst_ax, dst_ay, scale, box_r, alpha, desaturate);
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_wrapped_text(
+        &mut self,
+        x: i32,
+        y: i32,
+        max_w: i32,
+        line_h: i32,
+        max_lines: usize,
+        text: &str,
+        col: u32,
+    ) -> i32 {
+        let max_chars = (max_w / 6).max(8) as usize;
+        let fw = self.fb_w;
+        let fh = self.fb_h;
+        let mut cur_y = y;
+        let mut line = String::with_capacity(max_chars + 4);
+        let mut lines_drawn = 0usize;
+
+        for word in text.split_whitespace() {
+            let add_len = if line.is_empty() { word.len() } else { word.len() + 1 };
+            if !line.is_empty() && line.len() + add_len > max_chars {
+                draw_text(&mut self.fb, fw, fh, x, cur_y, &line, col, 1);
+                cur_y += line_h;
+                lines_drawn += 1;
+                if lines_drawn >= max_lines {
+                    return cur_y;
+                }
+                line.clear();
+            }
+            if !line.is_empty() {
+                line.push(' ');
+            }
+            if line.len() + word.len() > max_chars {
+                let rem = max_chars.saturating_sub(line.len());
+                if rem > 0 {
+                    line.push_str(&word[..rem.min(word.len())]);
+                }
+            } else {
+                line.push_str(word);
+            }
+        }
+        if !line.is_empty() && lines_drawn < max_lines {
+            draw_text(&mut self.fb, fw, fh, x, cur_y, &line, col, 1);
+            cur_y += line_h;
+        }
+        cur_y
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_stat_bar(
+        &mut self,
+        x: i32,
+        y: i32,
+        total_w: i32,
+        label: &str,
+        frac: f32,
+        bar_col: u32,
+        val_txt: &str,
+        val_col: u32,
+    ) {
+        let fw = self.fb_w;
+        let fh = self.fb_h;
+        let lbl_w = 56;
+        let val_w = ((val_txt.len() as i32) * 6 + 4).min(118);
+        let bar_x = x + lbl_w;
+        let bar_w = (total_w - lbl_w - val_w - 6).max(32);
+
+        draw_text(&mut self.fb, fw, fh, x, y + 1, label, 0x94a3b8, 1);
+        self.fill_rect(bar_x, y + 1, bar_w, 7, 0x0b1220);
+        self.stroke_rect(bar_x, y + 1, bar_w, 7, 0x1e2c42);
+        let fill = ((bar_w - 2) as f32 * frac.clamp(0.0, 1.0)).round() as i32;
+        if fill > 0 {
+            self.fill_rect(bar_x + 1, y + 2, fill, 5, bar_col);
+        }
+        draw_text(
+            &mut self.fb,
+            fw,
+            fh,
+            x + total_w - (val_txt.len() as i32) * 6,
+            y + 1,
+            val_txt,
+            val_col,
+            1,
+        );
+    }
+
+    /// Reusable WARNO-Style Pixel-Art Tactical Unit Card Widget
+    /// Used in Armory 7-Tab Matrix, Armory Unit Picker Modal, AND Battle 7-Tab Call-In Bar!
+    pub fn draw_unit_card(&mut self, r: Rect, v: UnitCardVisual) {
+        if r.w < 36 || r.h < 38 || (v.unit_type as usize) >= NUM_UNIT_TYPES {
+            return;
+        }
+        let def = &UNIT_DEFS[v.unit_type as usize];
+        let fac_meta = &FACTION_META[(def.faction as usize) % FACTION_META.len()];
+        let fw = self.fb_w;
+        let fh = self.fb_h;
+
+        let stripe_col = if v.disabled {
+            blend_black(fac_meta.primary_rgb, 140)
+        } else {
+            fac_meta.primary_rgb
+        };
+        let fill_col = if v.disabled {
+            0x090c13
+        } else if v.selected {
+            0x11253a
+        } else if v.hovered {
+            0x132032
+        } else {
+            0x0c1320
+        };
+        let border_col = if v.selected {
+            0xfacc15
+        } else if v.hovered {
+            0x67e8f9
+        } else if v.disabled {
+            0x1c2535
+        } else {
+            0x26354d
+        };
+
+        // Blade Runner slate fill + crisp border + 3px left faction stripe
+        self.fill_rect(r.x, r.y, r.w, r.h, fill_col);
+        self.fill_rect(r.x + 1, r.y + 1, 3, (r.h - 2).max(1), stripe_col);
+        self.stroke_rect(r.x, r.y, r.w, r.h, border_col);
+        if v.selected {
+            self.stroke_rect(r.x + 1, r.y + 1, r.w - 2, r.h - 2, 0xca8a04);
+        }
+
+        let ix = r.x + 6;
+        let iw = (r.w - 9).max(20);
+        let right_edge = r.x + r.w - 3;
+
+        // Top Row: [hotkey] CODE + gold vet stars on left, right-aligned REQ cost (+ optional picker quota)
+        let top_y = r.y + if v.compact { 2 } else { 4 };
+        let cost_str = format!("{}", v.deploy_cost);
+        let cost_w = (cost_str.len() as i32) * 6;
+        let cost_col = if v.disabled { 0x64748b } else { 0x67e8f9 };
+        draw_text(&mut self.fb, fw, fh, right_edge - cost_w, top_y, &cost_str, cost_col, 1);
+
+        let mut lx = ix;
+        if let Some(hk) = v.hotkey_idx
+            && r.w >= 72
+        {
+            let hk_s = format!("{}", hk);
+            draw_text(&mut self.fb, fw, fh, lx, top_y, &hk_s, 0x64748b, 1);
+            lx += (hk_s.len() as i32) * 6 + 2;
+        }
+        let stars = vet_stars(v.vet);
+        let avail_top_px = (right_edge - cost_w - 3 - lx).max(12);
+        let code_col = if v.disabled {
+            0x64748b
+        } else if def.is_command {
+            0xfacc15
+        } else {
+            fac_meta.primary_rgb
+        };
+        let code_clip = clip_str(def.code, (avail_top_px / 6).max(2) as usize);
+        draw_text(&mut self.fb, fw, fh, lx, top_y, code_clip, code_col, 1);
+        lx += (code_clip.len() as i32) * 6 + 2;
+        if !stars.is_empty() && lx + (stars.len() as i32) * 6 <= right_edge - cost_w - 2 {
+            draw_text(&mut self.fb, fw, fh, lx, top_y, stars, if v.disabled { 0x715a24 } else { 0xfacc15 }, 1);
+        }
+
+        // Second Row: Short Unit Name (and Role line on tall Picker cards!)
+        let name_y = top_y + 9;
+        let name_col = if v.disabled { 0x64748b } else { 0xe2e8f0 };
+        let sprite_top = if !v.compact && r.h >= 110 {
+            let max_nc = (iw / 6).max(6) as usize;
+            draw_text(&mut self.fb, fw, fh, ix, name_y, clip_str(def.name, max_nc), name_col, 1);
+            let role_y = name_y + 10;
+            draw_text(&mut self.fb, fw, fh, ix, role_y, clip_str(def.role, max_nc), if v.disabled { 0x475569 } else { 0x7dd3fc }, 1);
+            role_y + 10
+        } else if r.h >= 58 {
+            let max_nc = (iw / 6).max(5) as usize;
+            draw_text(&mut self.fb, fw, fh, ix, name_y, clip_str(def.name, max_nc), name_col, 1);
+            name_y + 9
+        } else {
+            top_y + 9
+        };
+
+        // Bottom Row Reserve (Terrain Affinity Pill + 1-3 Trait Chips)
+        let bottom_h = if !v.compact && r.h >= 110 { 15 } else { 12 };
+        let bot_y = r.y + r.h - bottom_h - 1;
+
+        // Center Visual: Recessed 3/4 Isometric Unit Sprite Box
+        let sbox_h = (bot_y - sprite_top - 2).max(16);
+        let sbox = Rect::new(ix, sprite_top, iw, sbox_h);
+        self.fill_rect(sbox.x, sbox.y, sbox.w, sbox.h, if v.disabled { 0x070a10 } else { 0x080e18 });
+        self.stroke_rect(sbox.x, sbox.y, sbox.w, sbox.h, if v.selected { 0x26445f } else { 0x162033 });
+
+        // Subtle recessed ground shadow ellipse under sprite
+        let ecx = sbox.x + sbox.w / 2;
+        let ecy = sbox.y + (sbox.h * 2) / 3;
+        self.fill_rect_alpha(
+            ecx - (sbox.w / 4).max(6),
+            ecy,
+            (sbox.w / 2).max(12),
+            (sbox.h / 5).max(3),
+            0x020408,
+            110,
+        );
+
+        let max_sp_scale = if !v.compact && r.h >= 110 { 1.05 } else { 0.72 };
+        self.draw_unit_sprite_in_box(
+            Rect::new(sbox.x + 2, sbox.y + 1, (sbox.w - 4).max(8), (sbox.h - 2).max(8)),
+            v.team,
+            v.unit_type,
+            32, // Crisp 3/4 isometric front-right showcase facing!
+            24,
+            0,
+            if v.disabled { 120 } else { 255 },
+            v.disabled,
+            max_sp_scale,
+        );
+
+        // Top-Right inside sprite box: Paired Transport micro-tag (+APC / +IFV / +DRL) OR Picker Card Quota (1/2, MAXED)
+        if let Some((used_c, max_c)) = v.badge_right {
+            let maxed = used_c >= max_c;
+            let qtxt = if maxed { "MAXED".to_string() } else { format!("{}/{}", used_c, max_c) };
+            let qw = (qtxt.len() as i32) * 6 + 4;
+            let qx = sbox.x + sbox.w - qw - 1;
+            let qy = sbox.y + 1;
+            self.fill_rect(qx, qy, qw, 9, if maxed { 0x3b1218 } else { 0x101c2d });
+            self.stroke_rect(qx, qy, qw, 9, if maxed { 0xf87171 } else { 0x38bdf8 });
+            draw_text(&mut self.fb, fw, fh, qx + 2, qy + 1, &qtxt, if maxed { 0xf87171 } else { 0x93c5fd }, 1);
+        } else if let Some((ttag, tcol)) = transport_micro_tag(v.transport_type) {
+            let tw = (ttag.len() as i32) * 6 + 4;
+            let tx = sbox.x + sbox.w - tw - 1;
+            let ty = sbox.y + 1;
+            self.fill_rect(tx, ty, tw, 9, 0x0c1926);
+            self.stroke_rect(tx, ty, tw, 9, if v.disabled { 0x334155 } else { tcol });
+            draw_text(&mut self.fb, fw, fh, tx + 2, ty + 1, ttag, if v.disabled { 0x64748b } else { tcol }, 1);
+        }
+
+        // Bottom-Right inside sprite box: Live Availability Badge (`X6` in Armory, `3/6` in Battle HUD)
+        let avail_str = if v.show_ratio {
+            format!("{}/{}", v.avail_rem, v.avail_max)
+        } else {
+            format!("X{}", v.avail_rem)
+        };
+        let aw = (avail_str.len() as i32) * 6 + 4;
+        let ax = sbox.x + sbox.w - aw - 1;
+        let ay = sbox.y + sbox.h - 10;
+        let avail_col = if v.avail_rem == 0 {
+            0xf87171
+        } else if v.disabled {
+            0x64748b
+        } else {
+            0x4ade80
+        };
+        self.fill_rect_alpha(ax, ay, aw, 9, 0x050910, 220);
+        self.stroke_rect(ax, ay, aw, 9, if v.avail_rem == 0 { 0x7f1d1d } else { 0x1e3a4a });
+        draw_text(&mut self.fb, fw, fh, ax + 2, ay + 1, &avail_str, avail_col, 1);
+
+        // Bottom-Left inside sprite box: CMD gold micro-tag when unit is Command
+        if def.is_command && sbox.w >= 64 {
+            let cy = sbox.y + sbox.h - 10;
+            self.fill_rect_alpha(sbox.x + 1, cy, 22, 9, 0x2b2108, 225);
+            self.stroke_rect(sbox.x + 1, cy, 22, 9, 0xfacc15);
+            draw_text(&mut self.fb, fw, fh, sbox.x + 3, cy + 1, "CMD", 0xfacc15, 1);
+        }
+
+        // Bottom Row: Terrain Affinity Pill + 1..3 Concise Trait Chips (strictly clipped inside card!)
+        let (aff_lbl, aff_fg, aff_bg) = affinity_badge(def.terrain_affinity);
+        let pill_h = if !v.compact && r.h >= 110 { 11 } else { 10 };
+        let py = bot_y + ((bottom_h - pill_h) / 2).max(0);
+        let aff_w = (aff_lbl.len() as i32) * 6 + 4;
+        let mut cx = ix;
+        if cx + aff_w <= right_edge {
+            self.fill_rect(cx, py, aff_w, pill_h, if v.disabled { 0x0f141e } else { aff_bg });
+            self.stroke_rect(cx, py, aff_w, pill_h, if v.disabled { 0x334155 } else { aff_fg });
+            draw_text(&mut self.fb, fw, fh, cx + 2, py + (pill_h - 7) / 2, aff_lbl, if v.disabled { 0x64748b } else { aff_fg }, 1);
+            cx += aff_w + 3;
+        }
+
+        let (chips, n_chips) = collect_trait_chips(def.traits);
+        let max_chips = if !v.compact && r.w >= 170 { 3 } else { 2 };
+        let mut drawn_chips = 0usize;
+        for &(clbl, ccol) in chips.iter().take(n_chips) {
+            if drawn_chips >= max_chips {
+                break;
+            }
+            if clbl == aff_lbl {
+                continue;
+            }
+            let cw = (clbl.len() as i32) * 6 + 4;
+            if cx + cw > right_edge {
+                break;
+            }
+            self.fill_rect(cx, py, cw, pill_h, 0x0b1220);
+            self.stroke_rect(cx, py, cw, pill_h, if v.disabled { 0x293445 } else { blend_black(ccol, 70) });
+            draw_text(&mut self.fb, fw, fh, cx + 2, py + (pill_h - 7) / 2, clbl, if v.disabled { 0x64748b } else { ccol }, 1);
+            cx += cw + 3;
+            drawn_chips += 1;
+        }
+    }
+
+    /// Full-Screen WARNO 50-AP Battlegroup Army Designer (`ARMORY`)
+    pub fn render_armory(&mut self) {
+        let al = self.layout.armory;
+        let fw = self.fb_w;
+        let fh = self.fb_h;
+        let mx = self.mouse_fb_x;
+        let my = self.mouse_fb_y;
+
+        // 1. Deep Blade Runner Command Backdrop
+        self.fb.fill(0x060911);
+
+        let fac = self.armory.active_deck.faction.min((NUM_LAUNCH_FACTIONS - 1) as u8);
+        let meta = &FACTION_META[fac as usize];
+        let used_ap = self.armory.active_deck.used_ap();
+        let card_cnt = self.armory.active_deck.cards.len();
+        let total_units = self.armory.active_deck.total_units();
+        let deck_valid = self.armory.active_deck.validate();
+
+        // 2. Top Header Bar
+        let hr = al.header_rect;
+        self.fill_rect(hr.x, hr.y, hr.w, hr.h, 0x0a101c);
+        self.fill_rect(hr.x, hr.y + hr.h - 2, hr.w, 2, meta.primary_rgb);
+
+        self.draw_button(al.btn_back, if al.btn_back.w >= 88 { "< MENU [ESC]" } else { "< MENU" }, false, 0x38bdf8);
+
+        // Playable Faction Switcher Tabs
+        for fi in 0..NUM_LAUNCH_FACTIONS {
+            let fm = &FACTION_META[fi];
+            let active = self.armory.preview_expansion.is_none() && fac == fi as u8;
+            self.draw_button(al.fac_tabs[fi], fm.code, active, fm.primary_rgb);
+        }
+
+        // Locked Expansion Teaser Badges (OMEGA-0, ARCHIVUM, VERITAS, MYCELIUM)
+        for (ei, &r) in al.exp_tabs.iter().enumerate() {
+            if r.w <= 0 { continue; }
+            let exp_id = (NUM_LAUNCH_FACTIONS + ei) as u8;
+            let em = &FACTION_META[exp_id as usize];
+            let active = self.armory.preview_expansion == Some(exp_id);
+            let hov = r.contains(mx, my);
+            self.fill_rect(r.x, r.y, r.w, r.h, if active { 0x1a1429 } else if hov { 0x141826 } else { 0x0b0f19 });
+            self.stroke_rect(r.x, r.y, r.w, r.h, if active { em.accent_rgb } else if hov { 0x64748b } else { 0x222c3f });
+            let lbl = if r.w >= 64 { clip_str(em.code, 9) } else { clip_str(em.code, 7) };
+            draw_text_centered(&mut self.fb, fw, fh, r.x + r.w / 2, r.y + 4, lbl, if active { em.primary_rgb } else { 0x64748b }, 1);
+            draw_text_centered(&mut self.fb, fw, fh, r.x + r.w / 2, r.y + 14, "EXP", if active { 0xfacc15 } else { 0x475569 }, 1);
+        }
+
+        // Saved Army Selector & Persistence Buttons
+        if al.btn_army_prev.x >= 46 {
+            let lbl_x = al.btn_army_prev.x - 36;
+            let exp_end = if al.exp_tabs[3].w > 0 { al.exp_tabs[3].x + al.exp_tabs[3].w + 6 } else { al.fac_tabs[2].x + al.fac_tabs[2].w + 6 };
+            if lbl_x >= exp_end {
+                draw_text(&mut self.fb, fw, fh, lbl_x, 14, "ARMY:", 0x94a3b8, 1);
+            }
+        }
+        self.draw_button(al.btn_army_prev, "<", false, meta.primary_rgb);
+        let ab = al.army_name_box;
+        self.fill_rect(ab.x, ab.y, ab.w, ab.h, 0x0d1726);
+        self.stroke_rect(ab.x, ab.y, ab.w, ab.h, meta.primary_rgb);
+        let max_name_ch = ((ab.w - 10) / 6).max(8) as usize;
+        draw_text_centered(
+            &mut self.fb,
+            fw,
+            fh,
+            ab.x + ab.w / 2,
+            ab.y + (ab.h - 7) / 2,
+            clip_str(&self.armory.active_deck.name, max_name_ch),
+            0xffffff,
+            1,
+        );
+        self.draw_button(al.btn_army_next, ">", false, meta.primary_rgb);
+        self.draw_button(al.btn_new, "NEW", false, 0x38bdf8);
+        self.draw_button(al.btn_save, "SAVE", false, 0x4ade80);
+        self.draw_button(al.btn_clone, "CLONE", false, 0xfacc15);
+        self.draw_button(al.btn_del, "DEL", false, 0xf87171);
+
+        // Header Row 2: Faction Doctrine / Status, Live 50-AP Progress Bar, Validation Pill, Use for Skirmish CTA
+        let doc_max_w = (al.ap_bar_rect.x - 16).max(120);
+        let doc_chars = (doc_max_w / 6).max(16) as usize;
+        let hdr_line1 = format!("{} // {}", meta.name, meta.epithet);
+        draw_text(&mut self.fb, fw, fh, 10, 39, clip_str(&hdr_line1, doc_chars), meta.primary_rgb, 1);
+        let hdr_line2 = if !self.armory.status_msg.is_empty() {
+            (self.armory.status_msg.as_str(), self.armory.status_col)
+        } else {
+            (meta.doctrine, 0x94a3b8)
+        };
+        draw_text(&mut self.fb, fw, fh, 10, 52, clip_str(hdr_line2.0, doc_chars), hdr_line2.1, 1);
+
+        // Live 50-AP Segmented Progress Bar
+        let apr = al.ap_bar_rect;
+        let ap_over = used_ap > MAX_DECK_AP;
+        let ap_col = if ap_over {
+            0xf87171
+        } else if deck_valid.is_ok() {
+            0x4ade80
+        } else {
+            0xfacc15
+        };
+        self.fill_rect(apr.x, apr.y, apr.w, apr.h, 0x0c1424);
+        self.stroke_rect(apr.x, apr.y, apr.w, apr.h, if ap_over { 0xf87171 } else { 0x2a3b55 });
+        let fill_w = (((used_ap.min(MAX_DECK_AP) as i32) * (apr.w - 2)) / (MAX_DECK_AP as i32)).clamp(0, apr.w - 2);
+        if fill_w > 0 {
+            self.fill_rect(apr.x + 1, apr.y + 1, fill_w, apr.h - 2, ap_col);
+        }
+        // Subtle 10-AP tick marks across bar
+        for step in 1..5 {
+            let tx = apr.x + 1 + ((apr.w - 2) * step) / 5;
+            self.fill_rect(tx, apr.y + 1, 1, apr.h - 2, 0x060a12);
+        }
+        let ap_txt = format!("AP:{:02}/{} C:{:02}/{} U:{}", used_ap, MAX_DECK_AP, card_cnt, MAX_DECK_CARDS, total_units);
+        draw_text(&mut self.fb, fw, fh, apr.x + apr.w + 8, apr.y + 3, &ap_txt, ap_col, 1);
+        draw_text(&mut self.fb, fw, fh, apr.x, apr.y + apr.h + 3, "LMB:INSPECT/EDIT | RMB:REMOVE CARD | CLICK +AP TO ADD", 0x64748b, 1);
+
+        // Validation Status Badge
+        let vr = al.valid_badge_rect;
+        match deck_valid {
+            Ok(()) => {
+                self.fill_rect(vr.x, vr.y, vr.w, vr.h, 0x0a2618);
+                self.stroke_rect(vr.x, vr.y, vr.w, vr.h, 0x4ade80);
+                draw_text_centered(&mut self.fb, fw, fh, vr.x + vr.w / 2, vr.y + 8, "BATTLE READY", 0x4ade80, 1);
+            }
+            Err(err) => {
+                self.fill_rect(vr.x, vr.y, vr.w, vr.h, 0x2d0e14);
+                self.stroke_rect(vr.x, vr.y, vr.w, vr.h, 0xf87171);
+                let short_err = if err.contains("COMMAND") {
+                    "NEED 1 CMD CARD"
+                } else if err.contains("50 AP") {
+                    "OVER 50 AP CAP!"
+                } else {
+                    clip_str(err, ((vr.w - 10) / 6).max(10) as usize)
+                };
+                draw_text_centered(&mut self.fb, fw, fh, vr.x + vr.w / 2, vr.y + 8, short_err, 0xf87171, 1);
+            }
+        }
+        self.draw_button(al.btn_launch_deck, "USE FOR SKIRMISH >", deck_valid.is_ok(), if deck_valid.is_ok() { 0x4ade80 } else { 0x64748b });
+
+        // 3. Left/Center 7-Tab Escalating-Slot Card Matrix
+        let mr = al.matrix_rect;
+        self.fill_rect(mr.x, mr.y, mr.w, mr.h, 0x080d17);
+        self.stroke_rect(mr.x, mr.y, mr.w, mr.h, 0x1e2c42);
+
+        let mut hovered_card: Option<(u8, u8, u8)> = None;
+        let picker_open = self.armory.picker_tab.is_some();
+
+        for t in 0..NUM_TABS {
+            let tab_cards = self.armory.active_deck.tab_card_indices(t as u8);
+            let slot_costs = meta.slot_costs[t];
+            let max_slots = slot_costs.len().min(8);
+            let mut tab_ap = 0u16;
+            for si in 0..tab_cards.len() {
+                if let Some(&c) = slot_costs.get(si) {
+                    tab_ap += c as u16;
+                }
+            }
+
+            // Tab Header Column
+            let th = al.tab_hdr_rects[t];
+            let th_hov = !picker_open && th.contains(mx, my) && tab_cards.len() < max_slots;
+            self.fill_rect(th.x, th.y, th.w, th.h, if th_hov { 0x13263a } else { 0x0d1524 });
+            self.stroke_rect(th.x, th.y, th.w, th.h, if th_hov { meta.primary_rgb } else { 0x25354e });
+            self.fill_rect(th.x + 1, th.y + 1, 3, th.h - 2, meta.primary_rgb);
+            draw_text_centered(&mut self.fb, fw, fh, th.x + th.w / 2 + 1, th.y + 12, TAB_NAMES[t], 0xffffff, 1);
+            draw_text_centered(
+                &mut self.fb,
+                fw,
+                fh,
+                th.x + th.w / 2 + 1,
+                th.y + 32,
+                &format!("{}/{}", tab_cards.len(), max_slots),
+                if tab_cards.len() == max_slots { 0xfacc15 } else { 0x67e8f9 },
+                1,
+            );
+            draw_text_centered(
+                &mut self.fb,
+                fw,
+                fh,
+                th.x + th.w / 2 + 1,
+                th.y + 50,
+                &format!("{} AP", tab_ap),
+                0x94a3b8,
+                1,
+            );
+
+            // Up to 8 escalating slots across row
+            for s_idx in 0..8 {
+                let sr = al.slot_rects[t][s_idx];
+                if s_idx >= max_slots {
+                    // Unavailable slot for this faction's tab tree
+                    self.fill_rect(sr.x, sr.y, sr.w, sr.h, 0x060910);
+                    self.stroke_rect(sr.x, sr.y, sr.w, sr.h, 0x101724);
+                    continue;
+                }
+                let ap_cost = slot_costs[s_idx];
+                if s_idx < tab_cards.len() {
+                    let deck_idx = tab_cards[s_idx];
+                    let card = self.armory.active_deck.cards[deck_idx];
+                    let is_sel = self.armory.selected_card_idx == Some(deck_idx);
+                    let is_hov = !picker_open && sr.contains(mx, my);
+                    if is_hov {
+                        hovered_card = Some((card.unit_type, card.vet, card.transport_type));
+                    }
+                    self.draw_unit_card(
+                        sr,
+                        UnitCardVisual {
+                            unit_type: card.unit_type,
+                            vet: card.vet,
+                            transport_type: card.transport_type,
+                            avail_rem: card.availability(),
+                            avail_max: card.availability(),
+                            show_ratio: false,
+                            deploy_cost: card.deploy_cost(),
+                            selected: is_sel,
+                            hovered: is_hov,
+                            disabled: false,
+                            compact: true,
+                            badge_right: None,
+                            hotkey_idx: None,
+                            team: 0,
+                        },
+                    );
+                } else if s_idx == tab_cards.len() {
+                    // Next Open Add-Card Slot: [+ X AP]
+                    let can_afford = used_ap.saturating_add(ap_cost) <= MAX_DECK_AP && card_cnt < MAX_DECK_CARDS;
+                    let is_hov = !picker_open && sr.contains(mx, my);
+                    let bg = if !can_afford {
+                        0x140b0e
+                    } else if is_hov {
+                        0x102b38
+                    } else {
+                        0x0a1724
+                    };
+                    let bcol = if !can_afford {
+                        0x7f1d1d
+                    } else if is_hov {
+                        0x4ade80
+                    } else {
+                        meta.primary_rgb
+                    };
+                    self.fill_rect(sr.x, sr.y, sr.w, sr.h, bg);
+                    self.stroke_rect(sr.x, sr.y, sr.w, sr.h, bcol);
+                    let cy = sr.y + sr.h / 2;
+                    draw_text_centered(
+                        &mut self.fb,
+                        fw,
+                        fh,
+                        sr.x + sr.w / 2,
+                        cy - 13,
+                        &format!("[+ {} AP]", ap_cost),
+                        if can_afford { if is_hov { 0x4ade80 } else { 0xe2e8f0 } } else { 0xf87171 },
+                        1,
+                    );
+                    draw_text_centered(
+                        &mut self.fb,
+                        fw,
+                        fh,
+                        sr.x + sr.w / 2,
+                        cy + 4,
+                        if can_afford { "ADD CARD" } else { "NO AP" },
+                        if can_afford { 0x67e8f9 } else { 0x991b1b },
+                        1,
+                    );
+                } else {
+                    // Future Locked Escalating Slot Outline
+                    self.fill_rect(sr.x, sr.y, sr.w, sr.h, 0x070b13);
+                    self.stroke_rect(sr.x, sr.y, sr.w, sr.h, 0x162033);
+                    draw_text_centered(
+                        &mut self.fb,
+                        fw,
+                        fh,
+                        sr.x + sr.w / 2,
+                        sr.y + sr.h / 2 - 4,
+                        &format!("{} AP", ap_cost),
+                        0x334155,
+                        1,
+                    );
+                }
+            }
+        }
+
+        // 4. Optional Unit Picker Modal Overlay (overlays Matrix, keeps Right Dossier Sidebar live!)
+        let mut picker_hover_unit: Option<u8> = None;
+        if let Some(tab) = self.armory.picker_tab {
+            picker_hover_unit = self.draw_armory_picker(tab);
+        }
+
+        // 5. Right Tactical Dossier Sidebar (32-Dir Isometric Turntable + WARNO Stats + Card Editor)
+        self.draw_armory_sidebar(hovered_card, picker_hover_unit);
+    }
+
+    fn draw_armory_picker(&mut self, tab: u8) -> Option<u8> {
+        let al = self.layout.armory;
+        let pr = al.picker_rect;
+        let fw = self.fb_w;
+        let fh = self.fb_h;
+        let mx = self.mouse_fb_x;
+        let my = self.mouse_fb_y;
+
+        let fac = self.armory.active_deck.faction.min((NUM_LAUNCH_FACTIONS - 1) as u8);
+        let meta = &FACTION_META[fac as usize];
+        let units = faction_units_in_tab(fac, tab);
+        let slot_ap = self.armory.active_deck.next_tab_slot_cost(tab).unwrap_or(0);
+        let used_ap = self.armory.active_deck.used_ap();
+
+        // Dim Matrix beneath modal
+        self.fill_rect_alpha(al.matrix_rect.x, al.matrix_rect.y, al.matrix_rect.w, al.matrix_rect.h, 0x03060c, 195);
+        self.fill_rect(pr.x, pr.y, pr.w, pr.h, 0x0a111f);
+        self.stroke_rect(pr.x, pr.y, pr.w, pr.h, meta.primary_rgb);
+        self.stroke_rect(pr.x + 2, pr.y + 2, pr.w - 4, pr.h - 4, 0x1e2c42);
+
+        // Modal Header
+        let hdr = format!(
+            "ADD {} CARD // {} | SLOT COST: +{} AP | BUDGET: {}/{}",
+            TAB_NAMES[(tab as usize) % NUM_TABS],
+            meta.code,
+            slot_ap,
+            used_ap,
+            MAX_DECK_AP
+        );
+        draw_text_shadow(&mut self.fb, fw, fh, pr.x + 12, pr.y + 13, &hdr, meta.primary_rgb, 1);
+        self.draw_button(al.picker_close_btn, "CLOSE [ESC]", false, 0xf87171);
+        self.fill_rect(pr.x + 10, pr.y + 34, pr.w - 20, 1, 0x1e2c42);
+
+        // 4x3 Eligible Unit Card Grid
+        let mut hovered_ut: Option<u8> = None;
+        for (i, &ut) in units.iter().take(12).enumerate() {
+            let cr = al.picker_card_rects[i];
+            let def = &UNIT_DEFS[ut as usize];
+            let used_cnt = self.armory.active_deck.unit_card_count(ut);
+            let maxed = used_cnt >= def.max_cards;
+            let is_sel = self.armory.picker_unit == ut;
+            let is_hov = cr.contains(mx, my);
+            if is_hov {
+                hovered_ut = Some(ut);
+            }
+            let preview_vet = if is_sel { self.armory.picker_vet } else { ArmyDeck::default_vet_for(ut) };
+            let preview_trn = if is_sel { self.armory.picker_transport } else { NO_TRANSPORT };
+            let mut cost = def.cost;
+            if preview_trn != NO_TRANSPORT && (preview_trn as usize) < NUM_UNIT_TYPES {
+                cost += UNIT_DEFS[preview_trn as usize].cost;
+            }
+            let avail = def.avail_by_vet[(preview_vet as usize).min(3)];
+            self.draw_unit_card(
+                cr,
+                UnitCardVisual {
+                    unit_type: ut,
+                    vet: preview_vet,
+                    transport_type: preview_trn,
+                    avail_rem: avail,
+                    avail_max: avail,
+                    show_ratio: false,
+                    deploy_cost: cost,
+                    selected: is_sel,
+                    hovered: is_hov,
+                    disabled: maxed,
+                    compact: false,
+                    badge_right: Some((used_cnt, def.max_cards)),
+                    hotkey_idx: None,
+                    team: 0,
+                },
+            );
+        }
+
+        // Modal Footer: Veterancy Selector + Transport Pairing + Add Card Button
+        let fy0 = al.picker_vet_btns[0].y - 10;
+        self.fill_rect(pr.x + 10, fy0, pr.w - 20, 1, 0x26354d);
+        self.fill_rect(pr.x + 4, fy0 + 2, pr.w - 8, pr.y + pr.h - fy0 - 6, 0x080d17);
+
+        let sel_ut = (self.armory.picker_unit as usize).min(NUM_UNIT_TYPES - 1) as u8;
+        let sel_def = &UNIT_DEFS[sel_ut as usize];
+
+        draw_text(&mut self.fb, fw, fh, pr.x + 14, al.picker_vet_btns[0].y + 9, "VETERANCY:", 0xfacc15, 1);
+        for v in 0..4usize {
+            let vr = al.picker_vet_btns[v];
+            let av = sel_def.avail_by_vet[v];
+            let enabled = av > 0;
+            let active = enabled && self.armory.picker_vet == v as u8;
+            let hov = enabled && vr.contains(mx, my);
+            let bg = if !enabled { 0x090c12 } else if active { 0x28210a } else if hov { 0x162234 } else { 0x0d1524 };
+            let bcol = if !enabled { 0x1a2230 } else if active { 0xfacc15 } else if hov { 0x67e8f9 } else { 0x283852 };
+            let fg = if !enabled { 0x475569 } else if active { 0xfacc15 } else { 0xe2e8f0 };
+            self.fill_rect(vr.x, vr.y, vr.w, vr.h, bg);
+            self.stroke_rect(vr.x, vr.y, vr.w, vr.h, bcol);
+            let lbl = if enabled {
+                if v == 0 { format!("ROOKIE | X{}", av) } else { format!("VET {} {} | X{}", v, vet_stars(v as u8), av) }
+            } else {
+                format!("VET {} | --", v)
+            };
+            draw_text_centered(&mut self.fb, fw, fh, vr.x + vr.w / 2, vr.y + 9, clip_str(&lbl, ((vr.w - 8) / 6).max(8) as usize), fg, 1);
+        }
+
+        draw_text(&mut self.fb, fw, fh, pr.x + 14, al.picker_trn_btns[0].y + 9, "TRANSPORT:", 0x34d399, 1);
+        let transports = faction_transports(fac);
+        if sel_def.can_garrison {
+            for (k, &tr) in al.picker_trn_btns.iter().enumerate() {
+                if let Some(&trn_ut) = transports.get(k) {
+                    let active = self.armory.picker_transport == trn_ut;
+                    let hov = tr.contains(mx, my);
+                    let bg = if active { 0x0c2822 } else if hov { 0x162234 } else { 0x0d1524 };
+                    let bcol = if active { 0x34d399 } else if hov { 0x67e8f9 } else { 0x283852 };
+                    self.fill_rect(tr.x, tr.y, tr.w, tr.h, bg);
+                    self.stroke_rect(tr.x, tr.y, tr.w, tr.h, bcol);
+                    let lbl = if trn_ut == NO_TRANSPORT {
+                        "ON FOOT (+0)".to_string()
+                    } else {
+                        let td = &UNIT_DEFS[trn_ut as usize];
+                        format!("{} (+{})", td.code, td.cost)
+                    };
+                    draw_text_centered(
+                        &mut self.fb,
+                        fw,
+                        fh,
+                        tr.x + tr.w / 2,
+                        tr.y + 9,
+                        clip_str(&lbl, ((tr.w - 8) / 6).max(8) as usize),
+                        if active { 0x4ade80 } else { 0xdce6f2 },
+                        1,
+                    );
+                } else {
+                    self.fill_rect(tr.x, tr.y, tr.w, tr.h, 0x070b12);
+                    self.stroke_rect(tr.x, tr.y, tr.w, tr.h, 0x141d2c);
+                }
+            }
+        } else {
+            let span_x = al.picker_trn_btns[0].x;
+            let span_w = al.picker_trn_btns[3].x + al.picker_trn_btns[3].w - span_x;
+            self.fill_rect(span_x, al.picker_trn_btns[0].y, span_w, 26, 0x090e18);
+            self.stroke_rect(span_x, al.picker_trn_btns[0].y, span_w, 26, 0x1b2638);
+            draw_text_centered(
+                &mut self.fb,
+                fw,
+                fh,
+                span_x + span_w / 2,
+                al.picker_trn_btns[0].y + 9,
+                "ORGANIC CHASSIS (NO TRANSPORT PAIRING REQUIRED)",
+                0x64748b,
+                1,
+            );
+        }
+
+        // Bottom Summary + [+ ADD CARD (+X AP)] CTA
+        let add_check = self.armory.active_deck.can_add_card(sel_ut, self.armory.picker_vet, self.armory.picker_transport);
+        let mut total_req = sel_def.cost;
+        let trn_name = if self.armory.picker_transport != NO_TRANSPORT && (self.armory.picker_transport as usize) < NUM_UNIT_TYPES {
+            let td = &UNIT_DEFS[self.armory.picker_transport as usize];
+            total_req += td.cost;
+            format!(" + {}", td.name)
+        } else {
+            String::new()
+        };
+        let avail_sel = sel_def.avail_by_vet[(self.armory.picker_vet as usize).min(3)];
+        let sum_y = al.picker_add_btn.y + 4;
+        let sum_max_ch = ((al.picker_add_btn.x - pr.x - 24) / 6).max(20) as usize;
+        let sum1 = format!("SELECTED: {}{} | X{} AVAIL | {} REQ", sel_def.name, trn_name, avail_sel, total_req);
+        draw_text(&mut self.fb, fw, fh, pr.x + 14, sum_y, clip_str(&sum1, sum_max_ch), 0xe2e8f0, 1);
+        let (sum2, sum2_col) = match add_check {
+            Ok(ap) => (
+                format!("READY: COSTS +{} AP -> NEW TOTAL {}/{} AP", ap, used_ap + ap, MAX_DECK_AP),
+                0x4ade80,
+            ),
+            Err(e) => (format!("BLOCKED: {}", e), 0xf87171),
+        };
+        draw_text(&mut self.fb, fw, fh, pr.x + 14, sum_y + 15, clip_str(&sum2, sum_max_ch), sum2_col, 1);
+
+        let ab = al.picker_add_btn;
+        match add_check {
+            Ok(ap) => {
+                let hov = ab.contains(mx, my);
+                self.fill_rect(ab.x, ab.y, ab.w, ab.h, if hov { 0x15442b } else { 0x0e301f });
+                self.stroke_rect(ab.x, ab.y, ab.w, ab.h, if hov { 0x86efac } else { 0x4ade80 });
+                draw_text_centered(&mut self.fb, fw, fh, ab.x + ab.w / 2, ab.y + 14, &format!("[+ ADD CARD (+{} AP)]", ap), 0xffffff, 1);
+            }
+            Err(_) => {
+                self.fill_rect(ab.x, ab.y, ab.w, ab.h, 0x1e1015);
+                self.stroke_rect(ab.x, ab.y, ab.w, ab.h, 0x7f1d1d);
+                draw_text_centered(&mut self.fb, fw, fh, ab.x + ab.w / 2, ab.y + 14, "CANNOT ADD CARD", 0xf87171, 1);
+            }
+        }
+
+        hovered_ut
+    }
+
+    fn draw_armory_sidebar(&mut self, hovered_card: Option<(u8, u8, u8)>, picker_hover_unit: Option<u8>) {
+        let al = self.layout.armory;
+        let sr = al.sidebar_rect;
+        let fw = self.fb_w;
+        let fh = self.fb_h;
+        let mx = self.mouse_fb_x;
+        let my = self.mouse_fb_y;
+
+        self.fill_rect(sr.x, sr.y, sr.w, sr.h, 0x090f1b);
+        self.stroke_rect(sr.x, sr.y, sr.w, sr.h, 0x24344e);
+
+        // Expansion Faction Teaser Dossier Mode!
+        if let Some(exp_fac) = self.armory.preview_expansion {
+            let em = &FACTION_META[(exp_fac as usize) % NUM_FACTIONS_TOTAL];
+            self.fill_rect(sr.x + 1, sr.y + 1, sr.w - 2, 3, em.accent_rgb);
+            let tt = al.turntable_rect;
+            self.fill_rect(tt.x, tt.y, tt.w, tt.h, 0x0d0a1a);
+            self.stroke_rect(tt.x, tt.y, tt.w, tt.h, em.accent_rgb);
+            draw_text_centered(&mut self.fb, fw, fh, tt.x + tt.w / 2, tt.y + 18, "PLANNED EXPANSION FACTION", 0xfacc15, 1);
+            draw_text_centered(&mut self.fb, fw, fh, tt.x + tt.w / 2, tt.y + 42, em.code, em.primary_rgb, 2);
+            draw_text_centered(&mut self.fb, fw, fh, tt.x + tt.w / 2, tt.y + 68, em.epithet, em.accent_rgb, 1);
+            draw_text_centered(&mut self.fb, fw, fh, tt.x + tt.w / 2, tt.y + 88, em.motto, 0xcbd5e1, 1);
+            draw_text_centered(&mut self.fb, fw, fh, tt.x + tt.w / 2, tt.y + 108, "LOCKED // ROADMAP EXPANSION", 0x94a3b8, 1);
+
+            let mut y = tt.y + tt.h + 14;
+            let tx = sr.x + 12;
+            let tw = sr.w - 24;
+            draw_text(&mut self.fb, fw, fh, tx, y, em.name, em.primary_rgb, 1);
+            y += 16;
+            draw_text(&mut self.fb, fw, fh, tx, y, "FACTION DOCTRINE:", 0xfacc15, 1);
+            y += 12;
+            y = self.draw_wrapped_text(tx, y, tw, 11, 3, em.doctrine, 0xdce6f2) + 8;
+
+            draw_text(&mut self.fb, fw, fh, tx, y, "PLANNED PASSIVE TRAITS:", 0x38bdf8, 1);
+            y += 13;
+            draw_text(&mut self.fb, fw, fh, tx, y, &format!("OPTICS: {}% | ARMOR HP: {}% | EN:+{}", em.optics_bonus_pct, em.armor_hp_pct, em.energy_regen_add), 0x4ade80, 1);
+            y += 18;
+
+            draw_text(&mut self.fb, fw, fh, tx, y, "PLANNED 50-AP SLOT TREE:", 0xfacc15, 1);
+            y += 14;
+            for t in 0..NUM_TABS {
+                let mut s = format!("{:<5}: ", TAB_NAMES[t]);
+                for (i, &c) in em.slot_costs[t].iter().enumerate() {
+                    if i > 0 { s.push(' '); }
+                    s.push_str(&format!("[{}]", c));
+                }
+                draw_text(&mut self.fb, fw, fh, tx, y, clip_str(&s, (tw / 6) as usize), 0x94a3b8, 1);
+                y += 13;
+            }
+
+            let ret_r = Rect::new(al.btn_remove_card.x, al.btn_remove_card.y, sr.w - 16, al.btn_remove_card.h);
+            self.draw_button(ret_r, "RETURN TO PLAYABLE BATTLEGROUP", true, em.accent_rgb);
+            return;
+        }
+
+        // Determine active inspected unit (Hover > Picker Selection > Selected Deck Card > Fallback)
+        let (ut, display_vet, display_trn, is_hover_preview) = if self.armory.picker_tab.is_some() {
+            if let Some(hut) = picker_hover_unit {
+                (hut, ArmyDeck::default_vet_for(hut), NO_TRANSPORT, true)
+            } else {
+                (self.armory.picker_unit, self.armory.picker_vet, self.armory.picker_transport, false)
+            }
+        } else if let Some((hut, hvet, htrn)) = hovered_card {
+            (hut, hvet, htrn, true)
+        } else if let Some(sel_i) = self.armory.selected_card_idx {
+            if let Some(c) = self.armory.active_deck.cards.get(sel_i) {
+                (c.unit_type, c.vet, c.transport_type, false)
+            } else {
+                (self.armory.inspected_unit, 1, NO_TRANSPORT, false)
+            }
+        } else {
+            (self.armory.inspected_unit, 1, NO_TRANSPORT, false)
+        };
+
+        let uid = (ut as usize).min(NUM_UNIT_TYPES - 1);
+        let def = &UNIT_DEFS[uid];
+        let fac_meta = &FACTION_META[(def.faction as usize) % FACTION_META.len()];
+        self.fill_rect(sr.x + 1, sr.y + 1, sr.w - 2, 3, fac_meta.primary_rgb);
+
+        // A. Auto-Rotating 32-Direction Isometric Turntable Preview!
+        let tt = al.turntable_rect;
+        self.fill_rect(tt.x, tt.y, tt.w, tt.h, 0x050a14);
+        self.stroke_rect(tt.x, tt.y, tt.w, tt.h, 0x1e324a);
+        // Subtle isometric turntable rings & crosshair
+        let tcx = tt.x + tt.w / 2;
+        let tcy = tt.y + (tt.h * 58) / 100;
+        self.fill_rect_alpha(tcx - 76, tcy - 10, 152, 22, 0x0f2538, 120);
+        self.stroke_rect(tcx - 76, tcy - 10, 152, 22, 0x1d405e);
+        self.fill_rect_alpha(tcx - 48, tcy - 6, 96, 14, 0x143652, 130);
+        self.fill_rect(tcx - 84, tcy, 168, 1, 0x15283d);
+        self.fill_rect(tcx, tcy - 16, 1, 32, 0x15283d);
+
+        let heading256 = ((self.armory.turntable_frame * 2) & 255) as i16;
+        let sway = (((self.armory.turntable_frame as i32) / 2) & 31) - 16;
+        let turret256 = ((heading256 as i32 + sway) & 255) as i16;
+        let anim = ((self.armory.turntable_frame / 10) as usize) % 6;
+        self.draw_unit_sprite_in_box(
+            Rect::new(tt.x + 10, tt.y + 14, tt.w - 20, tt.h - 24),
+            0,
+            ut,
+            heading256,
+            turret256,
+            anim,
+            255,
+            false,
+            1.45,
+        );
+
+        // Turntable corner HUD readouts
+        draw_text(&mut self.fb, fw, fh, tt.x + 6, tt.y + 5, fac_meta.code, fac_meta.primary_rgb, 1);
+        let cost_lbl = format!("{} REQ", def.cost);
+        draw_text(&mut self.fb, fw, fh, tt.x + tt.w - (cost_lbl.len() as i32) * 6 - 6, tt.y + 5, &cost_lbl, 0x67e8f9, 1);
+        let deg = ((heading256 as i32 * 360) / 256) % 360;
+        let dir_lbl = if is_hover_preview {
+            format!("HOVER PREVIEW | {:03} DEG", deg)
+        } else {
+            format!("32-DIR TURNTABLE | {:03} DEG", deg)
+        };
+        draw_text(&mut self.fb, fw, fh, tt.x + 6, tt.y + tt.h - 11, &dir_lbl, 0x475569, 1);
+        let tab_lbl = TAB_NAMES[(def.tab as usize) % NUM_TABS];
+        draw_text(&mut self.fb, fw, fh, tt.x + tt.w - (tab_lbl.len() as i32) * 6 - 6, tt.y + tt.h - 11, tab_lbl, 0xfacc15, 1);
+
+        // B. Unit Title, Role, Domain Badge & Terrain Affinity
+        let tx = sr.x + 10;
+        let tw = sr.w - 20;
+        let mut y = tt.y + tt.h + 6;
+        let (dom_lbl, dom_col) = domain_badge(def.target_domain);
+        let dom_w = (dom_lbl.len() as i32) * 6 + 6;
+        self.fill_rect(tx + tw - dom_w, y - 1, dom_w, 10, 0x0f1a2d);
+        self.stroke_rect(tx + tw - dom_w, y - 1, dom_w, 10, dom_col);
+        draw_text(&mut self.fb, fw, fh, tx + tw - dom_w + 3, y + 1, dom_lbl, dom_col, 1);
+
+        let title_str = format!("{} {}", def.name, vet_stars(display_vet));
+        let max_tc = ((tw - dom_w - 6) / 6).max(10) as usize;
+        draw_text_shadow(&mut self.fb, fw, fh, tx, y, clip_str(&title_str, max_tc), 0xffffff, 1);
+        y += 11;
+
+        let tier_s = match def.deploy_tier {
+            DEPLOY_INFILTRATE => "INFIL 43%",
+            DEPLOY_RECON => "RECON 36%",
+            _ => "MAIN 22%",
+        };
+        let role_str = format!("{} | {}M | {}", def.role, def.squad_size, tier_s);
+        draw_text(&mut self.fb, fw, fh, tx, y, clip_str(&role_str, (tw / 6) as usize), fac_meta.primary_rgb, 1);
+        y += 11;
+
+        // Terrain Affinity pill + explanation
+        let (aff_lbl, aff_fg, aff_bg) = affinity_badge(def.terrain_affinity);
+        let aw = (aff_lbl.len() as i32) * 6 + 6;
+        self.fill_rect(tx, y, aw, 10, aff_bg);
+        self.stroke_rect(tx, y, aw, 10, aff_fg);
+        draw_text(&mut self.fb, fw, fh, tx + 3, y + 2, aff_lbl, aff_fg, 1);
+        let aff_desc = affinity_explanation(def.terrain_affinity);
+        let aff_chars = ((tw - aw - 10) / 6).max(12) as usize;
+        draw_text(&mut self.fb, fw, fh, tx + aw + 5, y + 2, clip_str(aff_desc, aff_chars), 0xcbd5e1, 1);
+        y += 13;
+        self.fill_rect(tx, y, tw, 1, 0x1b283d);
+        y += 5;
+
+        // C. Full WARNO Visual Stat Bars
+        let hp_txt = format!("{} HP", def.hp);
+        self.draw_stat_bar(tx, y, tw, "HEALTH", (def.hp as f32) / 300.0, 0x4ade80, &hp_txt, 0xe2e8f0);
+        y += 12;
+
+        // Armor F/S/R + ERA pips
+        let arm_txt = if def.era > 0 {
+            format!("F{} S{} R{} ERA{}", def.front_armor, def.side_armor, def.rear_armor, def.era)
+        } else {
+            format!("F{} S{} R{}", def.front_armor, def.side_armor, def.rear_armor)
+        };
+        self.draw_stat_bar(tx, y, tw, "ARMOR", (def.front_armor as f32) / 20.0, 0x38bdf8, &arm_txt, if def.era > 0 { 0xfacc15 } else { 0xcbd5e1 });
+        y += 12;
+
+        // Weapon AP / Damage Family
+        let ap_txt = format!("AP {} {}", def.pen, clip_str(dmg_family_label(def.dmg_family), 10));
+        self.draw_stat_bar(tx, y, tw, "PEN / WPN", (def.pen as f32) / 24.0, 0xfb923c, &ap_txt, 0xfdba74);
+        y += 12;
+
+        // Damage & Suppression
+        let dmg_txt = format!("D:{} SUP:{}", def.damage, def.suppress);
+        self.draw_stat_bar(tx, y, tw, "DMG / SUP", (def.damage as f32) / 120.0, 0xf87171, &dmg_txt, 0xfca5a5);
+        y += 12;
+
+        // Range (including Min Range for indirect artillery)
+        let rng_txt = if def.min_range_px > 0 {
+            format!("{}-{}PX", def.min_range_px, def.range_px)
+        } else {
+            format!("{}PX ACC:{}%", def.range_px, def.base_acc)
+        };
+        self.draw_stat_bar(tx, y, tw, "RANGE", (def.range_px as f32) / 1600.0, 0x22d3ee, &rng_txt, 0x67e8f9);
+        y += 12;
+
+        // Optics & Stealth (optics calibrated to WARNO 1500..5000m scale!)
+        let opt_txt = format!("OPT:{} STL:{}.{}", def.optics, def.stealth10 / 10, def.stealth10 % 10);
+        self.draw_stat_bar(tx, y, tw, "OPTICS", (def.optics as f32) / 5000.0, 0xa78bfa, &opt_txt, 0xc4b5fd);
+        y += 12;
+
+        // Speed & Ammo
+        let spd_px_s = (def.speed_fp * (TICK_RATE as i32)) >> FP_SHIFT;
+        let spd_txt = format!("{}PX/S AM:{}", spd_px_s, def.ammo);
+        self.draw_stat_bar(tx, y, tw, "MOBILITY", (spd_px_s as f32) / 110.0, 0x34d399, &spd_txt, 0xa7f3d0);
+        y += 13;
+
+        // Availability Curve Row (V0..V3)
+        let av = def.avail_by_vet;
+        let av_s = format!(
+            "AVAIL: V0:{}  V1*:{}  V2**:{}  V3***:{}  MAX:{}",
+            av[0], av[1], av[2], av[3], def.max_cards
+        );
+        draw_text(&mut self.fb, fw, fh, tx, y, clip_str(&av_s, (tw / 6) as usize), 0xfacc15, 1);
+        y += 11;
+        self.fill_rect(tx, y, tw, 1, 0x1b283d);
+        y += 5;
+
+        // D. Full Trait Chips (wrapped cleanly up to 2 rows)
+        let (chips, n_chips) = collect_trait_chips(def.traits);
+        if n_chips > 0 {
+            let mut cx = tx;
+            let mut cy = y;
+            let mut rows = 1usize;
+            for &(clbl, ccol) in chips.iter().take(n_chips) {
+                let cw = (clbl.len() as i32) * 6 + 8;
+                if cx + cw > tx + tw {
+                    if rows >= 2 { break; }
+                    cx = tx;
+                    cy += 13;
+                    rows += 1;
+                }
+                self.fill_rect(cx, cy, cw, 11, 0x0d1626);
+                self.stroke_rect(cx, cy, cw, 11, ccol);
+                draw_text(&mut self.fb, fw, fh, cx + 4, cy + 2, clbl, ccol, 1);
+                cx += cw + 4;
+            }
+            y = cy + 15;
+        } else {
+            draw_text(&mut self.fb, fw, fh, tx, y, "TRAITS: STANDARD LINE COMBATANT", 0x64748b, 1);
+            y += 12;
+        }
+
+        // E. COUNTERPLAY Tactical Note Box + Combat Specs Strip
+        let ed_top = al.sidebar_vet_btns[0].y - 18;
+        let cp_h = (ed_top - y - 46).clamp(36, 52);
+        let cp_r = Rect::new(tx, y, tw, cp_h);
+        self.fill_rect(cp_r.x, cp_r.y, cp_r.w, cp_r.h, 0x14100b);
+        self.stroke_rect(cp_r.x, cp_r.y, cp_r.w, cp_r.h, 0x92400e);
+        draw_text(&mut self.fb, fw, fh, cp_r.x + 6, cp_r.y + 4, "COUNTERPLAY:", 0xf59e0b, 1);
+        let max_cp_lines = ((cp_h - 15) / 10).clamp(2, 3) as usize;
+        self.draw_wrapped_text(cp_r.x + 6, cp_r.y + 15, cp_r.w - 12, 10, max_cp_lines, def.counterplay, 0xfde68a);
+
+        // Combat Specs & Special Ability sub-box (cleanly fills gap above card editor!)
+        let sp_y = cp_r.y + cp_r.h + 5;
+        let sp_h = ed_top - sp_y - 5;
+        if sp_h >= 28 {
+            self.fill_rect(tx, sp_y, tw, sp_h, 0x0b1220);
+            self.stroke_rect(tx, sp_y, tw, sp_h, 0x1e2c42);
+            let rld_ds = ((def.reload_ticks as i32 * 10) / (TICK_RATE as i32)).max(1);
+            let wpn_line = if def.splash_px > 0 {
+                format!("WPN:{} | RLD:{}.{}S | SPL:{}PX", dmg_family_label(def.dmg_family), rld_ds / 10, rld_ds % 10, def.splash_px)
+            } else {
+                format!("WPN:{} | ACC:{}% | RLD:{}.{}S", dmg_family_label(def.dmg_family), def.base_acc, rld_ds / 10, rld_ds % 10)
+            };
+            let max_sc = ((tw - 10) / 6).max(16) as usize;
+            draw_text(&mut self.fb, fw, fh, tx + 5, sp_y + 5, clip_str(&wpn_line, max_sc), 0x93c5fd, 1);
+            let spec_txt = if def.is_command {
+                "SPECIAL: SECTOR CAPTURE + LEADER AURA (+15%)"
+            } else if def.transport_cap > 0 {
+                if (def.traits & TRAIT_SUBTERRANEAN) != 0 {
+                    "SPECIAL: SUBTERRANEAN BURROW + INF TRANSPORT"
+                } else {
+                    "SPECIAL: ARMORED INFANTRY CARRIER [U/Y/L]"
+                }
+            } else if (def.traits & TRAIT_RADAR_AA) != 0 {
+                "SPECIAL: TOGGLEABLE RADAR AA [R] (SEAD TARGET)"
+            } else if (def.traits & TRAIT_INDIRECT_ARTY) != 0 {
+                "SPECIAL: INDIRECT BARRAGE [B] / SMOKE [SH+B]"
+            } else if def.is_supply {
+                "SPECIAL: REPAIRS HP & RESUPPLIES AMMO/ERA"
+            } else if def.is_jammer {
+                "SPECIAL: EW RADAR/OPTICS JAMMING BUBBLE"
+            } else {
+                match def.special {
+                    SpecialKind::Jetpack => "SPECIAL: JETPACK RIDGE VAULT [J]",
+                    SpecialKind::Phase => "SPECIAL: PHASE-BLINK FLANK [P]",
+                    SpecialKind::Smoke => "SPECIAL: TACTICAL SMOKE LAUNCHER [G]",
+                    SpecialKind::Shock => "SPECIAL: CQB SHOCK BREACH (+SUPPRESSION)",
+                    SpecialKind::Sniper => "SPECIAL: RECON OVERWATCH & CORRECTED SHOT",
+                    SpecialKind::ReconAir => "SPECIAL: HIGH-ALTITUDE AIRBORNE RECON",
+                    SpecialKind::Strider => "SPECIAL: HEAVY BIPEDAL RIVER-WADING STRIDER",
+                    _ => "SPECIAL: COMBINED-ARMS LINE ELEMENT",
+                }
+            };
+            draw_text(&mut self.fb, fw, fh, tx + 5, sp_y + 17, clip_str(spec_txt, max_sc), 0x67e8f9, 1);
+        }
+
+        // F. Bottom Card Config Editor (when a deck card is selected and Picker is closed!)
+        let ed_y = ed_top;
+        self.fill_rect(sr.x + 4, ed_y, sr.w - 8, 1, 0x26354d);
+
+        if self.armory.picker_tab.is_some() {
+            let info_y = ed_y + 12;
+            draw_text(&mut self.fb, fw, fh, tx, info_y, "UNIT PICKER ACTIVE", 0x38bdf8, 1);
+            self.draw_wrapped_text(
+                tx,
+                info_y + 14,
+                tw,
+                12,
+                4,
+                "CLICK ANY UNIT CARD ON THE LEFT TO INSPECT ITS FULL WARNO STATS, CHOOSE VET & TRANSPORT BELOW, THEN CLICK + ADD CARD.",
+                0x94a3b8,
+            );
+            let code = self.armory.active_deck.encode_code();
+            draw_text(&mut self.fb, fw, fh, tx, al.btn_remove_card.y + 6, clip_str(&format!("CODE: {}", code), (tw / 6) as usize), 0x475569, 1);
+            return;
+        }
+
+        if let Some(sel_idx) = self.armory.selected_card_idx
+            && let Some(&card) = self.armory.active_deck.cards.get(sel_idx)
+        {
+            let cdef = &UNIT_DEFS[(card.unit_type as usize).min(NUM_UNIT_TYPES - 1)];
+                let cfac = self.armory.active_deck.faction;
+                let hdr_ed = format!("EDIT CARD #{} | REQ: {}", sel_idx + 1, card.deploy_cost());
+                draw_text(&mut self.fb, fw, fh, tx, ed_y + 5, clip_str(&hdr_ed, (tw / 6) as usize), 0xfacc15, 1);
+
+                // Inline Vet buttons (0..3)
+                for v in 0..4usize {
+                    let vr = al.sidebar_vet_btns[v];
+                    let av = cdef.avail_by_vet[v];
+                    let enabled = av > 0;
+                    let active = enabled && card.vet == v as u8;
+                    let hov = enabled && vr.contains(mx, my);
+                    let bg = if !enabled { 0x090c12 } else if active { 0x28210a } else if hov { 0x162234 } else { 0x0d1524 };
+                    let bcol = if !enabled { 0x1a2230 } else if active { 0xfacc15 } else if hov { 0x67e8f9 } else { 0x283852 };
+                    self.fill_rect(vr.x, vr.y, vr.w, vr.h, bg);
+                    self.stroke_rect(vr.x, vr.y, vr.w, vr.h, bcol);
+                    let lbl = if enabled {
+                        format!("V{} X{}", v, av)
+                    } else {
+                        format!("V{} --", v)
+                    };
+                    draw_text_centered(&mut self.fb, fw, fh, vr.x + vr.w / 2, vr.y + 8, &lbl, if !enabled { 0x475569 } else if active { 0xfacc15 } else { 0xe2e8f0 }, 1);
+                }
+
+                // Inline Transport pairing buttons
+                let trn_hdr_y = al.sidebar_trn_btns[0].y - 12;
+                let trn_hdr = if cdef.can_garrison {
+                    if let Some((ttag, _)) = transport_micro_tag(display_trn) {
+                        format!("PAIRED TRANSPORT ({}):", ttag)
+                    } else {
+                        "PAIRED TRANSPORT (ON FOOT):".to_string()
+                    }
+                } else {
+                    "TRANSPORT: ORGANIC VEHICLE / AIR".to_string()
+                };
+                draw_text(&mut self.fb, fw, fh, tx, trn_hdr_y, clip_str(&trn_hdr, (tw / 6) as usize), 0x34d399, 1);
+
+                let transports = faction_transports(cfac);
+                for (k, &tr) in al.sidebar_trn_btns.iter().enumerate() {
+                    if !cdef.can_garrison {
+                        self.fill_rect(tr.x, tr.y, tr.w, tr.h, 0x070b12);
+                        self.stroke_rect(tr.x, tr.y, tr.w, tr.h, 0x141d2c);
+                        if k == 0 {
+                            draw_text_centered(&mut self.fb, fw, fh, tr.x + tr.w / 2, tr.y + 8, "N/A", 0x475569, 1);
+                        }
+                        continue;
+                    }
+                    if let Some(&trn_ut) = transports.get(k) {
+                        let active = card.transport_type == trn_ut;
+                        let hov = tr.contains(mx, my);
+                        let bg = if active { 0x0c2822 } else if hov { 0x162234 } else { 0x0d1524 };
+                        let bcol = if active { 0x34d399 } else if hov { 0x67e8f9 } else { 0x283852 };
+                        self.fill_rect(tr.x, tr.y, tr.w, tr.h, bg);
+                        self.stroke_rect(tr.x, tr.y, tr.w, tr.h, bcol);
+                        let lbl = if trn_ut == NO_TRANSPORT {
+                            "ON FOOT (+0)".to_string()
+                        } else {
+                            let td = &UNIT_DEFS[trn_ut as usize];
+                            format!("{} +{}", td.code, td.cost)
+                        };
+                        draw_text_centered(
+                            &mut self.fb,
+                            fw,
+                            fh,
+                            tr.x + tr.w / 2,
+                            tr.y + 8,
+                            clip_str(&lbl, ((tr.w - 6) / 6).max(6) as usize),
+                            if active { 0x4ade80 } else { 0xdce6f2 },
+                            1,
+                        );
+                    } else {
+                        self.fill_rect(tr.x, tr.y, tr.w, tr.h, 0x070b12);
+                        self.stroke_rect(tr.x, tr.y, tr.w, tr.h, 0x141d2c);
+                    }
+                }
+
+                // [REMOVE CARD] & [CLONE +X AP] buttons
+                self.draw_button(al.btn_remove_card, "REMOVE CARD", false, 0xf87171);
+                let dup_res = self.armory.active_deck.can_add_card(card.unit_type, card.vet, card.transport_type);
+                let dup_lbl = match dup_res {
+                    Ok(ap) => format!("CLONE (+{} AP)", ap),
+                    Err(_) => "MAXED / NO AP".to_string(),
+                };
+                self.draw_button(al.btn_dup_card, &dup_lbl, dup_res.is_ok(), if dup_res.is_ok() { 0x38bdf8 } else { 0x475569 });
+                return;
+        }
+
+        draw_text(&mut self.fb, fw, fh, tx, ed_y + 14, "NO CARD SELECTED", 0x94a3b8, 1);
+        self.draw_wrapped_text(
+            tx,
+            ed_y + 28,
+            tw,
+            12,
+            3,
+            "CLICK ANY CARD IN THE 7-TAB MATRIX TO EDIT VETERANCY & TRANSPORT, OR CLICK [+ AP] TO ADD NEW CARDS.",
+            0x64748b,
+        );
+    }
+
+    pub fn armory_hit_test(&self, fx: i32, fy: i32, right_click: bool) -> ArmoryAction {
+        let al = self.layout.armory;
+        let fac = self.armory.active_deck.faction.min((NUM_LAUNCH_FACTIONS - 1) as u8);
+
+        // 1. Top Header controls (always reachable on LMB)
+        if !right_click {
+            if al.btn_back.contains(fx, fy) { return ArmoryAction::BackToMenu; }
+            for (i, tab) in al.fac_tabs.iter().enumerate() {
+                if tab.contains(fx, fy) { return ArmoryAction::SelectFaction(i as u8); }
+            }
+            for (i, tab) in al.exp_tabs.iter().enumerate() {
+                if tab.w > 0 && tab.contains(fx, fy) {
+                    return ArmoryAction::SelectFaction((NUM_LAUNCH_FACTIONS + i) as u8);
+                }
+            }
+            if al.btn_army_prev.contains(fx, fy) { return ArmoryAction::PrevArmy; }
+            if al.btn_army_next.contains(fx, fy) { return ArmoryAction::NextArmy; }
+            if al.btn_new.contains(fx, fy) { return ArmoryAction::NewArmy; }
+            if al.btn_save.contains(fx, fy) { return ArmoryAction::SaveArmy; }
+            if al.btn_clone.contains(fx, fy) { return ArmoryAction::CloneArmy; }
+            if al.btn_del.contains(fx, fy) { return ArmoryAction::DeleteArmy; }
+            if al.btn_launch_deck.contains(fx, fy) { return ArmoryAction::LaunchWithDeck; }
+        }
+
+        // 2. Unit Picker Modal Overlay
+        if let Some(tab) = self.armory.picker_tab {
+            if right_click || al.picker_close_btn.contains(fx, fy) {
+                return ArmoryAction::ClosePicker;
+            }
+            let units = faction_units_in_tab(fac, tab);
+            for (i, &ut) in units.iter().take(12).enumerate() {
+                if al.picker_card_rects[i].contains(fx, fy) {
+                    return ArmoryAction::PickerSelectUnit(ut);
+                }
+            }
+            for (v, vb) in al.picker_vet_btns.iter().enumerate() {
+                if vb.contains(fx, fy) {
+                    return ArmoryAction::PickerSetVet(v as u8);
+                }
+            }
+            let transports = faction_transports(fac);
+            for (k, tb) in al.picker_trn_btns.iter().enumerate() {
+                if tb.contains(fx, fy) {
+                    if let Some(&trn_ut) = transports.get(k) {
+                        return ArmoryAction::PickerSetTransport(trn_ut);
+                    }
+                    return ArmoryAction::None;
+                }
+            }
+            if al.picker_add_btn.contains(fx, fy) {
+                return ArmoryAction::PickerAddCard;
+            }
+            if !al.picker_rect.contains(fx, fy) && !al.sidebar_rect.contains(fx, fy) {
+                return ArmoryAction::ClosePicker;
+            }
+            return ArmoryAction::None;
+        }
+
+        // 3. 7-Tab Escalating-Slot Card Matrix
+        let meta = &FACTION_META[fac as usize];
+        for t in 0..NUM_TABS {
+            let tab_cards = self.armory.active_deck.tab_card_indices(t as u8);
+            let max_slots = meta.slot_costs[t].len().min(8);
+            if !right_click && al.tab_hdr_rects[t].contains(fx, fy) && tab_cards.len() < max_slots {
+                return ArmoryAction::OpenPicker(t as u8);
+            }
+            for s_idx in 0..max_slots {
+                if al.slot_rects[t][s_idx].contains(fx, fy) {
+                    if s_idx < tab_cards.len() {
+                        return if right_click {
+                            ArmoryAction::RemoveDeckCard(tab_cards[s_idx])
+                        } else {
+                            ArmoryAction::SelectDeckCard(tab_cards[s_idx])
+                        };
+                    } else if s_idx == tab_cards.len() && !right_click {
+                        return ArmoryAction::OpenPicker(t as u8);
+                    }
+                }
+            }
+        }
+
+        // 4. Right Tactical Dossier Sidebar
+        if !right_click && al.sidebar_rect.contains(fx, fy) {
+            if self.armory.preview_expansion.is_some() {
+                let ret_r = Rect::new(al.btn_remove_card.x, al.btn_remove_card.y, al.sidebar_rect.w - 16, al.btn_remove_card.h);
+                if ret_r.contains(fx, fy) {
+                    return ArmoryAction::SelectFaction(fac);
+                }
+                return ArmoryAction::None;
+            }
+            if let Some(sel_idx) = self.armory.selected_card_idx
+                && sel_idx < self.armory.active_deck.cards.len()
+            {
+                for (v, vb) in al.sidebar_vet_btns.iter().enumerate() {
+                    if vb.contains(fx, fy) {
+                        return ArmoryAction::SetSelectedVet(v as u8);
+                    }
+                }
+                let transports = faction_transports(fac);
+                for (k, tb) in al.sidebar_trn_btns.iter().enumerate() {
+                    if tb.contains(fx, fy) {
+                        if let Some(&trn_ut) = transports.get(k) {
+                            return ArmoryAction::SetSelectedTransport(trn_ut);
+                        }
+                        return ArmoryAction::None;
+                    }
+                }
+                if al.btn_remove_card.contains(fx, fy) {
+                    return ArmoryAction::RemoveDeckCard(sel_idx);
+                }
+                if al.btn_dup_card.contains(fx, fy) {
+                    return ArmoryAction::DuplicateSelectedCard;
+                }
+            }
+        }
+
+        ArmoryAction::None
+    }
+
+    pub fn apply_armory_action(&mut self, action: ArmoryAction) -> Option<String> {
+        match action {
+            ArmoryAction::None => None,
+            ArmoryAction::BackToMenu => {
+                self.armory.sync_active_back_to_list();
+                self.armory.picker_tab = None;
+                self.armory.preview_expansion = None;
+                self.show_armory = false;
+                self.show_launch_menu = true;
+                Some("RETURNED TO COMMAND LAUNCH MENU".to_string())
+            }
+            ArmoryAction::SelectFaction(f) => {
+                self.armory.sync_active_back_to_list();
+                self.armory.select_faction(f);
+                if (f as usize) >= NUM_LAUNCH_FACTIONS {
+                    let code = FACTION_META[(f as usize) % NUM_FACTIONS_TOTAL].code;
+                    Some(format!("EXPANSION PREVIEW: {}", code))
+                } else {
+                    let code = FACTION_META[f as usize].code;
+                    Some(format!("LOADED {} BATTLEGROUP", code))
+                }
+            }
+            ArmoryAction::PrevArmy | ArmoryAction::NextArmy => {
+                self.armory.sync_active_back_to_list();
+                let fac = self.armory.active_deck.faction;
+                let list = self.armory.armies_for_faction(fac);
+                if list.len() > 1 {
+                    let cur_pos = list.iter().position(|&idx| idx == self.armory.active_army_idx).unwrap_or(0) as isize;
+                    let delta = if action == ArmoryAction::PrevArmy { -1 } else { 1 };
+                    let next_pos = (cur_pos + delta).rem_euclid(list.len() as isize) as usize;
+                    let idx = list[next_pos];
+                    self.armory.active_army_idx = idx;
+                    self.armory.active_deck = self.armory.saved_armies[idx].clone();
+                    self.armory.selected_card_idx = if self.armory.active_deck.cards.is_empty() { None } else { Some(0) };
+                    if let Some(c) = self.armory.active_deck.cards.first() {
+                        self.armory.inspected_unit = c.unit_type;
+                    }
+                    self.armory.picker_tab = None;
+                    self.armory.status_msg = format!("LOADED ARMY: {}", self.armory.active_deck.name);
+                    self.armory.status_col = 0x38bdf8;
+                    return Some(self.armory.status_msg.clone());
+                }
+                None
+            }
+            ArmoryAction::NewArmy => {
+                self.armory.sync_active_back_to_list();
+                let fac = self.armory.active_deck.faction;
+                let code = FACTION_META[fac as usize].code;
+                let mut n = self.armory.armies_for_faction(fac).len() + 1;
+                let mut name = format!("{} BG-{}", code, n);
+                while self.armory.saved_armies.iter().any(|d| d.name == name) {
+                    n += 1;
+                    name = format!("{} BG-{}", code, n);
+                }
+                let deck = ArmyDeck::new(name.clone(), fac);
+                self.armory.saved_armies.push(deck.clone());
+                self.armory.active_army_idx = self.armory.saved_armies.len() - 1;
+                self.armory.active_deck = deck;
+                self.armory.selected_card_idx = None;
+                self.armory.picker_tab = None;
+                self.armory.status_msg = format!("CREATED {} - ADD 1 CMD CARD + UNITS!", name);
+                self.armory.status_col = 0xfacc15;
+                Some(self.armory.status_msg.clone())
+            }
+            ArmoryAction::SaveArmy => {
+                if let Err(e) = self.armory.active_deck.validate() {
+                    self.armory.status_msg = format!("SAVE BLOCKED: {}", e);
+                    self.armory.status_col = 0xf87171;
+                    return Some(self.armory.status_msg.clone());
+                }
+                self.armory.sync_active_back_to_list();
+                match save_army(&self.armory.active_deck) {
+                    Ok(_) => {
+                        self.armory.status_msg = format!("SAVED [{}] TO DISK!", self.armory.active_deck.name);
+                        self.armory.status_col = 0x4ade80;
+                    }
+                    Err(e) => {
+                        self.armory.status_msg = format!("DISK SAVE ERR: {}", e);
+                        self.armory.status_col = 0xf87171;
+                    }
+                }
+                Some(self.armory.status_msg.clone())
+            }
+            ArmoryAction::CloneArmy => {
+                self.armory.sync_active_back_to_list();
+                let mut cloned = self.armory.active_deck.clone();
+                let base = cloned.name.clone();
+                let mut k = 2usize;
+                let mut new_name = format!("{} V{}", clip_str(&base, 22), k);
+                while self.armory.saved_armies.iter().any(|d| d.name == new_name) {
+                    k += 1;
+                    new_name = format!("{} V{}", clip_str(&base, 22), k);
+                }
+                cloned.name = new_name.clone();
+                self.armory.saved_armies.push(cloned.clone());
+                self.armory.active_army_idx = self.armory.saved_armies.len() - 1;
+                self.armory.active_deck = cloned;
+                if self.armory.active_deck.validate().is_ok() {
+                    let _ = save_army(&self.armory.active_deck);
+                }
+                self.armory.status_msg = format!("CLONED AS {}", new_name);
+                self.armory.status_col = 0x4ade80;
+                Some(self.armory.status_msg.clone())
+            }
+            ArmoryAction::DeleteArmy => {
+                let fac = self.armory.active_deck.faction;
+                let del_name = self.armory.active_deck.name.clone();
+                let _ = delete_army(&del_name);
+                if self.armory.active_army_idx < self.armory.saved_armies.len() {
+                    self.armory.saved_armies.remove(self.armory.active_army_idx);
+                }
+                if self.armory.armies_for_faction(fac).is_empty() {
+                    self.armory.saved_armies.push(ArmyDeck::starter_deck(fac));
+                }
+                self.armory.select_faction(fac);
+                self.armory.clamp_launch_indices();
+                self.armory.status_msg = format!("DELETED [{}]", del_name);
+                self.armory.status_col = 0xfb923c;
+                Some(self.armory.status_msg.clone())
+            }
+            ArmoryAction::SelectDeckCard(idx) => {
+                if idx < self.armory.active_deck.cards.len() {
+                    self.armory.preview_expansion = None;
+                    self.armory.selected_card_idx = Some(idx);
+                    self.armory.inspected_unit = self.armory.active_deck.cards[idx].unit_type;
+                }
+                None
+            }
+            ArmoryAction::RemoveDeckCard(idx) => {
+                if self.armory.active_deck.remove_card(idx) {
+                    if self.armory.active_deck.cards.is_empty() {
+                        self.armory.selected_card_idx = None;
+                    } else {
+                        let next_sel = idx.min(self.armory.active_deck.cards.len() - 1);
+                        self.armory.selected_card_idx = Some(next_sel);
+                        self.armory.inspected_unit = self.armory.active_deck.cards[next_sel].unit_type;
+                    }
+                    self.armory.sync_active_back_to_list();
+                    self.armory.status_msg = format!("REMOVED CARD (AP: {}/{})", self.armory.active_deck.used_ap(), MAX_DECK_AP);
+                    self.armory.status_col = 0xfacc15;
+                    return Some(self.armory.status_msg.clone());
+                }
+                None
+            }
+            ArmoryAction::DuplicateSelectedCard => {
+                if let Some(sel) = self.armory.selected_card_idx
+                    && let Some(&c) = self.armory.active_deck.cards.get(sel)
+                {
+                    match self.armory.active_deck.add_card(c.unit_type, c.vet, c.transport_type) {
+                        Ok(()) => {
+                            let new_i = self.armory.active_deck.cards.len() - 1;
+                            self.armory.selected_card_idx = Some(new_i);
+                            self.armory.sync_active_back_to_list();
+                            self.armory.status_msg = format!("CLONED {} (AP: {}/{})", UNIT_DEFS[c.unit_type as usize].name, self.armory.active_deck.used_ap(), MAX_DECK_AP);
+                            self.armory.status_col = 0x4ade80;
+                        }
+                        Err(e) => {
+                            self.armory.status_msg = format!("CLONE BLOCKED: {}", e);
+                            self.armory.status_col = 0xf87171;
+                        }
+                    }
+                    return Some(self.armory.status_msg.clone());
+                }
+                None
+            }
+            ArmoryAction::SetSelectedVet(v) => {
+                if let Some(sel) = self.armory.selected_card_idx
+                    && let Some(c) = self.armory.active_deck.cards.get_mut(sel)
+                {
+                    let def = &UNIT_DEFS[(c.unit_type as usize).min(NUM_UNIT_TYPES - 1)];
+                    if def.avail_by_vet[(v as usize).min(3)] > 0 {
+                        c.vet = v.min(3);
+                        self.armory.sync_active_back_to_list();
+                    }
+                }
+                None
+            }
+            ArmoryAction::SetSelectedTransport(trn_ut) => {
+                let fac = self.armory.active_deck.faction;
+                if let Some(sel) = self.armory.selected_card_idx
+                    && let Some(c) = self.armory.active_deck.cards.get_mut(sel)
+                {
+                    let def = &UNIT_DEFS[(c.unit_type as usize).min(NUM_UNIT_TYPES - 1)];
+                    if trn_ut == NO_TRANSPORT || (def.can_garrison && faction_transports(fac).contains(&trn_ut)) {
+                        c.transport_type = trn_ut;
+                        self.armory.sync_active_back_to_list();
+                    }
+                }
+                None
+            }
+            ArmoryAction::OpenPicker(tab) => {
+                self.armory.open_picker(tab);
+                None
+            }
+            ArmoryAction::ClosePicker => {
+                self.armory.picker_tab = None;
+                None
+            }
+            ArmoryAction::PickerSelectUnit(ut) => {
+                self.armory.select_picker_unit(ut);
+                None
+            }
+            ArmoryAction::PickerSetVet(v) => {
+                let def = &UNIT_DEFS[(self.armory.picker_unit as usize).min(NUM_UNIT_TYPES - 1)];
+                if def.avail_by_vet[(v as usize).min(3)] > 0 {
+                    self.armory.picker_vet = v.min(3);
+                }
+                None
+            }
+            ArmoryAction::PickerSetTransport(trn_ut) => {
+                let fac = self.armory.active_deck.faction;
+                let def = &UNIT_DEFS[(self.armory.picker_unit as usize).min(NUM_UNIT_TYPES - 1)];
+                if trn_ut == NO_TRANSPORT || (def.can_garrison && faction_transports(fac).contains(&trn_ut)) {
+                    self.armory.picker_transport = trn_ut;
+                }
+                None
+            }
+            ArmoryAction::PickerAddCard => {
+                let ut = self.armory.picker_unit;
+                let vet = self.armory.picker_vet;
+                let trn = self.armory.picker_transport;
+                match self.armory.active_deck.add_card(ut, vet, trn) {
+                    Ok(()) => {
+                        let new_idx = self.armory.active_deck.cards.len() - 1;
+                        self.armory.selected_card_idx = Some(new_idx);
+                        self.armory.inspected_unit = ut;
+                        self.armory.picker_tab = None;
+                        self.armory.sync_active_back_to_list();
+                        self.armory.status_msg = format!(
+                            "ADDED {} (AP: {}/{})",
+                            UNIT_DEFS[ut as usize].name,
+                            self.armory.active_deck.used_ap(),
+                            MAX_DECK_AP
+                        );
+                        self.armory.status_col = 0x4ade80;
+                    }
+                    Err(e) => {
+                        self.armory.status_msg = format!("BLOCKED: {}", e);
+                        self.armory.status_col = 0xf87171;
+                    }
+                }
+                Some(self.armory.status_msg.clone())
+            }
+            ArmoryAction::LaunchWithDeck => {
+                if let Err(e) = self.armory.active_deck.validate() {
+                    self.armory.status_msg = format!("DECK INVALID: {}", e);
+                    self.armory.status_col = 0xf87171;
+                    return Some(self.armory.status_msg.clone());
+                }
+                self.armory.sync_active_back_to_list();
+                let fac = self.armory.active_deck.faction;
+                self.armory.blue_faction = fac;
+                let list = self.armory.armies_for_faction(fac);
+                if let Some(pos) = list.iter().position(|&idx| idx == self.armory.active_army_idx) {
+                    self.armory.blue_army_idx = pos;
+                } else {
+                    self.armory.blue_army_idx = 0;
+                }
+                self.armory.picker_tab = None;
+                self.show_armory = false;
+                self.show_launch_menu = true;
+                Some(format!("BLUE FORCE SET TO {}", self.armory.active_deck.name))
+            }
+        }
     }
 
     pub fn write_png(&self, path: &str) -> std::io::Result<()> {
