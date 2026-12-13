@@ -27,7 +27,7 @@ use flate2::Compression;
 
 use crate::engine::types::*;
 use crate::render::font::draw_text;
-use crate::render::iso_baker::{bake_iso_frame, frame_to_argb, BakedFrame, ModelKind, OPAQUE_FLAG, SHADOW_FLAG};
+use crate::render::iso_baker::{bake_iso_frame_pair, frame_to_argb, BakedFrame, ModelKind, OPAQUE_FLAG, SHADOW_FLAG};
 use crate::render::landscape::{build_organic_tree_prop, build_unified_building_prop};
 use crate::render::png_io::write_argb_png;
 
@@ -149,7 +149,12 @@ impl IsoProp {
 }
 
 pub struct SpriteAtlas {
+    /// Core 11 AEGIS unit sheets (`0..11`, exact `UTYPE_BREACHER..UTYPE_APC` contract!)
     pub units: Vec<UnitSheet>,
+    /// All remaining bespoke `(faction, chassis_kind)` deduplicated sheets across all 92 units!
+    pub extra_sheets: Vec<UnitSheet>,
+    /// Direct O(1) lookup from `unit_type` (`0..NUM_UNIT_TYPES`) -> sheet index (`0..11` in `units`, `11..` in `extra_sheets`)!
+    pub unit_sheet_map: [u16; NUM_UNIT_TYPES],
     /// Unified cohesive multi-tile brutalist Blade Runner buildings cached by
     /// `(variant, stories, dmg_stage, bw_tiles, bh_tiles)` — zero internal voxel seams!
     pub prop_bldg_cache: HashMap<(u8, u8, u8, u8, u8), IsoProp>,
@@ -175,6 +180,8 @@ pub struct SpriteAtlas {
 struct UnitBakeSpec {
     code: &'static str,
     name: &'static str,
+    faction: u8,
+    chassis_kind: u8,
     body_kind: ModelKind,
     turret_kind: Option<ModelKind>,
     facings: usize,
@@ -187,101 +194,149 @@ struct UnitBakeSpec {
     cast_shadow: bool,
 }
 
-const BAKE_SPECS: [UnitBakeSpec; 11] = [
-    // 0: Breacher Trooper (5-man squad — heroic 58px native w/ riot shield, ~18.0px @ zoom 1.0!)
-    UnitBakeSpec {
-        code: "BRC", name: "BREACHER SQUAD",
-        body_kind: ModelKind::InfBreacher, turret_kind: None,
-        facings: 8, anim_frames: 6, w: 58, h: 58, world_span: 1.98, anchor_y_frac: 0.78, render_scale: 0.31, cast_shadow: true,
-    },
-    // 1: Valkyrie Jet-Jumper (3-man squad — 62px native w/ trenchcoat + twin thrusters, ~18.6px @ zoom 1.0!)
-    UnitBakeSpec {
-        code: "JMP", name: "VALKYRIE JUMPERS",
-        body_kind: ModelKind::InfJetpack, turret_kind: None,
-        facings: 8, anim_frames: 6, w: 62, h: 62, world_span: 2.18, anchor_y_frac: 0.77, render_scale: 0.30, cast_shadow: true,
-    },
-    // 2: Wraith Phase-Cell (2-man squad — 58px native w/ Blade Runner duster + phase spine, ~18.0px @ zoom 1.0!)
-    UnitBakeSpec {
-        code: "PHS", name: "WRAITH PHASE-CELL",
-        body_kind: ModelKind::InfPhase, turret_kind: None,
-        facings: 8, anim_frames: 6, w: 58, h: 58, world_span: 1.98, anchor_y_frac: 0.78, render_scale: 0.31, cast_shadow: true,
-    },
-    // 3: Ghost Spotter (2-man sniper squad — 62px native w/ extra-long rail-sniper, ~18.6px @ zoom 1.0!)
-    UnitBakeSpec {
-        code: "SNP", name: "GHOST SPOTTERS",
-        body_kind: ModelKind::InfSniper, turret_kind: None,
-        facings: 8, anim_frames: 6, w: 62, h: 62, world_span: 2.28, anchor_y_frac: 0.78, render_scale: 0.30, cast_shadow: true,
-    },
-    // 4: Kestrel Recon Spinner Drone (32-way twin-duct VTOL gunship — 84px native, ~33.6px @ zoom 1.0!)
-    UnitBakeSpec {
-        code: "UAV", name: "KESTREL DRONE",
-        body_kind: ModelKind::ReconDrone, turret_kind: None,
-        facings: 32, anim_frames: 2, w: 84, h: 84, world_span: 2.20, anchor_y_frac: 0.62, render_scale: 0.40, cast_shadow: false,
-    },
-    // 5: Static EW Team (2-man jammer/flak — 62px native w/ angled radar dish tower, ~18.6px @ zoom 1.0!)
-    UnitBakeSpec {
-        code: "ECM", name: "STATIC EW TEAM",
-        body_kind: ModelKind::InfJammer, turret_kind: None,
-        facings: 8, anim_frames: 6, w: 62, h: 62, world_span: 2.24, anchor_y_frac: 0.80, render_scale: 0.30, cast_shadow: true,
-    },
-    // 6: Razorback 6x6 Cyber-IFV (32-way hull + 32-way turret — 112px native, ~49.3px @ zoom 1.0!)
-    UnitBakeSpec {
-        code: "IFV", name: "RAZORBACK IFV",
-        body_kind: ModelKind::IfvHull, turret_kind: Some(ModelKind::IfvTurret),
-        facings: 32, anim_frames: 2, w: 112, h: 112, world_span: 2.75, anchor_y_frac: 0.66, render_scale: 0.44, cast_shadow: true,
-    },
-    // 7: Vanguard Strider Mech Walker (32-way x 4 stride legs + 32-way torso — 132px native, ~60.7px @ zoom 1.0!)
-    UnitBakeSpec {
-        code: "MCH", name: "VANGUARD STRIDER",
-        body_kind: ModelKind::WalkerLegs, turret_kind: Some(ModelKind::WalkerTorso),
-        facings: 32, anim_frames: 4, w: 132, h: 132, world_span: 3.30, anchor_y_frac: 0.78, render_scale: 0.46, cast_shadow: true,
-    },
-    // 8: Command Link CV (3-man officer squad — 62px native w/ golden holo-halo, ~18.6px @ zoom 1.0!)
-    UnitBakeSpec {
-        code: "CMD", name: "COMMAND LINK CV",
-        body_kind: ModelKind::InfCommand, turret_kind: None,
-        facings: 8, anim_frames: 6, w: 62, h: 62, world_span: 2.26, anchor_y_frac: 0.80, render_scale: 0.30, cast_shadow: true,
-    },
-    // 9: Mule 6x6 Supply Rig (32-way armored truck — 108px native, ~47.5px @ zoom 1.0!)
-    UnitBakeSpec {
-        code: "SUP", name: "MULE SUPPLY RIG",
-        body_kind: ModelKind::SupplyRig, turret_kind: None,
-        facings: 32, anim_frames: 2, w: 108, h: 108, world_span: 2.72, anchor_y_frac: 0.68, render_scale: 0.44, cast_shadow: true,
-    },
-    // 10: Stryker 8x8 Armored Personnel Carrier (32-way 8x8 troop carrier w/ rear hazard ramp & RWS MG — 112px native!)
-    UnitBakeSpec {
-        code: "APC", name: "STRYKER APC",
-        body_kind: ModelKind::Apc, turret_kind: None,
-        facings: 32, anim_frames: 2, w: 112, h: 112, world_span: 2.86, anchor_y_frac: 0.67, render_scale: 0.45, cast_shadow: true,
-    },
-];
+const CORE_UNIT_COUNT: usize = 11;
 
-/// Parallel-bake ALL 11 unit archetypes across a single flat worker pool sized to CPU cores
-/// (eliminates nested `thread::scope` OS thread oversubscription on cold launches!).
-fn bake_all_unit_sheets(scale_hi: usize) -> Vec<UnitSheet> {
-    #[derive(Clone, Copy)]
-    enum BakeJob {
-        Body { ui: usize, team: usize, anim: usize },
-        Turret { ui: usize, team: usize },
+fn make_bake_spec(faction: u8, chassis_kind: u8, is_infantry: bool, code: &'static str, name: &'static str) -> UnitBakeSpec {
+    let (body_kind, turret_kind, facings, anim_frames, w, h, world_span, anchor_y_frac, render_scale, cast_shadow) = match chassis_kind {
+        // ---- Infantry (0..=8): native >= 46x46, eff_h = h * render_scale in 14.0..=19.0 (< 20px 1F bldg!) ----
+        CHASSIS_INF_LINE     => (ModelKind::InfLine,     None, 8, 6, 58, 58, 2.04, 0.78, 0.305, true),
+        CHASSIS_INF_SHIELD   => (ModelKind::InfShield,   None, 8, 6, 58, 58, 1.98, 0.78, 0.310, true),
+        CHASSIS_INF_ATGM     => (ModelKind::InfAtgm,     None, 8, 6, 62, 62, 2.34, 0.78, 0.300, true),
+        CHASSIS_INF_MG       => (ModelKind::InfMg,       None, 8, 6, 62, 62, 2.32, 0.79, 0.300, true),
+        CHASSIS_INF_JETPACK  => (ModelKind::InfJetpack,  None, 8, 6, 62, 62, 2.42, 0.77, 0.300, true),
+        CHASSIS_INF_PHASE    => (ModelKind::InfPhase,    None, 8, 6, 58, 58, 2.16, 0.78, 0.310, true),
+        CHASSIS_INF_SNIPER   => (ModelKind::InfSniper,   None, 8, 6, 62, 62, 2.64, 0.78, 0.300, true),
+        CHASSIS_INF_EXOSUIT  => (ModelKind::InfExosuit,  None, 8, 6, 64, 64, 2.32, 0.78, 0.290, true),
+        CHASSIS_INF_OVERSEER => (ModelKind::InfOverseer, None, 8, 6, 64, 64, 2.48, 0.82, 0.290, true),
+
+        // ---- Command & Logistics (9..=11) ----
+        CHASSIS_CMD_MAST => if is_infantry {
+            (ModelKind::InfCommand, None, 8, 6, 62, 62, 2.26, 0.80, 0.300, true)
+        } else if faction == FACTION_CHIMERA {
+            (ModelKind::CmdMastVeh, None, 32, 2, 98, 98, 2.80, 0.72, 0.440, true)
+        } else {
+            (ModelKind::CmdMastVeh, None, 32, 2, 110, 110, 3.06, 0.72, 0.440, true)
+        },
+        CHASSIS_LOG_TRUCK => (ModelKind::LogTruck, None, 32, 2, 108, 108, 2.72, 0.68, 0.440, true),
+        CHASSIS_LOG_CRANE => (ModelKind::LogCrane, None, 32, 2, 114, 114, 3.46, 0.72, 0.440, true),
+
+        // ---- Combat Vehicles (12..=19): native >= 90px, eff_h >= 40.0px, 32 facings ----
+        CHASSIS_VEH_APC   => (ModelKind::VehApc,       None,                            32, 2, 112, 112, 2.86, 0.67, 0.450, true),
+        CHASSIS_VEH_IFV   => (ModelKind::VehIfvHull,   Some(ModelKind::VehIfvTurret),   32, 2, 112, 112, 2.75, 0.66, 0.440, true),
+        CHASSIS_VEH_SCOUT => (ModelKind::VehScout,     None,                            32, 1, 98,  98,  2.76, 0.71, 0.440, true),
+        CHASSIS_VEH_HOVER => (ModelKind::VehHoverHull, Some(ModelKind::VehHoverTurret), 32, 2, 110, 110, 3.00, 0.66, 0.440, true),
+        CHASSIS_VEH_MBT   => (ModelKind::VehMbtHull,   Some(ModelKind::VehMbtTurret),   32, 1, 116, 116, 3.30, 0.66, 0.440, true),
+        CHASSIS_VEH_TD    => (ModelKind::VehTd,        None,                            32, 1, 116, 116, 4.10, 0.66, 0.440, true),
+        CHASSIS_VEH_FLAME => (ModelKind::VehFlameHull, Some(ModelKind::VehFlameTurret), 32, 2, 112, 112, 3.44, 0.67, 0.440, true),
+        CHASSIS_VEH_DRILL => (ModelKind::VehDrill,     None,                            32, 2, 116, 116, 3.52, 0.67, 0.440, true),
+
+        // ---- Walkers / Mechs (20..=22): native >= 112px, eff_h >= 52.0px, 32 facings + 32-way turret! ----
+        CHASSIS_MECH_STRIDER => (ModelKind::MechStriderLegs, Some(ModelKind::MechStriderTorso), 32, 4, 132, 132, 3.30, 0.78, 0.460, true),
+        CHASSIS_MECH_QUAD    => (ModelKind::MechQuadLegs,    Some(ModelKind::MechQuadTorso),    32, 4, 136, 136, 3.82, 0.75, 0.470, true),
+        CHASSIS_MECH_SPIDER  => (ModelKind::MechSpiderLegs,  Some(ModelKind::MechSpiderTorso),  32, 4, 124, 124, 3.48, 0.75, 0.440, true),
+
+        // ---- Artillery & AA/EW (23..=28) ----
+        CHASSIS_ART_MORTAR => (ModelKind::ArtMortar,   None,                           32, 1, 104, 104, 2.88, 0.69, 0.440, true),
+        CHASSIS_ART_SPH    => (ModelKind::ArtSphHull,  Some(ModelKind::ArtSphTurret),  32, 1, 116, 116, 3.68, 0.70, 0.440, true),
+        CHASSIS_ART_MLRS   => (ModelKind::ArtMlrs,     None,                           32, 1, 114, 114, 3.24, 0.70, 0.440, true),
+        CHASSIS_AA_RADAR   => (ModelKind::AaRadarHull, Some(ModelKind::AaRadarTurret), 32, 2, 112, 112, 3.24, 0.71, 0.440, true),
+        CHASSIS_AA_SAM     => (ModelKind::AaSamHull,   Some(ModelKind::AaSamTurret),   32, 1, 112, 112, 3.16, 0.70, 0.440, true),
+        CHASSIS_VEH_EW => if is_infantry {
+            (ModelKind::InfJammer, None, 8, 6, 62, 62, 2.24, 0.80, 0.300, true)
+        } else {
+            (ModelKind::VehEw, None, 32, 2, 112, 112, 3.30, 0.74, 0.440, true)
+        },
+
+        // ---- Airborne VTOLs / Drones (29..=32): native >= 64px, 32 facings, cast_shadow = false! ----
+        CHASSIS_AIR_RECON   => (ModelKind::AirRecon,   None, 32, 2, 84, 84, 2.20, 0.62, 0.400, false),
+        CHASSIS_AIR_GUNSHIP => (ModelKind::AirGunship, None, 32, 2, 98, 98, 3.04, 0.62, 0.460, false),
+        CHASSIS_AIR_SEAD    => (ModelKind::AirSead,    None, 32, 2, 94, 94, 2.94, 0.62, 0.440, false),
+        CHASSIS_AIR_SWARM   => (ModelKind::AirSwarm,   None, 32, 2, 90, 90, 2.80, 0.62, 0.440, false),
+
+        _ => (ModelKind::InfLine, None, 8, 6, 58, 58, 2.04, 0.78, 0.305, true),
+    };
+
+    UnitBakeSpec {
+        code,
+        name,
+        faction,
+        chassis_kind,
+        body_kind,
+        turret_kind,
+        facings,
+        anim_frames,
+        w,
+        h,
+        world_span,
+        anchor_y_frac,
+        render_scale,
+        cast_shadow,
+    }
+}
+
+/// Build the deduplicated sheet registry across all 92 `UNIT_DEFS`:
+///   - Slots `0..11`: Exact legacy Aegis core archetypes (`UTYPE_BREACHER..UTYPE_APC`)
+///   - Slots `11..N`: Every remaining unique `(faction, chassis_kind)` pair across all 3 factions!
+fn build_sheet_specs() -> (Vec<UnitBakeSpec>, [u16; NUM_UNIT_TYPES]) {
+    let mut specs: Vec<UnitBakeSpec> = Vec::with_capacity(80);
+    let mut map = [0u16; NUM_UNIT_TYPES];
+
+    // First 11 slots are ALWAYS exact 0..11 core AEGIS units!
+    for ut in 0..CORE_UNIT_COUNT {
+        let def = &UNIT_DEFS[ut];
+        specs.push(make_bake_spec(def.faction, def.chassis_kind, def.squad_size > 1, def.code, def.name));
+        map[ut] = ut as u16;
     }
 
-    let mut jobs = Vec::with_capacity(96);
-    for (ui, spec) in BAKE_SPECS.iter().enumerate() {
-        for team in 0..2usize {
-            for anim in 0..spec.anim_frames {
-                jobs.push(BakeJob::Body { ui, team, anim });
-            }
-            if spec.turret_kind.is_some() {
-                jobs.push(BakeJob::Turret { ui, team });
-            }
+    // Deduplicate all remaining 81 units by (faction, chassis_kind)!
+    for ut in CORE_UNIT_COUNT..NUM_UNIT_TYPES {
+        let def = &UNIT_DEFS[ut];
+        if let Some(existing) = specs.iter().position(|s| s.faction == def.faction && s.chassis_kind == def.chassis_kind) {
+            map[ut] = existing as u16;
+        } else {
+            let idx = specs.len();
+            specs.push(make_bake_spec(def.faction, def.chassis_kind, def.squad_size > 1, def.code, def.name));
+            map[ut] = idx as u16;
         }
     }
+
+    (specs, map)
+}
+
+/// Parallel-bake ALL deduplicated `(faction, chassis_kind)` sheets across all CPU cores
+/// using dual-team pair raymarching (`bake_iso_frame_pair`, 2x faster cold bake!).
+fn bake_all_unit_sheets(specs: &[UnitBakeSpec], scale_hi: usize) -> Vec<UnitSheet> {
+    #[derive(Clone, Copy)]
+    enum BakeJob {
+        BodyPair { si: usize, anim: usize },
+        TurretPair { si: usize },
+    }
+
+    let mut jobs = Vec::with_capacity(specs.len() * 3);
+    for (si, spec) in specs.iter().enumerate() {
+        for anim in 0..spec.anim_frames {
+            jobs.push(BakeJob::BodyPair { si, anim });
+        }
+        if spec.turret_kind.is_some() {
+            jobs.push(BakeJob::TurretPair { si });
+        }
+    }
+    // Schedule heaviest frames (mechs & 32-way vehicles) first for minimal tail latency!
+    jobs.sort_unstable_by(|a, b| {
+        let work = |j: &BakeJob| -> usize {
+            let si = match *j {
+                BakeJob::BodyPair { si, .. } | BakeJob::TurretPair { si } => si,
+            };
+            let s = &specs[si];
+            s.facings * s.w * s.h
+        };
+        work(b).cmp(&work(a))
+    });
 
     let job_q = Mutex::new(jobs.into_iter());
     let n_threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 16);
 
-    // Collect results keyed by job
-    let results: Vec<(BakeJob, Vec<Sprite>)> = std::thread::scope(|scope| {
+    let results: Vec<(BakeJob, Vec<Sprite>, Vec<Sprite>)> = std::thread::scope(|scope| {
         let mut handles = Vec::with_capacity(n_threads);
         for _ in 0..n_threads {
             let q = &job_q;
@@ -291,34 +346,40 @@ fn bake_all_unit_sheets(scale_hi: usize) -> Vec<UnitSheet> {
                     let job = { q.lock().unwrap().next() };
                     let Some(job) = job else { break; };
                     match job {
-                        BakeJob::Body { ui, team, anim } => {
-                            let spec = BAKE_SPECS[ui];
+                        BakeJob::BodyPair { si, anim } => {
+                            let spec = specs[si];
                             let fw = spec.w * scale_hi;
                             let fh = spec.h * scale_hi;
-                            let mut v = Vec::with_capacity(spec.facings);
+                            let mut v0 = Vec::with_capacity(spec.facings);
+                            let mut v1 = Vec::with_capacity(spec.facings);
                             for f in 0..spec.facings {
                                 let yaw = (f as f32) * TAU / (spec.facings as f32);
-                                v.push(bake_iso_frame(
-                                    spec.body_kind, team as u8, yaw, anim as u8,
+                                let (f0, f1) = bake_iso_frame_pair(
+                                    spec.body_kind, spec.faction, yaw, anim as u8,
                                     fw, fh, spec.world_span, spec.anchor_y_frac, spec.cast_shadow,
-                                ).into());
+                                );
+                                v0.push(f0.into());
+                                v1.push(f1.into());
                             }
-                            local.push((job, v));
+                            local.push((job, v0, v1));
                         }
-                        BakeJob::Turret { ui, team } => {
-                            let spec = BAKE_SPECS[ui];
+                        BakeJob::TurretPair { si } => {
+                            let spec = specs[si];
                             let tk = spec.turret_kind.unwrap();
                             let fw = spec.w * scale_hi;
                             let fh = spec.h * scale_hi;
-                            let mut tv = Vec::with_capacity(spec.facings);
+                            let mut t0 = Vec::with_capacity(spec.facings);
+                            let mut t1 = Vec::with_capacity(spec.facings);
                             for f in 0..spec.facings {
                                 let yaw = (f as f32) * TAU / (spec.facings as f32);
-                                tv.push(bake_iso_frame(
-                                    tk, team as u8, yaw, 0,
+                                let (f0, f1) = bake_iso_frame_pair(
+                                    tk, spec.faction, yaw, 0,
                                     fw, fh, spec.world_span, spec.anchor_y_frac, false,
-                                ).into());
+                                );
+                                t0.push(f0.into());
+                                t1.push(f1.into());
                             }
-                            local.push((job, tv));
+                            local.push((job, t0, t1));
                         }
                     }
                 }
@@ -328,7 +389,7 @@ fn bake_all_unit_sheets(scale_hi: usize) -> Vec<UnitSheet> {
         handles.into_iter().flat_map(|h| h.join().expect("unit bake worker")).collect()
     });
 
-    let mut body_slots: Vec<[Vec<Option<Vec<Sprite>>>; 2]> = BAKE_SPECS
+    let mut body_slots: Vec<[Vec<Option<Vec<Sprite>>>; 2]> = specs
         .iter()
         .map(|s| {
             [
@@ -337,21 +398,26 @@ fn bake_all_unit_sheets(scale_hi: usize) -> Vec<UnitSheet> {
             ]
         })
         .collect();
-    let mut tur_slots: Vec<[Option<Vec<Sprite>>; 2]> = BAKE_SPECS.iter().map(|_| [None, None]).collect();
+    let mut tur_slots: Vec<[Option<Vec<Sprite>>; 2]> = specs.iter().map(|_| [None, None]).collect();
 
-    for (job, sprites) in results {
+    for (job, s0, s1) in results {
         match job {
-            BakeJob::Body { ui, team, anim } => body_slots[ui][team][anim] = Some(sprites),
-            BakeJob::Turret { ui, team } => tur_slots[ui][team] = Some(sprites),
+            BakeJob::BodyPair { si, anim } => {
+                body_slots[si][0][anim] = Some(s0);
+                body_slots[si][1][anim] = Some(s1);
+            }
+            BakeJob::TurretPair { si } => {
+                tur_slots[si][0] = Some(s0);
+                tur_slots[si][1] = Some(s1);
+            }
         }
     }
 
-    BAKE_SPECS
+    specs
         .iter()
-        .enumerate()
         .zip(body_slots)
         .zip(tur_slots)
-        .map(|((( _ui, spec), [mut b0s, mut b1s]), [t0, t1])| {
+        .map(|((spec, [mut b0s, mut b1s]), [t0, t1])| {
             let fw = spec.w * scale_hi;
             let fh = spec.h * scale_hi;
             let rscale = spec.render_scale / (scale_hi as f32);
@@ -377,29 +443,24 @@ fn bake_all_unit_sheets(scale_hi: usize) -> Vec<UnitSheet> {
         .collect()
 }
 
-const ATLAS_CACHE_MAGIC_V6: &[u8; 8] = b"NOA6_APC";
-const ATLAS_CACHE_MAGIC_V7: &[u8; 8] = b"NOA7_PAR";
+const ATLAS_CACHE_MAGIC_V8: &[u8; 8] = b"NOA8_PAR";
 
 fn atlas_cache_dir() -> Option<PathBuf> {
-    if let Ok(xdg) = std::env::var("XDG_CACHE_HOME") {
-        if !xdg.is_empty() {
-            return Some(PathBuf::from(xdg).join("neon-order"));
-        }
+    if let Ok(xdg) = std::env::var("XDG_CACHE_HOME")
+        && !xdg.is_empty()
+    {
+        return Some(PathBuf::from(xdg).join("neon-order"));
     }
-    if let Ok(home) = std::env::var("HOME") {
-        if !home.is_empty() {
-            return Some(PathBuf::from(home).join(".cache").join("neon-order"));
-        }
+    if let Ok(home) = std::env::var("HOME")
+        && !home.is_empty()
+    {
+        return Some(PathBuf::from(home).join(".cache").join("neon-order"));
     }
     None
 }
 
-fn atlas_cache_path_v6() -> Option<PathBuf> {
-    Some(atlas_cache_dir()?.join("atlas_hires_v6_apc.zlib"))
-}
-
-fn atlas_cache_path_v7() -> Option<PathBuf> {
-    Some(atlas_cache_dir()?.join("atlas_hires_v7_par.zlib"))
+fn atlas_cache_path_v8() -> Option<PathBuf> {
+    Some(atlas_cache_dir()?.join("atlas_hires_v8_par.zlib"))
 }
 
 fn read_u16_le(cur: &mut &[u8]) -> Option<u16> {
@@ -431,8 +492,8 @@ fn read_sprite(cur: &mut &[u8]) -> Option<Sprite> {
     let bytes = &cur[..byte_len];
     *cur = &cur[byte_len..];
     let mut pixels = vec![0u32; n];
-    for (dst, chunk) in pixels.iter_mut().zip(bytes.chunks_exact(4)) {
-        *dst = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+    for (dst, chunk) in pixels.iter_mut().zip(bytes.as_chunks::<4>().0) {
+        *dst = u32::from_le_bytes(*chunk);
     }
     Some(Sprite::new(w, h, anchor_x, anchor_y, pixels))
 }
@@ -447,51 +508,19 @@ fn write_sprite(out: &mut Vec<u8>, sp: &Sprite) {
     }
 }
 
-fn parse_unit_sheet_slice(spec: &UnitBakeSpec, mut cur: &[u8]) -> Option<UnitSheet> {
-    let fw = read_u32_le(&mut cur)? as usize;
-    let fh = read_u32_le(&mut cur)? as usize;
-    let has_tur = read_u32_le(&mut cur)? != 0;
-    if fw != spec.w || fh != spec.h || has_tur != spec.turret_kind.is_some() { return None; }
-    let n_body = spec.facings * spec.anim_frames;
-    let mut b0 = Vec::with_capacity(n_body);
-    let mut b1 = Vec::with_capacity(n_body);
-    for _ in 0..n_body { b0.push(read_sprite(&mut cur)?); }
-    for _ in 0..n_body { b1.push(read_sprite(&mut cur)?); }
-    let turret = if has_tur {
-        let mut t0 = Vec::with_capacity(spec.facings);
-        let mut t1 = Vec::with_capacity(spec.facings);
-        for _ in 0..spec.facings { t0.push(read_sprite(&mut cur)?); }
-        for _ in 0..spec.facings { t1.push(read_sprite(&mut cur)?); }
-        Some([t0, t1])
-    } else {
-        None
-    };
-    Some(UnitSheet {
-        code: spec.code,
-        name: spec.name,
-        facings: spec.facings,
-        anim_frames: spec.anim_frames,
-        frame_w: fw,
-        frame_h: fh,
-        render_scale: spec.render_scale,
-        body: [b0, b1],
-        turret,
-    })
-}
-
-/// Multi-core parallel block-compressed disk cache loader (`NOA7_PAR`):
-/// Decompresses all ~100 independent `(unit, team, anim/turret)` zlib blocks + builds `row_bounds`
-/// simultaneously across all CPU cores (~5x faster than monolithic single-threaded inflate!).
-fn load_cached_units_v7() -> Option<Vec<UnitSheet>> {
-    let path = atlas_cache_path_v7()?;
+/// Multi-core parallel block-compressed disk cache loader (`NOA8_PAR`):
+/// Decompresses all independent `(sheet, team, anim/turret)` zlib blocks + builds `row_bounds`
+/// simultaneously across all CPU cores!
+fn load_cached_units_v8(specs: &[UnitBakeSpec]) -> Option<Vec<UnitSheet>> {
+    let path = atlas_cache_path_v8()?;
     let data = fs::read(&path).ok()?;
-    if data.len() < 16 || &data[0..8] != ATLAS_CACHE_MAGIC_V7 { return None; }
+    if data.len() < 16 || &data[0..8] != ATLAS_CACHE_MAGIC_V8 { return None; }
     let mut cur = &data[8..];
-    let unit_cnt = read_u32_le(&mut cur)? as usize;
-    if unit_cnt != BAKE_SPECS.len() { return None; }
+    let sheet_cnt = read_u32_le(&mut cur)? as usize;
+    if sheet_cnt != specs.len() { return None; }
     let block_cnt = read_u32_le(&mut cur)? as usize;
 
-    let expected_blocks: usize = BAKE_SPECS
+    let expected_blocks: usize = specs
         .iter()
         .map(|s| 2 * s.anim_frames + if s.turret_kind.is_some() { 2 } else { 0 })
         .sum();
@@ -499,7 +528,7 @@ fn load_cached_units_v7() -> Option<Vec<UnitSheet>> {
 
     #[derive(Clone, Copy)]
     struct BlockDesc {
-        ui: usize,
+        si: usize,
         team: usize,
         tag: u8, // 0..127 = body anim, 0x80 = turret
         raw_len: usize,
@@ -511,22 +540,21 @@ fn load_cached_units_v7() -> Option<Vec<UnitSheet>> {
     let mut payload_off = 16 + block_cnt * 12;
     if payload_off > data.len() { return None; }
     for _ in 0..block_cnt {
-        let ui = read_u16_le(&mut cur)? as usize;
+        let si = read_u16_le(&mut cur)? as usize;
         if cur.len() < 2 { return None; }
         let team = cur[0] as usize;
         let tag = cur[1];
         cur = &cur[2..];
         let raw_len = read_u32_le(&mut cur)? as usize;
         let comp_len = read_u32_le(&mut cur)? as usize;
-        if ui >= BAKE_SPECS.len() || team >= 2 || payload_off + comp_len > data.len() {
+        if si >= specs.len() || team >= 2 || payload_off + comp_len > data.len() {
             return None;
         }
-        descs.push(BlockDesc { ui, team, tag, raw_len, comp_off: payload_off, comp_len });
+        descs.push(BlockDesc { si, team, tag, raw_len, comp_off: payload_off, comp_len });
         payload_off += comp_len;
     }
 
-    // Sort largest blocks first so 132x132 Mech blocks start immediately across all cores!
-    descs.sort_unstable_by(|a, b| b.raw_len.cmp(&a.raw_len));
+    descs.sort_unstable_by_key(|d| std::cmp::Reverse(d.raw_len));
 
     let data_ref = &data;
     let q = Mutex::new(descs.into_iter());
@@ -551,7 +579,7 @@ fn load_cached_units_v7() -> Option<Vec<UnitSheet>> {
                         local.push(None);
                         continue;
                     }
-                    let spec = &BAKE_SPECS[bd.ui];
+                    let spec = &specs[bd.si];
                     let mut c = &raw_buf[..];
                     let mut sprites = Vec::with_capacity(spec.facings);
                     let mut ok = true;
@@ -575,28 +603,28 @@ fn load_cached_units_v7() -> Option<Vec<UnitSheet>> {
         handles.into_iter().flat_map(|h| h.join().ok().unwrap_or_default()).collect()
     });
 
-    let mut body_slots: Vec<[Vec<Option<Vec<Sprite>>>; 2]> = BAKE_SPECS
+    let mut body_slots: Vec<[Vec<Option<Vec<Sprite>>>; 2]> = specs
         .iter()
         .map(|s| [
             (0..s.anim_frames).map(|_| None).collect(),
             (0..s.anim_frames).map(|_| None).collect(),
         ])
         .collect();
-    let mut tur_slots: Vec<[Option<Vec<Sprite>>; 2]> = BAKE_SPECS.iter().map(|_| [None, None]).collect();
+    let mut tur_slots: Vec<[Option<Vec<Sprite>>; 2]> = specs.iter().map(|_| [None, None]).collect();
 
     for entry in decoded {
         let (bd, sprites) = entry?;
         if bd.tag == 0x80 {
-            tur_slots[bd.ui][bd.team] = Some(sprites);
+            tur_slots[bd.si][bd.team] = Some(sprites);
         } else {
             let anim = bd.tag as usize;
-            if anim >= BAKE_SPECS[bd.ui].anim_frames { return None; }
-            body_slots[bd.ui][bd.team][anim] = Some(sprites);
+            if anim >= specs[bd.si].anim_frames { return None; }
+            body_slots[bd.si][bd.team][anim] = Some(sprites);
         }
     }
 
-    let mut units = Vec::with_capacity(BAKE_SPECS.len());
-    for ((spec, [mut b0s, mut b1s]), [t0, t1]) in BAKE_SPECS.iter().zip(body_slots).zip(tur_slots) {
+    let mut sheets = Vec::with_capacity(specs.len());
+    for ((spec, [mut b0s, mut b1s]), [t0, t1]) in specs.iter().zip(body_slots).zip(tur_slots) {
         let mut b0 = Vec::with_capacity(spec.facings * spec.anim_frames);
         let mut b1 = Vec::with_capacity(spec.facings * spec.anim_frames);
         for slot in b0s.drain(..) { b0.extend(slot?); }
@@ -606,7 +634,7 @@ fn load_cached_units_v7() -> Option<Vec<UnitSheet>> {
         } else {
             None
         };
-        units.push(UnitSheet {
+        sheets.push(UnitSheet {
             code: spec.code,
             name: spec.name,
             facings: spec.facings,
@@ -618,50 +646,12 @@ fn load_cached_units_v7() -> Option<Vec<UnitSheet>> {
             turret,
         });
     }
-    Some(units)
+    Some(sheets)
 }
 
-/// Legacy single-stream `NOA6_APC` fallback loader (auto-migrates cleanly to parallel `NOA7_PAR`!).
-fn load_cached_units_v6() -> Option<Vec<UnitSheet>> {
-    let path = atlas_cache_path_v6()?;
-    let compressed = fs::read(&path).ok()?;
-    let mut raw = Vec::with_capacity((compressed.len() * 10).max(40 * 1024 * 1024));
-    ZlibDecoder::new(&compressed[..]).read_to_end(&mut raw).ok()?;
-    if raw.len() < 12 || &raw[0..8] != ATLAS_CACHE_MAGIC_V6 { return None; }
-    let mut cur = &raw[8..];
-    let count = read_u32_le(&mut cur)? as usize;
-    if count != BAKE_SPECS.len() { return None; }
-
-    let mut sheet_slices: Vec<&[u8]> = Vec::with_capacity(count);
-    let mut off = 12usize;
-    for spec in &BAKE_SPECS {
-        let n_sprites = 2 * spec.facings * spec.anim_frames + if spec.turret_kind.is_some() { 2 * spec.facings } else { 0 };
-        let sprite_bytes = 16 + spec.w * spec.h * 4;
-        let sheet_len = 12 + n_sprites * sprite_bytes;
-        if off + sheet_len > raw.len() { return None; }
-        sheet_slices.push(&raw[off..(off + sheet_len)]);
-        off += sheet_len;
-    }
-
-    let parsed: Vec<Option<UnitSheet>> = std::thread::scope(|scope| {
-        let handles: Vec<_> = BAKE_SPECS
-            .iter()
-            .zip(sheet_slices)
-            .map(|(spec, slice)| scope.spawn(move || parse_unit_sheet_slice(spec, slice)))
-            .collect();
-        handles.into_iter().map(|h| h.join().ok().flatten()).collect()
-    });
-
-    let mut units = Vec::with_capacity(count);
-    for opt in parsed {
-        units.push(opt?);
-    }
-    Some(units)
-}
-
-/// Save parallel block-compressed `NOA7_PAR` cache across all CPU cores!
-fn save_cached_units_v7(units: &[UnitSheet]) {
-    let Some(path) = atlas_cache_path_v7() else { return; };
+/// Save parallel block-compressed `NOA8_PAR` cache across all CPU cores!
+fn save_cached_units_v8(sheets: &[UnitSheet]) {
+    let Some(path) = atlas_cache_path_v8() else { return; };
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
@@ -669,18 +659,18 @@ fn save_cached_units_v7(units: &[UnitSheet]) {
     #[derive(Clone, Copy)]
     struct SaveJob {
         idx: usize,
-        ui: usize,
+        si: usize,
         team: usize,
         tag: u8,
     }
-    let mut jobs = Vec::with_capacity(110);
-    for (ui, sheet) in units.iter().enumerate() {
+    let mut jobs = Vec::with_capacity(sheets.len() * 6);
+    for (si, sheet) in sheets.iter().enumerate() {
         for team in 0..2usize {
             for anim in 0..sheet.anim_frames {
-                jobs.push(SaveJob { idx: jobs.len(), ui, team, tag: anim as u8 });
+                jobs.push(SaveJob { idx: jobs.len(), si, team, tag: anim as u8 });
             }
             if sheet.turret.is_some() {
-                jobs.push(SaveJob { idx: jobs.len(), ui, team, tag: 0x80 });
+                jobs.push(SaveJob { idx: jobs.len(), si, team, tag: 0x80 });
             }
         }
     }
@@ -699,7 +689,7 @@ fn save_cached_units_v7(units: &[UnitSheet]) {
                     let job = { q_ref.lock().unwrap().next() };
                     let Some(j) = job else { break; };
                     raw.clear();
-                    let sheet = &units[j.ui];
+                    let sheet = &sheets[j.si];
                     if j.tag == 0x80 {
                         let t = sheet.turret.as_ref().unwrap();
                         for sp in &t[j.team] { write_sprite(&mut raw, sp); }
@@ -710,10 +700,10 @@ fn save_cached_units_v7(units: &[UnitSheet]) {
                     }
                     let raw_len = raw.len() as u32;
                     let mut enc = ZlibEncoder::new(Vec::with_capacity(raw.len() / 6), Compression::fast());
-                    if enc.write_all(&raw).is_ok() {
-                        if let Ok(comp) = enc.finish() {
-                            local.push((j, raw_len, comp));
-                        }
+                    if enc.write_all(&raw).is_ok()
+                        && let Ok(comp) = enc.finish()
+                    {
+                        local.push((j, raw_len, comp));
                     }
                 }
                 local
@@ -732,12 +722,12 @@ fn save_cached_units_v7(units: &[UnitSheet]) {
     }
 
     let mut out = Vec::with_capacity(16 + block_cnt * 12 + total_payload);
-    out.extend_from_slice(ATLAS_CACHE_MAGIC_V7);
-    out.extend_from_slice(&(units.len() as u32).to_le_bytes());
+    out.extend_from_slice(ATLAS_CACHE_MAGIC_V8);
+    out.extend_from_slice(&(sheets.len() as u32).to_le_bytes());
     out.extend_from_slice(&(block_cnt as u32).to_le_bytes());
     for slot in &ordered {
         let (j, raw_len, comp) = slot.as_ref().unwrap();
-        out.extend_from_slice(&(j.ui as u16).to_le_bytes());
+        out.extend_from_slice(&(j.si as u16).to_le_bytes());
         out.push(j.team as u8);
         out.push(j.tag);
         out.extend_from_slice(&raw_len.to_le_bytes());
@@ -754,25 +744,27 @@ fn save_cached_units_v7(units: &[UnitSheet]) {
     }
 }
 
-fn load_or_bake_units(scale_hi: usize) -> Vec<UnitSheet> {
+fn load_or_bake_units(specs: &[UnitBakeSpec], scale_hi: usize) -> Vec<UnitSheet> {
     if scale_hi == 1 {
-        if let Some(cached) = load_cached_units_v7() {
+        if let Some(cached) = load_cached_units_v8(specs) {
             return cached;
         }
-        if let Some(legacy) = load_cached_units_v6() {
-            save_cached_units_v7(&legacy);
-            return legacy;
-        }
-        let baked = bake_all_unit_sheets(1);
-        save_cached_units_v7(&baked);
+        let baked = bake_all_unit_sheets(specs, 1);
+        save_cached_units_v8(&baked);
         baked
     } else {
-        bake_all_unit_sheets(scale_hi)
+        bake_all_unit_sheets(specs, scale_hi)
+    }
+}
+
+impl Default for SpriteAtlas {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
 impl SpriteAtlas {
-    /// Load cached 2x hi-res sprite atlas (~30 ms parallel!) or parallel-bake & cache on first launch!
+    /// Load cached `NOA8_PAR` 33-chassis x 3-faction sprite atlas or parallel-bake & cache on first launch!
     pub fn new() -> Self {
         Self::new_with_scale(1)
     }
@@ -780,8 +772,11 @@ impl SpriteAtlas {
     pub fn new_with_scale(scale_hi: usize) -> Self {
         let n_threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 16);
 
-        // 1. Parallel-decompress `NOA7_PAR` (or cold-bake) across ALL CPU cores!
-        let units = load_or_bake_units(scale_hi);
+        // 1. Parallel-decompress `NOA8_PAR` (or cold-bake all unique (faction, chassis_kind) sheets)!
+        let (specs, unit_sheet_map) = build_sheet_specs();
+        let mut all_sheets = load_or_bake_units(&specs, scale_hi);
+        let extra_sheets = all_sheets.split_off(CORE_UNIT_COUNT);
+        let units = all_sheets;
 
         // 2. Parallel-bake ALL FX, smoke puffs, trees, wall AND 384 vehicle wrecks in ONE unified work-stealing pool!
         let wreck_types = [UTYPE_IFV, UTYPE_WALKER, UTYPE_SUPPLY, UTYPE_APC];
@@ -812,8 +807,8 @@ impl SpriteAtlas {
 
         let mut jobs = Vec::with_capacity(64);
         // Heaviest tasks first for minimal tail latency!
-        for wi in 0..4usize {
-            let ut = wreck_types[wi] as usize;
+        for (wi, &wt_u8) in wreck_types.iter().enumerate() {
+            let ut = wt_u8 as usize;
             for team in 0..2usize {
                 jobs.push(AssetJob::WreckBody { wi, team });
                 if units[ut].turret.is_some() {
@@ -915,6 +910,8 @@ impl SpriteAtlas {
 
         Self {
             units,
+            extra_sheets,
+            unit_sheet_map,
             prop_bldg_cache: HashMap::with_capacity(96),
             prop_wall: wall_opt.expect("wall prop"),
             prop_trees: tree_opt.map(|o| o.expect("tree prop")),
@@ -926,6 +923,12 @@ impl SpriteAtlas {
             wreck_bodies: wb,
             wreck_turrets: wt,
         }
+    }
+
+    /// Total deduplicated `(faction, chassis_kind)` unit sheets baked across all 92 units (`11` core + `extra_sheets`).
+    #[inline]
+    pub fn total_unit_sheets(&self) -> usize {
+        self.units.len() + self.extra_sheets.len()
     }
 
     /// Fetch (or lazily bake & cache once) a unified cohesive multi-tile `(bw x bh)` building sprite!
@@ -956,8 +959,9 @@ impl SpriteAtlas {
         }
         if missing.is_empty() { return; }
         let n_threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 8);
-        let chunk_sz = (missing.len() + n_threads - 1) / n_threads;
-        let built: Vec<((u8, u8, u8, u8, u8), IsoProp)> = std::thread::scope(|scope| {
+        let chunk_sz = missing.len().div_ceil(n_threads);
+        type BldgCacheEntry = ((u8, u8, u8, u8, u8), IsoProp);
+        let built: Vec<BldgCacheEntry> = std::thread::scope(|scope| {
             let mut handles = Vec::new();
             for chunk in missing.chunks(chunk_sz) {
                 handles.push(scope.spawn(move || {
@@ -976,26 +980,11 @@ impl SpriteAtlas {
 
     #[inline]
     pub fn unit_sheet(&self, unit_type: u8) -> &UnitSheet {
-        let idx = unit_type as usize;
-        if idx < self.units.len() {
-            &self.units[idx]
+        let slot = self.unit_sheet_map[(unit_type as usize).min(NUM_UNIT_TYPES - 1)] as usize;
+        if slot < self.units.len() {
+            &self.units[slot]
         } else {
-            let def = &UNIT_DEFS[idx.min(NUM_UNIT_TYPES - 1)];
-            let fallback = match def.chassis_kind {
-                CHASSIS_INF_SHIELD => UTYPE_BREACHER,
-                CHASSIS_INF_JETPACK => UTYPE_JETPACK,
-                CHASSIS_INF_PHASE => UTYPE_PHASE,
-                CHASSIS_INF_SNIPER => UTYPE_SNIPER,
-                CHASSIS_AIR_RECON | CHASSIS_AIR_GUNSHIP | CHASSIS_AIR_SEAD | CHASSIS_AIR_SWARM => UTYPE_DRONE,
-                CHASSIS_VEH_EW | CHASSIS_AA_RADAR | CHASSIS_AA_SAM => UTYPE_JAMMER,
-                CHASSIS_VEH_IFV | CHASSIS_VEH_SCOUT | CHASSIS_VEH_HOVER | CHASSIS_VEH_MBT | CHASSIS_VEH_TD | CHASSIS_VEH_FLAME | CHASSIS_ART_MORTAR | CHASSIS_ART_SPH | CHASSIS_ART_MLRS => UTYPE_IFV,
-                CHASSIS_MECH_STRIDER | CHASSIS_MECH_QUAD | CHASSIS_MECH_SPIDER => UTYPE_WALKER,
-                CHASSIS_CMD_MAST | CHASSIS_INF_OVERSEER => UTYPE_COMMAND,
-                CHASSIS_LOG_TRUCK | CHASSIS_LOG_CRANE => UTYPE_SUPPLY,
-                CHASSIS_VEH_APC | CHASSIS_VEH_DRILL => UTYPE_APC,
-                _ => UTYPE_BREACHER,
-            };
-            &self.units[(fallback as usize).min(self.units.len() - 1)]
+            &self.extra_sheets[slot - self.units.len()]
         }
     }
 
@@ -1022,11 +1011,14 @@ impl SpriteAtlas {
     #[inline]
     pub fn wreck_slot(unit_type: u8) -> Option<usize> {
         let def = &UNIT_DEFS[(unit_type as usize).min(NUM_UNIT_TYPES - 1)];
+        if def.squad_size > 1 || def.is_air {
+            return None;
+        }
         match def.chassis_kind {
             CHASSIS_VEH_IFV | CHASSIS_VEH_SCOUT | CHASSIS_VEH_HOVER | CHASSIS_VEH_MBT | CHASSIS_VEH_TD | CHASSIS_VEH_FLAME | CHASSIS_ART_MORTAR | CHASSIS_ART_SPH | CHASSIS_ART_MLRS | CHASSIS_AA_RADAR | CHASSIS_AA_SAM | CHASSIS_VEH_EW => Some(0),
             CHASSIS_MECH_STRIDER | CHASSIS_MECH_QUAD | CHASSIS_MECH_SPIDER => Some(1),
             CHASSIS_LOG_TRUCK | CHASSIS_LOG_CRANE => Some(2),
-            CHASSIS_VEH_APC | CHASSIS_VEH_DRILL => Some(3),
+            CHASSIS_VEH_APC | CHASSIS_VEH_DRILL | CHASSIS_CMD_MAST => Some(3),
             _ => None,
         }
     }
@@ -1058,6 +1050,7 @@ impl SpriteAtlas {
     ///   - Open-air 12-frame HE explosions (F00..F11, 96x96)
     ///   - In-smoke 12-frame diffused subsurface-scatter blasts (F00..F11, 112x112)
     ///   - 8-frame looping fire sequence (F0..F7, 48x64)
+    ///
     /// so open-air vs in-smoke explosions can be visually QA-inspected side by side!
     pub fn write_fx_contact_sheet(&self, path: &str) -> std::io::Result<()> {
         let cols = 6usize;
@@ -1096,7 +1089,7 @@ impl SpriteAtlas {
 
         // Section 1: Open-Air 12-Frame Volumetric HE Explosions (0..11)
         draw_text(&mut rgb, sw, sh, 12, 8, "NEON ORDER // OPEN-AIR HE EXPLOSIONS (F00..F11, 96X96)", 0x38bdf8, 1);
-        for f in 0..12usize {
+        for (f, sp) in self.explosion_frames.iter().enumerate() {
             let cx = pad + (f % cols) * (cell_w + pad);
             let cy = y_open + (f / cols) * row_open_step;
             for y in cy..(cy + cell_e_h) {
@@ -1105,7 +1098,6 @@ impl SpriteAtlas {
                     rgb[y * sw + x] = if checker == 0 { 0x181f28 } else { 0x1c242e };
                 }
             }
-            let sp = &self.explosion_frames[f];
             let ox = cx + (cell_w - sp.w) / 2;
             alpha_blit(&mut rgb, ox, cy, sp);
             draw_text(&mut rgb, sw, sh, (cx + 4) as i32, (cy + cell_e_h + 3) as i32, &format!("OPEN F{:02}", f), 0xcbd5e1, 1);
@@ -1113,7 +1105,7 @@ impl SpriteAtlas {
 
         // Section 2: In-Smoke Diffused Subsurface-Scatter Blasts (0..11)
         draw_text(&mut rgb, sw, sh, 12, y_smk_hdr as i32, "IN-SMOKE DIFFUSED SUBSURFACE-SCATTER BLASTS (F00..F11, 112X112)", 0xfb923c, 1);
-        for f in 0..12usize {
+        for (f, sp) in self.in_smoke_blast_frames.iter().enumerate() {
             let cx = pad + (f % cols) * (cell_w + pad);
             let cy = y_smk + (f / cols) * row_smk_step;
             // Subtle cool tactical-smoke atmospheric backdrop so subsurface scattering & soot rings pop clearly!
@@ -1123,21 +1115,19 @@ impl SpriteAtlas {
                     rgb[y * sw + x] = if checker == 0 { 0x222b38 } else { 0x273140 };
                 }
             }
-            let sp = &self.in_smoke_blast_frames[f];
             alpha_blit(&mut rgb, cx, cy, sp);
             draw_text(&mut rgb, sw, sh, (cx + 4) as i32, (cy + cell_s_h + 3) as i32, &format!("SMOKE F{:02}", f), 0xfdba74, 1);
         }
 
         // Section 3: 8-Frame Animated Fire (0..7)
         draw_text(&mut rgb, sw, sh, 12, y_fire_hdr as i32, "ANIMATED MULTI-TONGUE FIRE (F0..F7, 48X64)", 0xf59e0b, 1);
-        for f in 0..8usize {
+        for (f, sp) in self.fire_frames.iter().enumerate() {
             let cx = pad + f * (64 + pad);
             for y in y_fire..(y_fire + 68) {
                 for x in cx..(cx + 64) {
                     rgb[y * sw + x] = 0x161c24;
                 }
             }
-            let sp = &self.fire_frames[f];
             alpha_blit(&mut rgb, cx + 8, y_fire + 2, sp);
             draw_text(&mut rgb, sw, sh, (cx + 6) as i32, (y_fire + 70) as i32, &format!("FIRE {}", f), 0xf59e0b, 1);
         }
@@ -1192,8 +1182,7 @@ impl SpriteAtlas {
                     let t_rows = sheet.facings / cols;
                     let tsh = t_rows * sheet.frame_h;
                     let mut targb = vec![0u32; sw * tsh];
-                    for f in 0..sheet.facings {
-                        let sp = &turrets[t][f];
+                    for (f, sp) in turrets[t].iter().enumerate().take(sheet.facings) {
                         let gx = (f % cols) * sheet.frame_w;
                         let gy = (f / cols) * sheet.frame_h;
                         for py in 0..sp.h {
@@ -1218,7 +1207,230 @@ impl SpriteAtlas {
 
         self.write_master_showcase(&format!("{out_dir}/master_rotation_showcase.png"))?;
         count += 1;
+        self.write_silhouette_showcase(&format!("{out_dir}/silhouette_showcase.png"))?;
+        count += 1;
         Ok(count)
+    }
+
+    /// Render a full-window (`1280x720`) 3-Faction Dota 2 Silhouette Showcase PNG displaying:
+    ///   - All 33 `CHASSIS_*` archetypes (`00..32`) balanced across AEGIS, FERRUM-9 & CHIMERA
+    ///   - Bottom comparison strip: 3-faction same-chassis material/trim comparison,
+    ///     Team 0 Blue vs Team 1 Red mirror-match IFF clarity, and pure-black Dota 2 silhouettes!
+    pub fn write_silhouette_showcase(&self, path: &str) -> std::io::Result<()> {
+        let w = 1280usize;
+        let h = 720usize;
+        let mut buf = vec![0xff0a_0f18u32; w * h];
+
+        // Header Banner (y = 0..50)
+        for py in 0..50 {
+            for px in 0..w {
+                buf[py * w + px] = if py == 49 { 0xff26_364d } else { 0xff10_1724 };
+            }
+        }
+        draw_text(
+            &mut buf, w, h, 14, 10,
+            &format!("NEON ORDER // DOTA 2 33-CHASSIS X 3-FACTION SILHOUETTE SHOWCASE (92 UNITS, {} UNIQUE SHEETS)", self.total_unit_sheets()),
+            0xffe2_e8f0, 1,
+        );
+        draw_text(&mut buf, w, h, 14, 28, "[AEGIS: SLATE + TITANIUM + CYAN #00E5FF]", 0xff00_e5ff, 1);
+        draw_text(&mut buf, w, h, 276, 28, "[FERRUM-9: CAST-IRON + OCHRE + ORANGE #FF6B1A]", 0xffff_6b1a, 1);
+        draw_text(&mut buf, w, h, 574, 28, "[CHIMERA: OBSIDIAN + BONE + MAGENTA #E619D1]", 0xffe6_19d1, 1);
+        draw_text(&mut buf, w, h, 864, 28, "[IFF: TEAM 0 BLUE / TEAM 1 RED]", 0xff94_a3b8, 1);
+
+        // All 33 CHASSIS_* archetypes (0..33), balanced across all 3 launch factions!
+        // Tuple: (chassis_id, representative_unit_id, short_chassis_label, clean_unit_label)
+        let entries: [(u8, u8, &str, &str); 33] = [
+            // Row 0: Infantry (0..8) + CMD_MAST (9) + LOG_TRUCK (10)
+            (CHASSIS_INF_LINE,     13, "00 INF-LINE", "PEACEKEEPER"),
+            (CHASSIS_INF_SHIELD,    0, "01 INF-SHLD", "ENFORCER BRC"),
+            (CHASSIS_INF_ATGM,     39, "02 INF-ATGM", "HAMMER ATGM"),
+            (CHASSIS_INF_MG,       15, "03 INF-MG",   "ARBITER MG"),
+            (CHASSIS_INF_JETPACK,   1, "04 INF-JET",  "SERAPH JUMPER"),
+            (CHASSIS_INF_PHASE,    68, "05 INF-PHS",  "MANTIS PHASE"),
+            (CHASSIS_INF_SNIPER,   76, "06 INF-SNP",  "WIDOW SNIPER"),
+            (CHASSIS_INF_EXOSUIT,  40, "07 INF-EXO",  "PISTON EXO"),
+            (CHASSIS_INF_OVERSEER, 36, "08 INF-OVR",  "OVERSEER MP"),
+            (CHASSIS_CMD_MAST,     31, "09 CMD-MAST", "FOREMAN CV"),
+            (CHASSIS_LOG_TRUCK,     9, "10 LOG-TRK",  "MULE-6 SUPPLY"),
+            // Row 1: LOG_CRANE (11) + Combat Vehicles (12..19) + Mechs (20..21)
+            (CHASSIS_LOG_CRANE,    34, "11 LOG-CRN",  "RECLAIMER CRN"),
+            (CHASSIS_VEH_APC,      10, "12 VEH-APC",  "BULWARK APC"),
+            (CHASSIS_VEH_IFV,       6, "13 VEH-IFV",  "RAZORBACK IFV"),
+            (CHASSIS_VEH_SCOUT,    17, "14 VEH-SCT",  "ARGUS SCOUT"),
+            (CHASSIS_VEH_HOVER,    81, "15 VEH-HVR",  "SCORPION HVR"),
+            (CHASSIS_VEH_MBT,      19, "16 VEH-MBT",  "PALADIN MBT"),
+            (CHASSIS_VEH_TD,       53, "17 VEH-TD",   "ANVIL RAIL-TD"),
+            (CHASSIS_VEH_FLAME,    52, "18 VEH-FLM",  "KILN FLAME"),
+            (CHASSIS_VEH_DRILL,    44, "19 VEH-DRL",  "MOLE DRILL"),
+            (CHASSIS_MECH_STRIDER,  7, "20 MCH-STR",  "VANGUARD MECH"),
+            (CHASSIS_MECH_QUAD,    51, "21 MCH-QUD",  "GOLIATH QUAD"),
+            // Row 2: MECH_SPIDER (22) + Artillery/AA/EW (23..28) + Airborne VTOLs (29..32)
+            (CHASSIS_MECH_SPIDER,  79, "22 MCH-SPD",  "STALKER SPD"),
+            (CHASSIS_ART_MORTAR,   23, "23 ART-MRT",  "WHISPER MRT"),
+            (CHASSIS_ART_SPH,      24, "24 ART-SPH",  "VERDICT SPH"),
+            (CHASSIS_ART_MLRS,     56, "25 ART-MLR",  "BRIMSTONE MLR"),
+            (CHASSIS_AA_RADAR,     27, "26 AA-RADAR", "HALCYON FLAK"),
+            (CHASSIS_AA_SAM,       59, "27 AA-SAM",   "PIKE SAM"),
+            (CHASSIS_VEH_EW,       88, "28 VEH-EW",   "NIGHTMARE EW"),
+            (CHASSIS_AIR_RECON,     4, "29 AIR-REC",  "KESTREL UAV"),
+            (CHASSIS_AIR_GUNSHIP,  61, "30 AIR-GUN",  "WASP GUNSHIP"),
+            (CHASSIS_AIR_SEAD,     91, "31 AIR-SED",  "HARBINGER SED"),
+            (CHASSIS_AIR_SWARM,    90, "32 AIR-SWM",  "LOCUST SWARM"),
+        ];
+
+        let cols = 11usize;
+        let cell_w = 112usize;
+        let cell_h = 160usize;
+        let gap_x = 3usize;
+        let gap_y = 4usize;
+        let grid_x0 = 9usize;
+        let grid_y0 = 56usize;
+
+        let faction_color = |fac: u8| -> u32 {
+            match fac {
+                FACTION_FERRUM => 0xffff_6b1a,
+                FACTION_CHIMERA => 0xffe6_19d1,
+                _ => 0xff00_e5ff,
+            }
+        };
+        let faction_tag = |fac: u8| -> &'static str {
+            match fac {
+                FACTION_FERRUM => "FER",
+                FACTION_CHIMERA => "CHM",
+                _ => "AEG",
+            }
+        };
+
+        for (idx, &(_ch, ut, ch_label, unit_label)) in entries.iter().enumerate() {
+            let def = &UNIT_DEFS[ut as usize];
+            let sheet = self.unit_sheet(ut);
+            let col = idx % cols;
+            let row = idx / cols;
+            let x0 = grid_x0 + col * (cell_w + gap_x);
+            let y0 = grid_y0 + row * (cell_h + gap_y);
+            let fcol = faction_color(def.faction);
+
+            // Card fill + crisp border + 2px top faction stripe
+            for py in y0..(y0 + cell_h) {
+                for px in x0..(x0 + cell_w) {
+                    let border = px == x0 || px == x0 + cell_w - 1 || py == y0 + cell_h - 1;
+                    buf[py * w + px] = if py < y0 + 2 {
+                        fcol
+                    } else if border {
+                        0xff22_3046
+                    } else {
+                        0xff13_1b28
+                    };
+                }
+            }
+
+            // Header label: chassis code (max 11 chars = 66px) + right-aligned 3-char faction tag
+            draw_text(&mut buf, w, h, (x0 + 4) as i32, (y0 + 6) as i32, ch_label, 0xffe2_e8f0, 1);
+            draw_text(&mut buf, w, h, (x0 + cell_w - 22) as i32, (y0 + 6) as i32, faction_tag(def.faction), fcol, 1);
+
+            // Render crisp 3/4 SE isometric profile (heading = 0 -> full dramatic side-front silhouette!)
+            let body = self.get_body(0, ut, 0, 0);
+            let max_sp = body.w.max(body.h) as f32;
+            let zoom = if def.squad_size > 1 {
+                1.52f32
+            } else {
+                (96.0 / max_sp).clamp(0.70, 1.02)
+            };
+            let cx = (x0 + cell_w / 2) as i32;
+            let cy = (y0 + if def.is_air { 74 } else if def.squad_size > 1 { 102 } else { 95 }) as i32;
+            blit_argb_zoom(&mut buf, w, h, body, cx, cy, zoom, false);
+            if let Some(tur) = self.get_turret(0, ut, 248) {
+                blit_argb_zoom(&mut buf, w, h, tur, cx, cy, zoom, false);
+            }
+
+            // Bottom unit label + crisp meta spec (zero truncation!)
+            draw_text(&mut buf, w, h, (x0 + 4) as i32, (y0 + cell_h - 22) as i32, unit_label, 0xffcb_d5e1, 1);
+            let tur_tag = if sheet.turret.is_some() { "32+T" } else if sheet.facings == 32 { "32D" } else { "8D" };
+            let meta = format!("{}X{} {}", sheet.frame_w, sheet.frame_h, tur_tag);
+            draw_text(&mut buf, w, h, (x0 + 4) as i32, (y0 + cell_h - 11) as i32, &meta, 0xff7c_90aa, 1);
+        }
+
+        // ---- Bottom Comparison Strip (y = 550..712, height = 162px) ----
+        // Panel 1 (left): 3-Faction Material & Trim Comparison on AIR_GUNSHIP (AEGIS / FERRUM / CHIMERA)
+        // Panel 2 (mid):  Team 0 Blue vs Team 1 Red Mirror-Match IFF Pairs (MBT & SPIDER)
+        // Panel 3 (right): Pure-Black Dota 2 Silhouette Readability Test (4 key classes!)
+        let strip_y = 550usize;
+        let strip_h = 162usize;
+        let panels: [(usize, usize, &str, u32); 3] = [
+            (9,   410, "3-FACTION MATERIAL & SHAPE TRIM (AIR-GUNSHIP)", 0xff38_bdf8),
+            (427, 424, "TEAM 0 BLUE VS TEAM 1 RED MIRROR-MATCH IFF", 0xfff8_7171),
+            (859, 412, "PURE-BLACK DOTA 2 SILHOUETTE READABILITY CHECK", 0xfffa_cc15),
+        ];
+        for &(px0, pw, title, tcol) in &panels {
+            for py in strip_y..(strip_y + strip_h) {
+                for px in px0..(px0 + pw) {
+                    let bdr = px == px0 || px == px0 + pw - 1 || py == strip_y || py == strip_y + strip_h - 1;
+                    buf[py * w + px] = if bdr { 0xff29_3a54 } else { 0xff11_1824 };
+                }
+            }
+            draw_text(&mut buf, w, h, (px0 + 8) as i32, (strip_y + 7) as i32, title, tcol, 1);
+        }
+
+        // Panel 1: AEGIS Valkyrie (29) vs FERRUM Wasp Hind (61) vs CHIMERA Nightjar (89) at 3/4 SE profile
+        let tri_units: [(u8, &str, u32); 3] = [
+            (29, "AEGIS VALKYRIE",  0xff00_e5ff),
+            (61, "FERRUM WASP",     0xffff_6b1a),
+            (89, "CHIMERA NIGHTJR", 0xffe6_19d1),
+        ];
+        for (i, &(ut, lbl, col)) in tri_units.iter().enumerate() {
+            let cx = (9 + 68 + i * 136) as i32;
+            let cy = (strip_y + 84) as i32;
+            let sp = self.get_body(0, ut, 0, 0);
+            blit_argb_zoom(&mut buf, w, h, sp, cx, cy, 1.0, false);
+            draw_text(&mut buf, w, h, cx - 44, (strip_y + strip_h - 16) as i32, lbl, col, 1);
+        }
+
+        // Panel 2: Mirror-Match Team 0 vs Team 1 on FERRUM Moloch MBT (50) and CHIMERA Stalker Spider (79)
+        let iff_cases: [(u8, u8, &str, u32); 4] = [
+            (50, 0, "FER MBT T0", 0xff38_bdf8),
+            (50, 1, "FER MBT T1", 0xfff8_7171),
+            (79, 0, "CHM SPD T0", 0xff38_bdf8),
+            (79, 1, "CHM SPD T1", 0xfff8_7171),
+        ];
+        for (i, &(ut, team, lbl, col)) in iff_cases.iter().enumerate() {
+            let cx = (427 + 53 + i * 105) as i32;
+            let cy = (strip_y + 98) as i32;
+            let sp = self.get_body(team, ut, 0, 0);
+            let z = (92.0 / sp.w.max(sp.h) as f32).clamp(0.70, 0.90);
+            blit_argb_zoom(&mut buf, w, h, sp, cx, cy, z, false);
+            if let Some(tur) = self.get_turret(team, ut, 248) {
+                blit_argb_zoom(&mut buf, w, h, tur, cx, cy, z, false);
+            }
+            draw_text(&mut buf, w, h, cx - 32, (strip_y + strip_h - 16) as i32, lbl, col, 1);
+        }
+
+        // Panel 3: Pure-Black Dota 2 Silhouette Cutouts at 3/4 SE profile on bright neutral backdrop!
+        let sil_units: [(u8, &str); 4] = [
+            (34, "LOG-CRANE"),
+            (44, "VEH-DRILL"),
+            (51, "MECH-QUAD"),
+            (56, "ART-MLRS"),
+        ];
+        for (i, &(ut, lbl)) in sil_units.iter().enumerate() {
+            let bx0 = 867 + i * 100;
+            let by0 = strip_y + 24;
+            for py in by0..(by0 + 114) {
+                for px in bx0..(bx0 + 94) {
+                    buf[py * w + px] = 0xffbd_c8d8;
+                }
+            }
+            let cx = (bx0 + 47) as i32;
+            let cy = (by0 + 80) as i32;
+            let sp = self.get_body(0, ut, 0, 0);
+            let z = (90.0 / sp.w.max(sp.h) as f32).clamp(0.64, 0.88);
+            blit_argb_zoom(&mut buf, w, h, sp, cx, cy, z, true);
+            if let Some(tur) = self.get_turret(0, ut, 248) {
+                blit_argb_zoom(&mut buf, w, h, tur, cx, cy, z, true);
+            }
+            draw_text(&mut buf, w, h, (bx0 + 14) as i32, (strip_y + strip_h - 16) as i32, lbl, 0xfffa_cc15, 1);
+        }
+
+        write_argb_png(path, w, h, &buf)
     }
 
     pub fn write_master_showcase(&self, path: &str) -> std::io::Result<()> {
@@ -1278,6 +1490,42 @@ impl SpriteAtlas {
             }
         }
         write_argb_png(path, w, h, &buf)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn blit_argb_zoom(dst: &mut [u32], dw: usize, dh: usize, sp: &Sprite, cx: i32, cy: i32, zoom: f32, pure_black: bool) {
+    let out_w = ((sp.w as f32) * zoom).round().max(1.0) as i32;
+    let out_h = ((sp.h as f32) * zoom).round().max(1.0) as i32;
+    let x0 = cx - ((sp.anchor_x as f32) * zoom).round() as i32;
+    let y0 = cy - ((sp.anchor_y as f32) * zoom).round() as i32;
+    let inv_z = 1.0 / zoom;
+    for oy in 0..out_h {
+        let py = y0 + oy;
+        if py < 0 || py >= dh as i32 { continue; }
+        let sy = (((oy as f32) + 0.5) * inv_z) as usize;
+        if sy >= sp.h { continue; }
+        for ox in 0..out_w {
+            let px = x0 + ox;
+            if px < 0 || px >= dw as i32 { continue; }
+            let sx = (((ox as f32) + 0.5) * inv_z) as usize;
+            if sx >= sp.w { continue; }
+            let p = sp.pixels[sy * sp.w + sx];
+            if p == 0 { continue; }
+            let idx = (py as usize) * dw + (px as usize);
+            if p == SHADOW_FLAG {
+                if pure_black { continue; }
+                let d = dst[idx];
+                let r = (((d >> 16) & 0xff) * 145) >> 8;
+                let g = (((d >> 8) & 0xff) * 145) >> 8;
+                let b = ((d & 0xff) * 145) >> 8;
+                dst[idx] = 0xff00_0000 | (r << 16) | (g << 8) | b;
+            } else if pure_black {
+                dst[idx] = 0xff07_090e;
+            } else {
+                dst[idx] = 0xff00_0000 | (p & 0x00ff_ffff);
+            }
+        }
     }
 }
 
@@ -1350,6 +1598,7 @@ fn scale_rgb_prop(col: u32, mul_256: u32) -> u32 {
 
 /// Build a textured Blade Runner brutalist 3D isometric diamond prism with subtle vertical
 /// rain-grime streaks, floor-slab concrete ribs, roof bevel patina & bottom ground AO!
+#[allow(clippy::too_many_arguments)]
 fn draw_iso_prism(
     buf: &mut [u32],
     w: usize,
@@ -1375,7 +1624,7 @@ fn draw_iso_prism(
             let py = top_y + slope_y + dy;
             let px = cx + dx;
             let rain_streak = (((dx.abs() * 19 + (dy / 6) * 7) & 15) == 0) && dy > 2;
-            let grit = (((dx * 31 ^ dy * 17) & 7) == 0) && !slab_rib;
+            let grit = ((((dx * 31) ^ (dy * 17)) & 7) == 0) && !slab_rib;
             let c = if dx == -half_w || dx == -1 || dy == height_px - 1 {
                 col_edge
             } else if rain_streak {
@@ -1416,7 +1665,7 @@ fn draw_iso_prism(
             let px = cx + dx;
             let on_rim = dx == -span || dx == span - 1 || r == 0 || r == half_h * 2 - 1;
             let inner_parapet = !on_rim && (dx == -span + 1 || dx == span - 2 || r == 1 || r == half_h * 2 - 2);
-            let roof_grain = ((dx * 13 ^ r * 29) & 7) == 0;
+            let roof_grain = (((dx * 13) ^ (r * 29)) & 7) == 0;
             let c = if on_rim {
                 col_edge
             } else if inner_parapet && r < half_h {
@@ -1598,12 +1847,12 @@ fn build_volumetric_smoke_puff(variant: u32, dark_soot: bool) -> Sprite {
 
     let mut lobes = [SmokeLobe { cx: 0.0, cy: 0.0, rad: 0.56, r2: 0.56 * 0.56, inv_r2: 1.0 / (0.56 * 0.56) }; 7];
     lobes[0] = SmokeLobe { cx: 0.0, cy: -0.02, rad: 0.54, r2: 0.54 * 0.54, inv_r2: 1.0 / (0.54 * 0.54) };
-    for k in 1..7 {
+    for (k, lobe) in lobes.iter_mut().enumerate().skip(1) {
         let ang = ((k - 1) as f32) * (TAU / 6.0) + (variant as f32) * 0.77;
         let dist = 0.28 + smoke_hash2(k as i32, variant as i32, 11) * 0.20;
         let rad = 0.30 + smoke_hash2(k as i32, variant as i32, 29) * 0.16;
         let r2 = rad * rad;
-        lobes[k] = SmokeLobe {
+        *lobe = SmokeLobe {
             cx: ang.cos() * dist,
             cy: ang.sin() * dist * 0.86 - 0.04,
             rad,
