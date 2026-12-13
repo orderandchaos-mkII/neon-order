@@ -134,6 +134,7 @@ pub struct SimState {
     pub u_aim_timer: [i16; MAX_UNITS],
     pub u_reload_timer: [i16; MAX_UNITS],
     pub u_special_cd: [i16; MAX_UNITS],
+    pub u_act_cd: [[i16; MAX_ACTION_SLOTS]; MAX_UNITS], // Independent multi-slot active action cooldowns (slot 0 mirrors u_special_cd)
     pub u_action_timer: [i16; MAX_UNITS],
     pub u_action_total: [i16; MAX_UNITS],
     pub u_noise_timer: [i16; MAX_UNITS],
@@ -232,6 +233,51 @@ impl SimState {
         unsafe {
             std::ptr::copy_nonoverlapping(src as *const SimState, self as *mut SimState, 1);
         }
+    }
+
+    /// Read independent cooldown ticks for unit `u`'s active action slot `0..MAX_ACTION_SLOTS`.
+    #[inline]
+    pub fn action_cd(&self, u: usize, slot: u8) -> i16 {
+        let si = slot as usize;
+        if u < MAX_UNITS && si < MAX_ACTION_SLOTS {
+            if si == 0 {
+                self.u_act_cd[u][0].max(self.u_special_cd[u])
+            } else {
+                self.u_act_cd[u][si]
+            }
+        } else {
+            0
+        }
+    }
+
+    /// Set independent cooldown ticks for unit `u`'s active action slot `0..MAX_ACTION_SLOTS`
+    /// (keeps legacy `u_special_cd[u]` strictly mirrored with slot `0`).
+    #[inline]
+    pub fn set_action_cd(&mut self, u: usize, slot: u8, cd: i16) {
+        let si = slot as usize;
+        if u < MAX_UNITS && si < MAX_ACTION_SLOTS {
+            let v = cd.max(0);
+            self.u_act_cd[u][si] = v;
+            if si == 0 {
+                self.u_special_cd[u] = v;
+            }
+        }
+    }
+
+    /// True if unit `u` supports active special `id` and is ready (off cooldown + enough energy, or burrowed -> surface).
+    #[inline]
+    pub fn can_use_action(&self, u: usize, id: crate::engine::actions::ActionId) -> bool {
+        if u >= MAX_UNITS || self.u_active[u] == 0 {
+            return false;
+        }
+        let def = &UNIT_DEFS[self.u_type[u] as usize];
+        let Some(spec) = crate::engine::actions::unit_action_spec(def, id) else {
+            return false;
+        };
+        if id == crate::engine::actions::ActionId::Burrow && self.u_sub_depth[u] > 0 {
+            return true; // Burrowed Mole can surface anytime!
+        }
+        spec.range_px > 0 && self.action_cd(u, spec.slot) == 0 && self.u_energy[u] >= spec.energy
     }
 
     /// Ultra-fast 4-lane unrolled 64-bit deterministic POD checksum (~8-10x faster than serial FNV-1a!).
@@ -1014,6 +1060,7 @@ impl SimState {
                 self.u_aim_timer[i] = 0;
                 self.u_reload_timer[i] = 0;
                 self.u_special_cd[i] = 0;
+                self.u_act_cd[i] = [0; MAX_ACTION_SLOTS];
                 self.u_action_timer[i] = 0;
                 self.u_action_total[i] = 0;
                 self.u_noise_timer[i] = 0;

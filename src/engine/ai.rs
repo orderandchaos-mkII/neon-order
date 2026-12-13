@@ -28,6 +28,7 @@
 //       * ARM/IFV/APC/MOLE/PHS/JMP/ECM: Full WARNO combined-arms micro!
 // ============================================================================
 
+use crate::engine::actions::ActionId;
 use crate::engine::deck::default_platoon_for_unit;
 use crate::engine::formation::find_clear_deploy_slot;
 use crate::engine::maps::deploy_max_x;
@@ -4322,19 +4323,17 @@ pub fn run_team_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
                 }
             }
 
-            // Universal Defensive Smoke (`SpecialKind::Smoke`) for ALL equipped ground units
+            // Universal Defensive Smoke (`ActionId::Smoke`) for ALL equipped ground units
             // (Bulwark, Carapace, Pacifier, Dragoon, Caiman, Lynx, Shade, Razorback, Boar-2, Lancer, Scorpion, Hydra)!
             if !def.is_air
                 && !is_indirect_arty(def)
-                && def.special == SpecialKind::Smoke
-                && s.u_special_cd[i] == 0
-                && s.u_energy[i] >= def.special_energy
+                && s.can_use_action(i, ActionId::Smoke)
                 && ((s.u_hp[i] as i32 * 100) / s.u_max_hp[i].max(1) as i32 <= 55 || s.u_stress[i] > 380)
                 && let Some((eid, _)) = nearest_from_list(s, &idx.spotted_enemies, ux, uy, 340)
             {
                 let mx = (ux + (s.u_x[eid] >> FP_SHIFT)) / 2;
                 let my = (uy + (s.u_y[eid] >> FP_SHIFT)) / 2;
-                let smk = Command::special(team, vec![i as u16], mx << FP_SHIFT, my << FP_SHIFT);
+                let smk = Command::action(team, ActionId::Smoke, vec![i as u16], mx << FP_SHIFT, my << FP_SHIFT, -1, 0);
                 budget.try_issue(sim, s, &smk, ux, uy, true);
             }
 
@@ -4364,14 +4363,12 @@ pub fn run_team_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
                     false
                 };
                 if need_medevac && !home_under_threat && !is_mission_red {
-                    if def.special == SpecialKind::Smoke
-                        && s.u_special_cd[i] == 0
-                        && s.u_energy[i] >= def.special_energy
+                    if s.can_use_action(i, ActionId::Smoke)
                         && let Some((eid, _)) = nearest_from_list(s, &idx.spotted_enemies, ux, uy, 360)
                     {
                         let mx = (ux + (s.u_x[eid] >> FP_SHIFT)) / 2;
                         let my = (uy + (s.u_y[eid] >> FP_SHIFT)) / 2;
-                        let smk = Command::special(team, vec![i as u16], mx << FP_SHIFT, my << FP_SHIFT);
+                        let smk = Command::action(team, ActionId::Smoke, vec![i as u16], mx << FP_SHIFT, my << FP_SHIFT, -1, 0);
                         budget.try_issue(sim, s, &smk, ux, uy, true);
                     }
                     if !budget.exhausted() {
@@ -4436,11 +4433,8 @@ pub fn run_team_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
                             }
                         } else if is_heavy_armor(def) || is_combat_ifv(def) {
                             // Law T7: Pop Smoke if equipped + Reverse-Move (`FLAG_REVERSE`) keeping front armor facing enemy!
-                            if def.special == SpecialKind::Smoke
-                                && s.u_special_cd[i] == 0
-                                && s.u_energy[i] >= def.special_energy
-                            {
-                                let smk = Command::special(team, vec![i as u16], ((ux + ev.avg_foe_x) / 2) << FP_SHIFT, ((uy + ev.avg_foe_y) / 2) << FP_SHIFT);
+                            if s.can_use_action(i, ActionId::Smoke) {
+                                let smk = Command::action(team, ActionId::Smoke, vec![i as u16], ((ux + ev.avg_foe_x) / 2) << FP_SHIFT, ((uy + ev.avg_foe_y) / 2) << FP_SHIFT, -1, 0);
                                 budget.try_issue(sim, s, &smk, ux, uy, false);
                             }
                             if !budget.exhausted() {
@@ -4825,8 +4819,7 @@ pub fn run_team_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
                     if profile.allow_smoke_breach
                         && !budget.exhausted()
                         && let Some(su) = smoker_u
-                        && s.u_special_cd[su] == 0
-                        && s.u_energy[su] >= UNIT_DEFS[s.u_type[su] as usize].special_energy
+                        && s.can_use_action(su, ActionId::Smoke)
                         && let Some((eid, _)) = nearest_from_list(s, &idx.spotted_heavy_armor, ax, ay, 360)
                     {
                         let sx = s.u_x[su] >> FP_SHIFT;
@@ -4835,7 +4828,7 @@ pub fn run_team_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
                         let ey = s.u_y[eid] >> FP_SHIFT;
                         let mx = (sx + ex) / 2;
                         let my = (sy + ey) / 2;
-                        let smk = Command::special(team, vec![su as u16], mx << FP_SHIFT, my << FP_SHIFT);
+                        let smk = Command::action(team, ActionId::Smoke, vec![su as u16], mx << FP_SHIFT, my << FP_SHIFT, -1, 0);
                         budget.try_issue(sim, s, &smk, sx, sy, false);
                     }
                 } else {
@@ -6089,16 +6082,13 @@ fn ai_step_apc(
         let past_mid = (team == 0 && tx >= (MAP_W as i32 * 7) / 16)
             || (team == 1 && tx <= (MAP_W as i32 * 9) / 16);
         if near_heavy || near_contact || s.u_hp[i] < s.u_max_hp[i] || (past_mid && (s.u_order_flags[i] & FLAG_UNLOAD_AT_DEST) == 0) {
-            let def = &UNIT_DEFS[s.u_type[i] as usize];
             if (near_heavy || near_contact)
-                && def.special == SpecialKind::Smoke
-                && s.u_special_cd[i] == 0
-                && s.u_energy[i] >= def.special_energy
+                && s.can_use_action(i, ActionId::Smoke)
                 && let Some((eid, _)) = nearest_from_list(s, &idx.spotted_enemies, ux, uy, 300)
             {
                 let mx = (ux + (s.u_x[eid] >> FP_SHIFT)) / 2;
                 let my = (uy + (s.u_y[eid] >> FP_SHIFT)) / 2;
-                let smk = Command::special(team, vec![i as u16], mx << FP_SHIFT, my << FP_SHIFT);
+                let smk = Command::action(team, ActionId::Smoke, vec![i as u16], mx << FP_SHIFT, my << FP_SHIFT, -1, 0);
                 budget.try_issue(sim, s, &smk, ux, uy, true);
             }
             let cmd = Command::unload(team, vec![i as u16]);
@@ -6162,9 +6152,7 @@ fn ai_step_apc(
     let def = &UNIT_DEFS[s.u_type[i] as usize];
 
     // Empty Smoke-equipped APCs (`BULWARK`, `CARAPACE`) screen threatened friendly HVTs when nearby!
-    if def.special == SpecialKind::Smoke
-        && s.u_special_cd[i] == 0
-        && s.u_energy[i] >= def.special_energy
+    if s.can_use_action(i, ActionId::Smoke)
         && let Some((hvt, _)) = nearest_from_list(s, &idx.threatened_hvts, ux, uy, 175)
         && let Some((eid, _)) = nearest_from_list(s, &idx.spotted_enemies, s.u_x[hvt] >> FP_SHIFT, s.u_y[hvt] >> FP_SHIFT, 340)
     {
@@ -6172,7 +6160,7 @@ fn ai_step_apc(
         let hy = s.u_y[hvt] >> FP_SHIFT;
         let mx = hx + (((s.u_x[eid] >> FP_SHIFT) - hx) / 3).clamp(-52, 52);
         let my = hy + (((s.u_y[eid] >> FP_SHIFT) - hy) / 3).clamp(-52, 52);
-        let smk = Command::special(team, vec![i as u16], mx << FP_SHIFT, my << FP_SHIFT);
+        let smk = Command::action(team, ActionId::Smoke, vec![i as u16], mx << FP_SHIFT, my << FP_SHIFT, -1, 0);
         budget.try_issue(sim, s, &smk, ux, uy, true);
         return;
     }
@@ -6714,13 +6702,10 @@ fn ai_step_ifv(
 ) -> bool {
     let ux = s.u_x[i] >> FP_SHIFT;
     let uy = s.u_y[i] >> FP_SHIFT;
-    let def = &UNIT_DEFS[s.u_type[i] as usize];
 
-    // Subterranean Mole Drill-APC (`SpecialKind::Subterranean`): burrow under open soil toward flank!
-    if def.special == SpecialKind::Subterranean
-        && s.u_sub_depth[i] == 0
-        && s.u_special_cd[i] == 0
-        && s.u_energy[i] >= def.special_energy
+    // Subterranean Mole Drill-APC (`ActionId::Burrow`): burrow under open soil toward flank!
+    if s.u_sub_depth[i] == 0
+        && s.can_use_action(i, ActionId::Burrow)
         && (s.u_passenger_cnt[i] > 0 || s.u_passenger[i] >= 0)
     {
         let tx = (ux / TILE_PX).clamp(0, MAP_W as i32 - 1) as usize;
@@ -6734,7 +6719,7 @@ fn ai_step_ifv(
             let dtx = (dx / TILE_PX).clamp(0, MAP_W as i32 - 1) as usize;
             let dty = (dy / TILE_PX).clamp(0, MAP_H as i32 - 1) as usize;
             if is_burrowable_soil(s.tile_type[dty * MAP_W + dtx]) {
-                let cmd = Command::special(team, vec![i as u16], dx << FP_SHIFT, dy << FP_SHIFT);
+                let cmd = Command::action(team, ActionId::Burrow, vec![i as u16], dx << FP_SHIFT, dy << FP_SHIFT, -1, 0);
                 if budget.try_issue(sim, s, &cmd, ux, uy, false) {
                     return true;
                 }
@@ -6756,7 +6741,7 @@ fn ai_step_ifv(
         }
     }
 
-    if def.special == SpecialKind::Smoke && s.u_special_cd[i] == 0 && s.u_energy[i] >= def.special_energy {
+    if s.can_use_action(i, ActionId::Smoke) {
         let mut need_smoke_pos: Option<(i32, i32)> = None;
         if s.u_stress[i] > 240 || s.u_hp[i] * 100 < s.u_max_hp[i].max(1) * 60 {
             need_smoke_pos = Some((ux, uy));
@@ -6770,7 +6755,7 @@ fn ai_step_ifv(
             let ey = s.u_y[eid] >> FP_SHIFT;
             let mx = sx + ((ex - sx) / 3).clamp(-48, 48);
             let my = sy + ((ey - sy) / 3).clamp(-48, 48);
-            let cmd = Command::special(team, vec![i as u16], mx << FP_SHIFT, my << FP_SHIFT);
+            let cmd = Command::action(team, ActionId::Smoke, vec![i as u16], mx << FP_SHIFT, my << FP_SHIFT, -1, 0);
             if budget.try_issue(sim, s, &cmd, ux, uy, true) {
                 return true;
             }
@@ -6820,9 +6805,7 @@ fn ai_step_armor(
     let def = &UNIT_DEFS[s.u_type[i] as usize];
     let hp_pct = (s.u_hp[i] as i32 * 100) / s.u_max_hp[i].max(1) as i32;
 
-    if def.special == SpecialKind::Smoke
-        && s.u_special_cd[i] == 0
-        && s.u_energy[i] >= def.special_energy
+    if s.can_use_action(i, ActionId::Smoke)
         && (hp_pct <= 52 || s.u_stress[i] > 420)
         && let Some((eid, _)) = nearest_from_list(s, &idx.spotted_enemies, ux, uy, 360)
     {
@@ -6830,7 +6813,7 @@ fn ai_step_armor(
         let ey = s.u_y[eid] >> FP_SHIFT;
         let mx = ux + ((ex - ux) / 3).clamp(-48, 48);
         let my = uy + ((ey - uy) / 3).clamp(-48, 48);
-        let cmd = Command::special(team, vec![i as u16], mx << FP_SHIFT, my << FP_SHIFT);
+        let cmd = Command::action(team, ActionId::Smoke, vec![i as u16], mx << FP_SHIFT, my << FP_SHIFT, -1, 0);
         if budget.try_issue(sim, s, &cmd, ux, uy, true) {
             return true;
         }
@@ -6948,7 +6931,7 @@ fn ai_step_jammer(
 
 fn ai_step_phase(sim: &mut Simulation, s: &mut SimState, idx: &AiIndex, budget: &mut AiBudget, i: usize, team: u8) -> bool {
     let def = &UNIT_DEFS[s.u_type[i] as usize];
-    if s.u_special_cd[i] > 0 || s.u_energy[i] < def.special_energy {
+    if !s.can_use_action(i, ActionId::Phase) {
         return false;
     }
     let ux = s.u_x[i] >> FP_SHIFT;
@@ -6975,7 +6958,7 @@ fn ai_step_phase(sim: &mut Simulation, s: &mut SimState, idx: &AiIndex, budget: 
         let rear_ang = (s.u_heading[tu] + 128) & 255;
         let bx = ((s.u_x[tu] >> FP_SHIFT) + ((cos_256(rear_ang) as i32 * 36) >> 8)).clamp(2 * TILE_PX, WORLD_W_PX - 2 * TILE_PX);
         let by = ((s.u_y[tu] >> FP_SHIFT) + ((sin_256(rear_ang) as i32 * 36) >> 8)).clamp(2 * TILE_PX, WORLD_H_PX - 2 * TILE_PX);
-        let cmd = Command::special(team, vec![i as u16], bx << FP_SHIFT, by << FP_SHIFT);
+        let cmd = Command::action(team, ActionId::Phase, vec![i as u16], bx << FP_SHIFT, by << FP_SHIFT, -1, 0);
         return budget.try_issue(sim, s, &cmd, ux, uy, false);
     }
     false
@@ -6991,7 +6974,7 @@ fn ai_step_jetpack(
     push_dir: i32,
 ) -> bool {
     let def = &UNIT_DEFS[s.u_type[i] as usize];
-    if s.u_special_cd[i] > 0 || s.u_energy[i] < def.special_energy {
+    if !s.can_use_action(i, ActionId::Jetpack) {
         return false;
     }
     let ux = s.u_x[i] >> FP_SHIFT;
@@ -7006,7 +6989,7 @@ fn ai_step_jetpack(
     {
         let fx = ((s.u_x[tu] >> FP_SHIFT) + push_dir * 26).clamp(2 * TILE_PX, WORLD_W_PX - 2 * TILE_PX);
         let fy = ((s.u_y[tu] >> FP_SHIFT) + (s.rand_int(3) - 1) * 24).clamp(2 * TILE_PX, WORLD_H_PX - 2 * TILE_PX);
-        let cmd = Command::special(team, vec![i as u16], fx << FP_SHIFT, fy << FP_SHIFT);
+        let cmd = Command::action(team, ActionId::Jetpack, vec![i as u16], fx << FP_SHIFT, fy << FP_SHIFT, -1, 0);
         return budget.try_issue(sim, s, &cmd, ux, uy, false);
     }
 
@@ -7015,7 +6998,7 @@ fn ai_step_jetpack(
     {
         let (bcx, bcy) = s.building_center_px(b as usize);
         if dist_sq_px(ux, uy, bcx, bcy) <= (def.special_range_px as i64) * (def.special_range_px as i64) {
-            let cmd = Command::special(team, vec![i as u16], bcx << FP_SHIFT, bcy << FP_SHIFT);
+            let cmd = Command::action(team, ActionId::Jetpack, vec![i as u16], bcx << FP_SHIFT, bcy << FP_SHIFT, -1, 0);
             return budget.try_issue(sim, s, &cmd, ux, uy, false);
         }
     }

@@ -2,6 +2,7 @@
 // NEON ORDER (Rust) — Zero-Allocation Fixed-Point Deterministic Simulation
 // ============================================================================
 
+use crate::engine::actions::{unit_action_spec, ActionId};
 use crate::engine::formation::{
     find_clear_formation_slot, plan_building_perimeter_guard, plan_deploy_formation,
     plan_move_formation, plan_oriented_formation,
@@ -807,6 +808,183 @@ impl Simulation {
         }
     }
 
+    fn apply_active_special(
+        &mut self,
+        s: &mut SimState,
+        team: u8,
+        forced_action: Option<ActionId>,
+        unit_ids: &[u16],
+        x_fp: i32,
+        y_fp: i32,
+    ) {
+        for &uid in unit_ids {
+            let i = uid as usize;
+            if i >= MAX_UNITS || s.u_active[i] == 0 || s.u_team[i] != team { continue; }
+            let st = s.u_state[i];
+            if st == STATE_ROUTED || st == STATE_EMBARKED { continue; }
+            let def = &UNIT_DEFS[s.u_type[i] as usize];
+            let act = match forced_action.or_else(|| ActionId::from_special_kind(def.special)) {
+                Some(a) => a,
+                None => continue,
+            };
+            let spec = match unit_action_spec(def, act) {
+                Some(sp) => sp,
+                None => continue,
+            };
+
+            // Allow burrowed Subterranean units (Mole Drill-APC) to surface immediately anytime!
+            if spec.action == ActionId::Burrow && s.u_sub_depth[i] > 0 {
+                s.u_sub_depth[i] = 0;
+                s.u_state[i] = STATE_IDLE;
+                s.u_target_x[i] = s.u_x[i];
+                s.u_target_y[i] = s.u_y[i];
+                let cur_cd = s.action_cd(i, spec.slot);
+                s.set_action_cd(i, spec.slot, cur_cd.max(30));
+                self.push_event(VEV_FLOAT_TEXT, team, s.u_x[i] >> FP_SHIFT, (s.u_y[i] >> FP_SHIFT) - 12, 0, 0, 0, "SURFACED!");
+                continue;
+            }
+            if s.action_cd(i, spec.slot) > 0 { continue; }
+            if spec.range_px <= 0 || s.u_energy[i] < spec.energy { continue; }
+
+            let dx_px = (x_fp - s.u_x[i]) >> FP_SHIFT;
+            let dy_px = (y_fp - s.u_y[i]) >> FP_SHIFT;
+            let dist_px = isqrt((dx_px as i64) * (dx_px as i64) + (dy_px as i64) * (dy_px as i64)).max(1);
+            let max_r = spec.range_px;
+            let (mut dest_x, mut dest_y) = (x_fp, y_fp);
+            if dist_px > max_r {
+                dest_x = s.u_x[i] + (((x_fp - s.u_x[i]) as i64 * max_r as i64) / dist_px as i64) as i32;
+                dest_y = s.u_y[i] + (((y_fp - s.u_y[i]) as i64 * max_r as i64) / dist_px as i64) as i32;
+            }
+            dest_x = dest_x.clamp(TILE_FP, WORLD_W_FP - TILE_FP);
+            dest_y = dest_y.clamp(TILE_FP, WORLD_H_FP - TILE_FP);
+            let dt_idx = ((dest_y >> (FP_SHIFT + 4)) as usize) * MAP_W + ((dest_x >> (FP_SHIFT + 4)) as usize);
+            let dt = s.tile_type[dt_idx];
+            let target_b = s.tile_bldg[dt_idx];
+
+            match spec.action {
+                ActionId::Burrow => {
+                    let cur_tx = ((s.u_x[i] >> (FP_SHIFT + 4)).clamp(0, MAP_W as i32 - 1)) as usize;
+                    let cur_ty = ((s.u_y[i] >> (FP_SHIFT + 4)).clamp(0, MAP_H as i32 - 1)) as usize;
+                    let cur_tt = s.tile_type[cur_ty * MAP_W + cur_tx];
+                    if !is_burrowable_soil(cur_tt) {
+                        self.push_event(VEV_FLOAT_TEXT, team, s.u_x[i] >> FP_SHIFT, (s.u_y[i] >> FP_SHIFT) - 12, 0, 0, 0, "BLOCKED BY PAVING!");
+                        continue;
+                    }
+                    if dist_px >= 20 && !is_burrowable_soil(dt) {
+                        self.push_event(VEV_FLOAT_TEXT, team, dest_x >> FP_SHIFT, (dest_y >> FP_SHIFT) - 12, 0, 0, 0, "BLOCKED BY PAVING!");
+                        continue;
+                    }
+                    s.u_sub_depth[i] = 20;
+                    s.u_energy[i] -= spec.energy;
+                    s.u_target_unit[i] = -1;
+                    s.u_target_bldg[i] = BLDG_NONE;
+                    s.u_fire_pos_active[i] = 0;
+                    s.u_order_flags[i] &= !FLAG_ATTACK_BLDG;
+                    if dist_px >= 20 {
+                        s.u_target_x[i] = dest_x;
+                        s.u_target_y[i] = dest_y;
+                        s.u_state[i] = STATE_MOVE;
+                        s.set_action_cd(i, spec.slot, spec.cd_ticks);
+                    } else {
+                        s.u_target_x[i] = s.u_x[i];
+                        s.u_target_y[i] = s.u_y[i];
+                        s.u_state[i] = STATE_IDLE;
+                        s.set_action_cd(i, spec.slot, 20);
+                    }
+                    self.push_event(VEV_FLOAT_TEXT, team, s.u_x[i] >> FP_SHIFT, (s.u_y[i] >> FP_SHIFT) - 12, 0, 0, 0, "BURROWED!");
+                }
+                ActionId::Jetpack => {
+                    let mut roof_bldg: u16 = BLDG_NONE;
+                    if dt == TERRAIN_BUILDING && target_b != BLDG_NONE && s.b_active[target_b as usize] != 0 {
+                        let tb = target_b as usize;
+                        if (s.b_team[tb] == -1 || s.b_team[tb] == team as i8) && s.b_occ_cnt[tb] < s.b_cap[tb] {
+                            roof_bldg = target_b;
+                            let (bx, by) = s.building_center_px(tb);
+                            dest_x = bx << FP_SHIFT;
+                            dest_y = by << FP_SHIFT;
+                        } else {
+                            let (px, py) = s.nearest_building_perimeter_fp(tb, s.u_x[i], s.u_y[i], MOVE_INFANTRY);
+                            dest_x = px; dest_y = py;
+                        }
+                    } else if TERRAIN_PROPS[dt as usize].blocks_inf {
+                        continue;
+                    }
+                    if s.u_garrison_bldg[i] >= 0 {
+                        s.evacuate_unit_from_building(i, dest_x, dest_y);
+                    }
+                    s.u_jump_start_x[i] = s.u_x[i];
+                    s.u_jump_start_y[i] = s.u_y[i];
+                    s.u_target_x[i] = dest_x;
+                    s.u_target_y[i] = dest_y;
+                    s.u_target_bldg[i] = roof_bldg;
+                    s.u_load_target[i] = -1;
+                    s.u_unload_bldg[i] = -1;
+                    s.u_order_flags[i] &= !(FLAG_ATTACK_BLDG | FLAG_UNLOAD_AT_DEST);
+                    s.u_state[i] = STATE_JUMPING;
+                    s.u_action_total[i] = 18;
+                    s.u_action_timer[i] = 18;
+                    s.set_action_cd(i, spec.slot, spec.cd_ticks);
+                    s.u_energy[i] -= spec.energy;
+                    s.u_heading[i] = atan2_256(dest_y - s.u_y[i], dest_x - s.u_x[i]);
+                    if team == 0 { s.obj_flags |= OBJ_JETPACK_VAULT; }
+                    self.push_event(VEV_JUMP_TAKEOFF, team, s.u_x[i] >> FP_SHIFT, s.u_y[i] >> FP_SHIFT, dest_x >> FP_SHIFT, dest_y >> FP_SHIFT, 0, "");
+                    self.push_event(VEV_FLOAT_TEXT, team, s.u_x[i] >> FP_SHIFT, (s.u_y[i] >> FP_SHIFT) - 10, 0, 0, 0, "JUMP!");
+                }
+                ActionId::Phase => {
+                    let mut blink_bldg: Option<usize> = None;
+                    if dt == TERRAIN_BUILDING && target_b != BLDG_NONE && s.b_active[target_b as usize] != 0 {
+                        let tb = target_b as usize;
+                        if (s.b_team[tb] == -1 || s.b_team[tb] == team as i8) && s.b_occ_cnt[tb] < s.b_cap[tb] {
+                            blink_bldg = Some(tb);
+                        } else {
+                            let (px, py) = s.nearest_building_perimeter_fp(tb, s.u_x[i], s.u_y[i], MOVE_INFANTRY);
+                            dest_x = px; dest_y = py;
+                        }
+                    } else if TERRAIN_PROPS[dt as usize].blocks_inf {
+                        continue;
+                    }
+                    if s.u_garrison_bldg[i] >= 0 {
+                        s.evacuate_unit_from_building(i, dest_x, dest_y);
+                    }
+                    let old_x = s.u_x[i] >> FP_SHIFT;
+                    let old_y = s.u_y[i] >> FP_SHIFT;
+                    s.u_target_bldg[i] = BLDG_NONE;
+                    s.u_load_target[i] = -1;
+                    s.u_unload_bldg[i] = -1;
+                    s.u_order_flags[i] &= !(FLAG_ATTACK_BLDG | FLAG_UNLOAD_AT_DEST);
+                    s.set_action_cd(i, spec.slot, spec.cd_ticks);
+                    s.u_energy[i] -= spec.energy;
+                    if let Some(tb) = blink_bldg {
+                        s.garrison_unit_into_building(i, tb);
+                        let (bx, by) = s.building_center_px(tb);
+                        self.push_event(VEV_PHASE_BLINK, team, old_x, old_y, bx, by, 0, "");
+                        self.push_event(VEV_FLOAT_TEXT, team, bx, by - 10, 0, 0, 0, "PHASE GARRISON!");
+                    } else {
+                        s.u_x[i] = dest_x; s.u_y[i] = dest_y;
+                        s.u_prev_x[i] = dest_x; s.u_prev_y[i] = dest_y;
+                        s.u_target_x[i] = dest_x; s.u_target_y[i] = dest_y;
+                        s.u_state[i] = STATE_PHASING;
+                        s.u_action_total[i] = 28;
+                        s.u_action_timer[i] = 28;
+                        s.u_heading[i] = atan2_256(dest_y - (old_y << FP_SHIFT), dest_x - (old_x << FP_SHIFT));
+                        self.push_event(VEV_PHASE_BLINK, team, old_x, old_y, dest_x >> FP_SHIFT, dest_y >> FP_SHIFT, 0, "");
+                        self.push_event(VEV_FLOAT_TEXT, team, dest_x >> FP_SHIFT, (dest_y >> FP_SHIFT) - 10, 0, 0, 0, "PHASED!");
+                    }
+                    if team == 0 { s.obj_flags |= OBJ_PHASE_FLANK; }
+                }
+                ActionId::Smoke => {
+                    self.spawn_smoke(s, dest_x, dest_y, 58, 320);
+                    s.set_action_cd(i, spec.slot, spec.cd_ticks);
+                    s.u_energy[i] -= spec.energy;
+                    if team == 0 { s.obj_flags |= OBJ_SMOKE_OR_DROP; }
+                    self.push_event(VEV_SMOKE_POP, team, dest_x >> FP_SHIFT, dest_y >> FP_SHIFT, 58, 0, 0, "");
+                    self.push_event(VEV_FLOAT_TEXT, team, dest_x >> FP_SHIFT, (dest_y >> FP_SHIFT) - 10, 0, 0, 0, "SMOKE!");
+                }
+                _ => {}
+            }
+        }
+    }
+
     pub fn apply_command(&mut self, s: &mut SimState, cmd: &Command) {
         let team = cmd.team;
         match cmd.op {
@@ -1297,161 +1475,55 @@ impl Simulation {
                 }
             }
             CMD_SPECIAL => {
-                for &uid in &cmd.unit_ids {
-                    let i = uid as usize;
-                    if i >= MAX_UNITS || s.u_active[i] == 0 || s.u_team[i] != team { continue; }
-                    let st = s.u_state[i];
-                    if st == STATE_ROUTED || st == STATE_EMBARKED { continue; }
-                    let def = &UNIT_DEFS[s.u_type[i] as usize];
-                    // Allow burrowed Subterranean units (Mole Drill-APC) to surface immediately anytime!
-                    if def.special == SpecialKind::Subterranean && s.u_sub_depth[i] > 0 {
-                        s.u_sub_depth[i] = 0;
-                        s.u_state[i] = STATE_IDLE;
-                        s.u_target_x[i] = s.u_x[i];
-                        s.u_target_y[i] = s.u_y[i];
-                        s.u_special_cd[i] = s.u_special_cd[i].max(30);
-                        self.push_event(VEV_FLOAT_TEXT, team, s.u_x[i] >> FP_SHIFT, (s.u_y[i] >> FP_SHIFT) - 12, 0, 0, 0, "SURFACED!");
-                        continue;
+                self.apply_active_special(s, team, None, &cmd.unit_ids, cmd.x_fp, cmd.y_fp);
+            }
+            CMD_ACTION => {
+                let Some(act) = ActionId::from_u8(cmd.unit_type) else { return; };
+                match act {
+                    ActionId::Jetpack | ActionId::Phase | ActionId::Burrow | ActionId::Smoke => {
+                        self.apply_active_special(s, team, Some(act), &cmd.unit_ids, cmd.x_fp, cmd.y_fp);
                     }
-                    if s.u_special_cd[i] > 0 { continue; }
-                    if def.special_range_px == 0 || s.u_energy[i] < def.special_energy { continue; }
-
-                    let dx_px = (cmd.x_fp - s.u_x[i]) >> FP_SHIFT;
-                    let dy_px = (cmd.y_fp - s.u_y[i]) >> FP_SHIFT;
-                    let dist_px = isqrt((dx_px as i64) * (dx_px as i64) + (dy_px as i64) * (dy_px as i64)).max(1);
-                    let max_r = def.special_range_px;
-                    let (mut dest_x, mut dest_y) = (cmd.x_fp, cmd.y_fp);
-                    if dist_px > max_r {
-                        dest_x = s.u_x[i] + (((cmd.x_fp - s.u_x[i]) as i64 * max_r as i64) / dist_px as i64) as i32;
-                        dest_y = s.u_y[i] + (((cmd.y_fp - s.u_y[i]) as i64 * max_r as i64) / dist_px as i64) as i32;
+                    ActionId::RadarToggle => {
+                        let c = Command::toggle_radar(team, cmd.unit_ids.clone());
+                        self.apply_command(s, &c);
                     }
-                    dest_x = dest_x.clamp(TILE_FP, WORLD_W_FP - TILE_FP);
-                    dest_y = dest_y.clamp(TILE_FP, WORLD_H_FP - TILE_FP);
-                    let dt_idx = ((dest_y >> (FP_SHIFT + 4)) as usize) * MAP_W + ((dest_x >> (FP_SHIFT + 4)) as usize);
-                    let dt = s.tile_type[dt_idx];
-                    let target_b = s.tile_bldg[dt_idx];
-
-                    match def.special {
-                        SpecialKind::Subterranean => {
-                            let cur_tx = ((s.u_x[i] >> (FP_SHIFT + 4)).clamp(0, MAP_W as i32 - 1)) as usize;
-                            let cur_ty = ((s.u_y[i] >> (FP_SHIFT + 4)).clamp(0, MAP_H as i32 - 1)) as usize;
-                            let cur_tt = s.tile_type[cur_ty * MAP_W + cur_tx];
-                            if !is_burrowable_soil(cur_tt) {
-                                self.push_event(VEV_FLOAT_TEXT, team, s.u_x[i] >> FP_SHIFT, (s.u_y[i] >> FP_SHIFT) - 12, 0, 0, 0, "BLOCKED BY PAVING!");
-                                continue;
-                            }
-                            if dist_px >= 20 && !is_burrowable_soil(dt) {
-                                self.push_event(VEV_FLOAT_TEXT, team, dest_x >> FP_SHIFT, (dest_y >> FP_SHIFT) - 12, 0, 0, 0, "BLOCKED BY PAVING!");
-                                continue;
-                            }
-                            s.u_sub_depth[i] = 20;
-                            s.u_energy[i] -= def.special_energy;
-                            s.u_target_unit[i] = -1;
-                            s.u_target_bldg[i] = BLDG_NONE;
-                            s.u_fire_pos_active[i] = 0;
-                            s.u_order_flags[i] &= !FLAG_ATTACK_BLDG;
-                            if dist_px >= 20 {
-                                s.u_target_x[i] = dest_x;
-                                s.u_target_y[i] = dest_y;
-                                s.u_state[i] = STATE_MOVE;
-                                s.u_special_cd[i] = def.special_cd;
-                            } else {
-                                s.u_target_x[i] = s.u_x[i];
-                                s.u_target_y[i] = s.u_y[i];
-                                s.u_state[i] = STATE_IDLE;
-                                s.u_special_cd[i] = 20;
-                            }
-                            self.push_event(VEV_FLOAT_TEXT, team, s.u_x[i] >> FP_SHIFT, (s.u_y[i] >> FP_SHIFT) - 12, 0, 0, 0, "BURROWED!");
-                        }
-                        SpecialKind::Jetpack => {
-                            let mut roof_bldg: u16 = BLDG_NONE;
-                            if dt == TERRAIN_BUILDING && target_b != BLDG_NONE && s.b_active[target_b as usize] != 0 {
-                                let tb = target_b as usize;
-                                if (s.b_team[tb] == -1 || s.b_team[tb] == team as i8) && s.b_occ_cnt[tb] < s.b_cap[tb] {
-                                    roof_bldg = target_b;
-                                    let (bx, by) = s.building_center_px(tb);
-                                    dest_x = bx << FP_SHIFT;
-                                    dest_y = by << FP_SHIFT;
-                                } else {
-                                    let (px, py) = s.nearest_building_perimeter_fp(tb, s.u_x[i], s.u_y[i], MOVE_INFANTRY);
-                                    dest_x = px; dest_y = py;
-                                }
-                            } else if TERRAIN_PROPS[dt as usize].blocks_inf {
-                                continue;
-                            }
-                            if s.u_garrison_bldg[i] >= 0 {
-                                s.evacuate_unit_from_building(i, dest_x, dest_y);
-                            }
-                            s.u_jump_start_x[i] = s.u_x[i];
-                            s.u_jump_start_y[i] = s.u_y[i];
-                            s.u_target_x[i] = dest_x;
-                            s.u_target_y[i] = dest_y;
-                            s.u_target_bldg[i] = roof_bldg;
-                            s.u_load_target[i] = -1;
-                            s.u_unload_bldg[i] = -1;
-                            s.u_order_flags[i] &= !(FLAG_ATTACK_BLDG | FLAG_UNLOAD_AT_DEST);
-                            s.u_state[i] = STATE_JUMPING;
-                            s.u_action_total[i] = 18;
-                            s.u_action_timer[i] = 18;
-                            s.u_special_cd[i] = def.special_cd;
-                            s.u_energy[i] -= def.special_energy;
-                            s.u_heading[i] = atan2_256(dest_y - s.u_y[i], dest_x - s.u_x[i]);
-                            if team == 0 { s.obj_flags |= OBJ_JETPACK_VAULT; }
-                            self.push_event(VEV_JUMP_TAKEOFF, team, s.u_x[i] >> FP_SHIFT, s.u_y[i] >> FP_SHIFT, dest_x >> FP_SHIFT, dest_y >> FP_SHIFT, 0, "");
-                            self.push_event(VEV_FLOAT_TEXT, team, s.u_x[i] >> FP_SHIFT, (s.u_y[i] >> FP_SHIFT) - 10, 0, 0, 0, "JUMP!");
-                        }
-                        SpecialKind::Phase => {
-                            let mut blink_bldg: Option<usize> = None;
-                            if dt == TERRAIN_BUILDING && target_b != BLDG_NONE && s.b_active[target_b as usize] != 0 {
-                                let tb = target_b as usize;
-                                if (s.b_team[tb] == -1 || s.b_team[tb] == team as i8) && s.b_occ_cnt[tb] < s.b_cap[tb] {
-                                    blink_bldg = Some(tb);
-                                } else {
-                                    let (px, py) = s.nearest_building_perimeter_fp(tb, s.u_x[i], s.u_y[i], MOVE_INFANTRY);
-                                    dest_x = px; dest_y = py;
-                                }
-                            } else if TERRAIN_PROPS[dt as usize].blocks_inf {
-                                continue;
-                            }
-                            if s.u_garrison_bldg[i] >= 0 {
-                                s.evacuate_unit_from_building(i, dest_x, dest_y);
-                            }
-                            let old_x = s.u_x[i] >> FP_SHIFT;
-                            let old_y = s.u_y[i] >> FP_SHIFT;
-                            s.u_target_bldg[i] = BLDG_NONE;
-                            s.u_load_target[i] = -1;
-                            s.u_unload_bldg[i] = -1;
-                            s.u_order_flags[i] &= !(FLAG_ATTACK_BLDG | FLAG_UNLOAD_AT_DEST);
-                            s.u_special_cd[i] = def.special_cd;
-                            s.u_energy[i] -= def.special_energy;
-                            if let Some(tb) = blink_bldg {
-                                s.garrison_unit_into_building(i, tb);
-                                let (bx, by) = s.building_center_px(tb);
-                                self.push_event(VEV_PHASE_BLINK, team, old_x, old_y, bx, by, 0, "");
-                                self.push_event(VEV_FLOAT_TEXT, team, bx, by - 10, 0, 0, 0, "PHASE GARRISON!");
-                            } else {
-                                s.u_x[i] = dest_x; s.u_y[i] = dest_y;
-                                s.u_prev_x[i] = dest_x; s.u_prev_y[i] = dest_y;
-                                s.u_target_x[i] = dest_x; s.u_target_y[i] = dest_y;
-                                s.u_state[i] = STATE_PHASING;
-                                s.u_action_total[i] = 28;
-                                s.u_action_timer[i] = 28;
-                                s.u_heading[i] = atan2_256(dest_y - (old_y << FP_SHIFT), dest_x - (old_x << FP_SHIFT));
-                                self.push_event(VEV_PHASE_BLINK, team, old_x, old_y, dest_x >> FP_SHIFT, dest_y >> FP_SHIFT, 0, "");
-                                self.push_event(VEV_FLOAT_TEXT, team, dest_x >> FP_SHIFT, (dest_y >> FP_SHIFT) - 10, 0, 0, 0, "PHASED!");
-                            }
-                            if team == 0 { s.obj_flags |= OBJ_PHASE_FLANK; }
-                        }
-                        SpecialKind::Smoke => {
-                            self.spawn_smoke(s, dest_x, dest_y, 58, 320);
-                            s.u_special_cd[i] = def.special_cd;
-                            s.u_energy[i] -= def.special_energy;
-                            if team == 0 { s.obj_flags |= OBJ_SMOKE_OR_DROP; }
-                            self.push_event(VEV_SMOKE_POP, team, dest_x >> FP_SHIFT, dest_y >> FP_SHIFT, 58, 0, 0, "");
-                            self.push_event(VEV_FLOAT_TEXT, team, dest_x >> FP_SHIFT, (dest_y >> FP_SHIFT) - 10, 0, 0, 0, "SMOKE!");
-                        }
-                        _ => {}
+                    ActionId::FirePosHe => {
+                        let c = Command::fire_pos(team, cmd.unit_ids.clone(), cmd.x_fp, cmd.y_fp, false);
+                        self.apply_command(s, &c);
                     }
+                    ActionId::FirePosSmoke => {
+                        let c = Command::fire_pos(team, cmd.unit_ids.clone(), cmd.x_fp, cmd.y_fp, true);
+                        self.apply_command(s, &c);
+                    }
+                    ActionId::StealthToggle => {
+                        let c = Command::toggle_stealth(team, cmd.unit_ids.clone(), cmd.flags);
+                        self.apply_command(s, &c);
+                    }
+                    ActionId::UnloadNow => {
+                        let c = Command::unload(team, cmd.unit_ids.clone());
+                        self.apply_command(s, &c);
+                    }
+                    ActionId::UnloadAt => {
+                        let c = Command::unload_at(team, cmd.unit_ids.clone(), cmd.x_fp, cmd.y_fp, cmd.target_id);
+                        self.apply_command(s, &c);
+                    }
+                    ActionId::Board => {
+                        let c = Command::load(team, cmd.unit_ids.clone(), cmd.target_id);
+                        self.apply_command(s, &c);
+                    }
+                    ActionId::Evacuate => {
+                        let c = Command::evacuate(team, cmd.unit_ids.clone());
+                        self.apply_command(s, &c);
+                    }
+                    ActionId::AttackMove => {
+                        let c = Command::move_units(team, cmd.unit_ids.clone(), cmd.x_fp, cmd.y_fp, 1);
+                        self.apply_command(s, &c);
+                    }
+                    ActionId::Stop => {
+                        let c = Command::stop(team, cmd.unit_ids.clone());
+                        self.apply_command(s, &c);
+                    }
+                    ActionId::ReverseToggle => {}
                 }
             }
             CMD_TOGGLE_RADAR => {
@@ -2794,8 +2866,13 @@ impl Simulation {
             s.u_vy[i] = 0;
 
             if s.u_reload_timer[i] > 0 { s.u_reload_timer[i] -= 1; }
-            if s.u_special_cd[i] > 0 && ((s.u_order_flags[i] & FLAG_JAMMED) == 0 || (tick & 1) == 0) {
-                s.u_special_cd[i] -= 1;
+            if (s.u_order_flags[i] & FLAG_JAMMED) == 0 || (tick & 1) == 0 {
+                for slot in 0..MAX_ACTION_SLOTS {
+                    if s.u_act_cd[i][slot] > 0 {
+                        s.u_act_cd[i][slot] -= 1;
+                    }
+                }
+                s.u_special_cd[i] = s.u_act_cd[i][0];
             }
             if s.u_noise_timer[i] > 0 { s.u_noise_timer[i] -= 1; }
             if s.u_cb_ping_ttl[i] > 0 { s.u_cb_ping_ttl[i] -= 1; }

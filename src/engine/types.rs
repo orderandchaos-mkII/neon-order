@@ -529,6 +529,7 @@ pub struct Command {
     pub count: u16,
 }
 
+pub const MAX_ACTION_SLOTS: usize = 2; // Independent per-unit active ability cooldown slots (flat SoA, rollback-safe!)
 pub const CMD_MOVE: u8 = 1;
 pub const CMD_ATTACK_UNIT: u8 = 2;
 pub const CMD_SPECIAL: u8 = 3;
@@ -552,6 +553,7 @@ pub const CMD_SET_AI_DIFF: u8 = 20;   // Set deterministic AI difficulty tier (0
 pub const CMD_SPAWN_PLATOON: u8 = 21; // 1-Click Regiment Platoon Wave call-in (`flags` = platoon 0..9)!
 pub const CMD_TOGGLE_STEALTH: u8 = 22; // Toggle Stealth Mode ([H]): hold fire, 0 AoC/zone influence, close-spot only (`flags`: 0=toggle, 1=on, 2=off)!
 pub const CMD_SET_DEPLOY_PACE: u8 = 23; // Set paced AI deployment cadence in ticks/step (`flags`: 0=instant, 6=0.30s/step)!
+pub const CMD_ACTION: u8 = 24;          // Unified first-class Unit Action (`unit_type` = ActionId as u8, `x_fp`/`y_fp`/`target_id`/`flags`)!
 
 impl Command {
     pub fn move_units(team: u8, unit_ids: Vec<u16>, x_fp: i32, y_fp: i32, flags: u8) -> Self {
@@ -624,6 +626,28 @@ impl Command {
     /// Set AI pre-battle deployment cadence (`0` = instant, `6` = ~0.30s per visual placement).
     pub fn set_deploy_pace(pace_ticks: u8) -> Self {
         Self { op: CMD_SET_DEPLOY_PACE, team: 0, unit_ids: Vec::new(), x_fp: 0, y_fp: 0, flags: pace_ticks, target_id: -1, unit_type: 0, count: 0 }
+    }
+    /// First-class unified Unit Action command (`action_id` packed in `unit_type`, NOR4 compatible!).
+    pub fn action(
+        team: u8,
+        action_id: crate::engine::actions::ActionId,
+        unit_ids: Vec<u16>,
+        x_fp: i32,
+        y_fp: i32,
+        target_id: i16,
+        flags: u8,
+    ) -> Self {
+        Self {
+            op: CMD_ACTION,
+            team,
+            unit_ids,
+            x_fp,
+            y_fp,
+            flags,
+            target_id,
+            unit_type: action_id as u8,
+            count: 0,
+        }
     }
 }
 

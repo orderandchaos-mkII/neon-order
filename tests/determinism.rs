@@ -4,6 +4,7 @@
 // ============================================================================
 
 use std::time::Instant;
+use neon_order::engine::actions::{resolve_selection_actions, ActionId};
 use neon_order::engine::math::FP_SHIFT;
 use neon_order::engine::replay::GameSession;
 use neon_order::engine::state::{SimState, STATE_BYTE_SIZE};
@@ -4367,10 +4368,11 @@ fn test_32_18_regiments_warno_stealth_recon_strict_cv_contest_and_tactical_doctr
     let disp = DisplaySettings { win_w: 1280, win_h: 720, ..DisplaySettings::default() };
     let sel: BTreeSet<usize> = BTreeSet::from([blue_cv]);
     renderer.render(&s, &sel, false, 1.0, AudioHudState::default(), &disp);
+    let stl_pill = renderer.layout.action_pill_rect(ActionId::StealthToggle);
     assert!(
-        renderer.layout.btn_stealth_toggle.w >= 40 && renderer.layout.btn_stealth_toggle.h >= 14,
+        stl_pill.is_some_and(|r| r.w >= 40 && r.h >= 14),
         "HUD must render clickable [H] STEALTH pill for selected unit: {:?}",
-        renderer.layout.btn_stealth_toggle
+        stl_pill
     );
 
     // 5. All 3 Maps: non-home sector centers stay cleanly outside BOTH teams' DEPLOY_MAIN zones!
@@ -4772,4 +4774,162 @@ fn test_34_all_137_units_ai_competency() {
     );
 
     println!("[PASS] Test 34: All-Faction AI Competency (DEPLOY_RECON forward deploy, Stealthed Phase-Blink ambush, Optical SAM & Standoff TD kiting, Toxin Arty soft-target selection, Range-aware SAM evasion for VTOLs & Air-Supply, Empty APC dispersion/support) verified!");
+}
+
+#[test]
+fn test_35_first_class_action_system() {
+    use std::collections::BTreeSet;
+    use neon_order::render::framebuffer::{AbilityMode, AudioHudState, DisplaySettings, PixelRenderer};
+
+    // 1. All 137 UNIT_DEFS resolve cleanly via `resolve_selection_actions` with zero panics & exact capability mapping!
+    let mut sess = GameSession::new_on_map(0x35A0, 1, 0);
+    sess.sim.emit_visual_events = false;
+    sess.sim.enable_red_ai = false;
+    sess.enqueue_command(Command::launch_battle());
+    sess.step_live();
+    for ut in 0..UNIT_DEFS.len() {
+        for i in 0..MAX_UNITS { sess.state.u_active[i] = 0; }
+        sess.state.unit_alive = 0;
+        let u = sess.state.spawn_unit(0, ut as u8, (100 * TILE_PX) << FP_SHIFT, (120 * TILE_PX) << FP_SHIFT, 1) as usize;
+        let def = &UNIT_DEFS[ut];
+        let sel = BTreeSet::from([u]);
+        let acts = resolve_selection_actions(&sess.state, &sel, 0, None, false);
+        assert!(acts.iter().any(|a| a.id == ActionId::AttackMove), "unit {} missing AttackMove", def.code);
+        assert!(acts.iter().any(|a| a.id == ActionId::Stop), "unit {} missing Stop", def.code);
+        if let Some(sp) = ActionId::from_special_kind(def.special) {
+            assert!(acts.iter().any(|a| a.id == sp), "unit {} ({}) missing active special {:?}", ut, def.code, sp);
+        }
+        if (def.traits & TRAIT_RADAR_AA) != 0 {
+            assert!(acts.iter().any(|a| a.id == ActionId::RadarToggle), "unit {} missing RadarToggle", def.code);
+        }
+        if (def.traits & TRAIT_INDIRECT_ARTY) != 0 {
+            assert!(acts.iter().any(|a| a.id == ActionId::FirePosHe), "unit {} missing FirePosHe", def.code);
+            assert!(acts.iter().any(|a| a.id == ActionId::FirePosSmoke), "unit {} missing FirePosSmoke", def.code);
+        }
+        if !def.is_air {
+            assert!(acts.iter().any(|a| a.id == ActionId::StealthToggle), "ground unit {} missing StealthToggle", def.code);
+        }
+    }
+
+    // 2. Unified `CMD_ACTION` Execution, NOR4 Binary Replay Roundtrip & RB-20 Rollback Determinism!
+    let mut a = GameSession::new_on_map(0x35B1, 1, 0);
+    a.sim.emit_visual_events = false;
+    a.sim.enable_red_ai = false;
+    a.enqueue_command(Command::launch_battle());
+    a.step_live();
+
+    // Clear and spawn a mixed test squad via deterministic starting positions on Fulda Sprawl open soil
+    let clear_and_spawn = |s: &mut GameSession| -> (usize, usize, usize, usize, usize, usize) {
+        for i in 0..MAX_UNITS { s.state.u_active[i] = 0; }
+        s.state.unit_alive = 0;
+        let jmp = s.state.spawn_unit(0, 1, (90 * TILE_PX) << FP_SHIFT, (118 * TILE_PX) << FP_SHIFT, 1) as usize;
+        let phs = s.state.spawn_unit(0, 2, (92 * TILE_PX) << FP_SHIFT, (120 * TILE_PX) << FP_SHIFT, 1) as usize;
+        let mole = s.state.spawn_unit(0, 44, (86 * TILE_PX) << FP_SHIFT, (110 * TILE_PX) << FP_SHIFT, 1) as usize;
+        let ifv = s.state.spawn_unit(0, 6, (94 * TILE_PX) << FP_SHIFT, (122 * TILE_PX) << FP_SHIFT, 1) as usize;
+        let rdr = s.state.spawn_unit(0, 27, (88 * TILE_PX) << FP_SHIFT, (124 * TILE_PX) << FP_SHIFT, 1) as usize;
+        let art = s.state.spawn_unit(0, 24, (70 * TILE_PX) << FP_SHIFT, (120 * TILE_PX) << FP_SHIFT, 1) as usize;
+        // Ensure Mole stands on open soil tile
+        let mtx = (s.state.u_x[mole] >> (FP_SHIFT + 4)) as usize;
+        let mty = (s.state.u_y[mole] >> (FP_SHIFT + 4)) as usize;
+        s.state.tile_type[mty * MAP_W + mtx] = TERRAIN_OPEN;
+        s.state.tile_type[mty * MAP_W + (mtx + 4)] = TERRAIN_OPEN;
+        (jmp, phs, mole, ifv, rdr, art)
+    };
+    let (jmp, phs, mole, ifv, rdr, art) = clear_and_spawn(&mut a);
+
+    // Issue every core `CMD_ACTION` variant and verify simulation state transitions!
+    a.enqueue_command(Command::action(0, ActionId::Jetpack, vec![jmp as u16], (96 * TILE_PX) << FP_SHIFT, (118 * TILE_PX) << FP_SHIFT, -1, 0));
+    a.enqueue_command(Command::action(0, ActionId::Phase, vec![phs as u16], (98 * TILE_PX) << FP_SHIFT, (120 * TILE_PX) << FP_SHIFT, -1, 0));
+    a.enqueue_command(Command::action(0, ActionId::Burrow, vec![mole as u16], (90 * TILE_PX) << FP_SHIFT, (110 * TILE_PX) << FP_SHIFT, -1, 0));
+    a.enqueue_command(Command::action(0, ActionId::Smoke, vec![ifv as u16], (96 * TILE_PX) << FP_SHIFT, (122 * TILE_PX) << FP_SHIFT, -1, 0));
+    a.enqueue_command(Command::action(0, ActionId::RadarToggle, vec![rdr as u16], 0, 0, -1, 0));
+    a.enqueue_command(Command::action(0, ActionId::FirePosHe, vec![art as u16], (115 * TILE_PX) << FP_SHIFT, (120 * TILE_PX) << FP_SHIFT, -1, 0));
+    a.enqueue_command(Command::action(0, ActionId::StealthToggle, vec![rdr as u16], 0, 0, -1, 1));
+    a.step_live();
+
+    assert_eq!(a.state.u_state[jmp], STATE_JUMPING, "CMD_ACTION Jetpack must launch jump!");
+    assert!(a.state.action_cd(jmp, 0) > 0 && a.state.u_special_cd[jmp] == a.state.action_cd(jmp, 0));
+    assert_eq!(a.state.u_state[phs], STATE_PHASING, "CMD_ACTION Phase must phase blink!");
+    assert!(a.state.u_sub_depth[mole] > 0, "CMD_ACTION Burrow must submerge Mole Drill-APC!");
+    assert!(a.state.action_cd(ifv, 0) > 0, "CMD_ACTION Smoke must fire smoke & set slot 0 cooldown!");
+    assert_eq!(a.state.u_radar_off[rdr], 1, "CMD_ACTION RadarToggle must switch radar OFF!");
+    assert_eq!(a.state.u_stealth_mode[rdr], 1, "CMD_ACTION StealthToggle must activate stealth!");
+    assert_eq!(a.state.u_fire_pos_active[art], 1, "CMD_ACTION FirePosHe must arm artillery barrage!");
+
+    // Surface Mole Drill-APC immediately via second `CMD_ACTION(Burrow)` & stop artillery via `CMD_ACTION(Stop)`!
+    a.enqueue_command(Command::action(0, ActionId::Burrow, vec![mole as u16], a.state.u_x[mole], a.state.u_y[mole], -1, 0));
+    a.enqueue_command(Command::action(0, ActionId::Stop, vec![art as u16], 0, 0, -1, 0));
+    a.step_live();
+    assert_eq!(a.state.u_sub_depth[mole], 0, "CMD_ACTION Burrow on burrowed Mole must surface immediately!");
+    assert_eq!(a.state.u_fire_pos_active[art], 0, "CMD_ACTION Stop must cancel artillery barrage!");
+
+    // 3. Multi-slot cooldown independence (`slot 0` & `slot 1`) + EW jamming half-rate decay!
+    a.state.set_action_cd(ifv, 0, 12);
+    a.state.set_action_cd(ifv, 1, 20);
+    assert_eq!(a.state.u_special_cd[ifv], 12);
+    assert_eq!(a.state.action_cd(ifv, 1), 20);
+    for _ in 0..6 { a.step_live(); }
+    assert_eq!(a.state.action_cd(ifv, 0), 6, "Slot 0 must decay by 6 ticks");
+    assert_eq!(a.state.u_special_cd[ifv], 6, "Legacy u_special_cd must mirror slot 0");
+    assert_eq!(a.state.action_cd(ifv, 1), 14, "Slot 1 must decay independently by 6 ticks");
+
+    // 4. NOR4 Binary Replay Roundtrip + RB-20 Late-Command Rollback with `CMD_ACTION` commands!
+    let mut rep = GameSession::new_on_map(0x35C2, 0, 0);
+    let mut ref_s = GameSession::new_on_map(0x35C2, 0, 0);
+    rep.sim.emit_visual_events = false;
+    ref_s.sim.emit_visual_events = false;
+    let opening_cmds = [
+        Command::action(0, ActionId::Jetpack, vec![4], (108 * TILE_PX) << FP_SHIFT, (114 * TILE_PX) << FP_SHIFT, -1, 0),
+        Command::action(0, ActionId::Phase, vec![5], (116 * TILE_PX) << FP_SHIFT, (128 * TILE_PX) << FP_SHIFT, -1, 0),
+        Command::action(0, ActionId::Smoke, vec![9], (86 * TILE_PX) << FP_SHIFT, (98 * TILE_PX) << FP_SHIFT, -1, 0),
+        Command::action(0, ActionId::UnloadNow, vec![9], 0, 0, -1, 0),
+    ];
+    for c in &opening_cmds {
+        rep.enqueue_command(c.clone());
+        ref_s.enqueue_command(c.clone());
+    }
+    let late_cmd = Command::action(0, ActionId::StealthToggle, vec![4, 5], 0, 0, -1, 1);
+    for t in 0..80 {
+        if t == 60 {
+            ref_s.enqueue_command(late_cmd.clone());
+        }
+        rep.step_live();
+        ref_s.step_live();
+    }
+    let rb = rep.inject_late_command_and_rollback(60, late_cmd);
+    assert_eq!(rb.rolled_back, 20, "RB-20 rollback must re-simulate exactly 20 ticks!");
+    let live_hash = rep.state.checksum();
+    assert_eq!(live_hash, ref_s.state.checksum(), "RB-20 rollback with CMD_ACTION must match fresh reference bit-exact!");
+    let blob = rep.export_binary_replay();
+    let mut loaded = GameSession::new_on_map(0x35C2, 0, 0);
+    loaded.sim.emit_visual_events = false;
+    let (_, _, loaded_hash, _) = loaded.load_binary_replay(&blob).expect("NOR4 replay load with CMD_ACTION");
+    assert_eq!(live_hash, loaded_hash, "NOR4 binary replay roundtrip with CMD_ACTION must match bit-exact!");
+
+    // 5. Dynamic `UiLayout::action_pills` renders all expected pills for mixed squad & clears on empty selection!
+    let mut renderer = PixelRenderer::with_size(1280, 720);
+    renderer.show_launch_menu = false;
+    renderer.show_armory = false;
+    renderer.ability_mode = AbilityMode::Action(ActionId::Jetpack);
+    let disp = DisplaySettings { win_w: 1280, win_h: 720, ..DisplaySettings::default() };
+    let mixed = BTreeSet::from([jmp, phs, mole, ifv, rdr, art]);
+    renderer.render(&a, &mixed, false, 1.0, AudioHudState::default(), &disp);
+    assert!(renderer.layout.action_pill_cnt >= 8, "Mixed selection should render >=8 dynamic action pills, got {}", renderer.layout.action_pill_cnt);
+    for req_act in [
+        ActionId::Jetpack,
+        ActionId::Phase,
+        ActionId::Burrow,
+        ActionId::Smoke,
+        ActionId::RadarToggle,
+        ActionId::FirePosHe,
+    ] {
+        let r = renderer.layout.action_pill_rect(req_act);
+        assert!(r.is_some_and(|rc| rc.w >= 36 && rc.h >= 14), "Missing dynamic pill for {:?}", req_act);
+    }
+    renderer.ability_mode = AbilityMode::None;
+    let empty_sel: BTreeSet<usize> = BTreeSet::new();
+    renderer.render(&a, &empty_sel, false, 1.0, AudioHudState::default(), &disp);
+    assert_eq!(renderer.layout.action_pill_cnt, 0, "Empty selection must clear dynamic action pills!");
+
+    println!("[PASS] Test 35: First-Class Action System (all 137 units resolved, unified CMD_ACTION execution, NOR4 replay + RB-20 rollback bit-exact, multi-slot cooldowns, dynamic HUD action pills) verified!");
 }

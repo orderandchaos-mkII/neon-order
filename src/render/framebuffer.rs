@@ -18,6 +18,9 @@ use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
+use crate::engine::actions::{
+    action_def, resolve_selection_actions, unit_action_spec, ActionCategory, ActionId, TargetMode,
+};
 use crate::engine::deck::{default_platoon_for_unit, delete_army, load_all_armies, save_army, ArmyDeck};
 use crate::engine::factions::{faction_transports, faction_units_in_tab};
 use crate::engine::formation::{plan_deploy_formation, plan_oriented_formation};
@@ -270,6 +273,8 @@ impl DisplaySettings {
 // Dynamic Responsive UI Layout (adapts cleanly from 760px to 2560px!)
 // ============================================================================
 
+pub const MAX_HUD_ACTION_PILLS: usize = 14;
+
 #[derive(Clone, Copy)]
 pub struct UiLayout {
     pub fb_w: i32,
@@ -313,24 +318,11 @@ pub struct UiLayout {
     pub controls_rect: Rect, // w == 0 if narrow tiled pane (< 1080px)
     pub minimap_rect: Rect,
 
-    // Live Squad Control Group pills & context action pills along bottom-left of viewport
+    // Live Squad Control Group pills & dynamic First-Class Action pills along bottom-left of viewport
     pub group_pills: [Rect; 10],
     pub btn_platoon_wave: Rect,
-    pub btn_jetpack: Rect,
-    pub btn_phase: Rect,
-    pub btn_burrow: Rect,
-    pub btn_smoke: Rect,
-    pub btn_stealth_toggle: Rect,
-    pub btn_radar_toggle: Rect,
-    pub btn_fire_pos: Rect,
-    pub btn_fire_smoke: Rect,
-    pub btn_unload: Rect,
-    pub btn_unload_at: Rect,
-    pub btn_board: Rect,
-    pub btn_evac: Rect,
-    pub btn_atk_move: Rect,
-    pub btn_rev_move: Rect,
-    pub btn_stop: Rect,
+    pub action_pills: [(Rect, ActionId); MAX_HUD_ACTION_PILLS],
+    pub action_pill_cnt: usize,
 
     // Dynamic centered overlays
     pub btn_launch_battle: Rect,
@@ -732,21 +724,8 @@ impl UiLayout {
 
         let group_pills = [Rect::new(0, 0, 0, 0); 10];
         let btn_platoon_wave = Rect::new(0, 0, 0, 0);
-        let btn_jetpack = Rect::new(0, 0, 0, 0);
-        let btn_phase = Rect::new(0, 0, 0, 0);
-        let btn_burrow = Rect::new(0, 0, 0, 0);
-        let btn_smoke = Rect::new(0, 0, 0, 0);
-        let btn_stealth_toggle = Rect::new(0, 0, 0, 0);
-        let btn_radar_toggle = Rect::new(0, 0, 0, 0);
-        let btn_fire_pos = Rect::new(0, 0, 0, 0);
-        let btn_fire_smoke = Rect::new(0, 0, 0, 0);
-        let btn_unload = Rect::new(0, 0, 0, 0);
-        let btn_unload_at = Rect::new(0, 0, 0, 0);
-        let btn_board = Rect::new(0, 0, 0, 0);
-        let btn_evac = Rect::new(0, 0, 0, 0);
-        let btn_atk_move = Rect::new(0, 0, 0, 0);
-        let btn_rev_move = Rect::new(0, 0, 0, 0);
-        let btn_stop = Rect::new(0, 0, 0, 0);
+        let action_pills = [(Rect::new(0, 0, 0, 0), ActionId::Stop); MAX_HUD_ACTION_PILLS];
+        let action_pill_cnt = 0;
 
         // Pre-game Deploy Launch button centered top of viewport
         let btn_launch_battle = Rect::new((w - 376).max(16) / 2, map_y0 + 10, 376.min(w - 16), 28);
@@ -879,9 +858,7 @@ impl UiLayout {
             btn_music, btn_mute, btn_keys, btn_video, btn_save, btn_load, btn_menu,
             inspector_rect, deck_rect, deck_btns, tab_btns, callin_card_rects, callin_card_cnt,
             btn_formation, controls_rect, minimap_rect,
-            group_pills, btn_platoon_wave, btn_jetpack, btn_phase, btn_burrow, btn_smoke,
-            btn_stealth_toggle, btn_radar_toggle, btn_fire_pos, btn_fire_smoke,
-            btn_unload, btn_unload_at, btn_board, btn_evac, btn_atk_move, btn_rev_move, btn_stop,
+            group_pills, btn_platoon_wave, action_pills, action_pill_cnt,
             btn_launch_battle, launch_card, launch_map_tabs, launch_match_type_btns, launch_start_btn,
             launch_btn_armory, launch_btn_video, launch_btn_keys,
             launch_blue_panel, launch_red_panel,
@@ -896,22 +873,35 @@ impl UiLayout {
             end_card, btn_end_replay, btn_end_rematch, btn_end_menu,
         }
     }
+
+    #[inline]
+    pub fn action_pill_rect(&self, id: ActionId) -> Option<Rect> {
+        for &(r, aid) in &self.action_pills[..self.action_pill_cnt] {
+            if aid == id {
+                return Some(r);
+            }
+        }
+        None
+    }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum AbilityMode {
     None,
-    AttackMove,
-    Jetpack,
-    Phase,
-    Burrow,
-    Smoke,
-    Load,
-    UnloadAt,
+    Action(ActionId),
     Spawn(u8),
     SpawnCard(u8),
     SpawnPlatoon(u8),
-    FirePos { smoke: bool },
+}
+
+impl AbilityMode {
+    #[inline]
+    pub fn armed_action(self) -> Option<ActionId> {
+        match self {
+            Self::Action(id) => Some(id),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -4956,49 +4946,54 @@ impl PixelRenderer {
         }
         if self.ability_mode != AbilityMode::None && !modal_open {
             // Draw live world-space special ability max-range rings around matching selected units!
-            let special_ring_spec: Option<(SpecialKind, u32)> = match self.ability_mode {
-                AbilityMode::Jetpack => Some((SpecialKind::Jetpack, 0xfb923c)),
-                AbilityMode::Phase => Some((SpecialKind::Phase, 0x22d3ee)),
-                AbilityMode::Burrow => Some((SpecialKind::Subterranean, 0xf59e0b)),
-                AbilityMode::Smoke => Some((SpecialKind::Smoke, 0xcbd5e1)),
-                _ => None,
-            };
-            if let Some((sk, rcol)) = special_ring_spec {
-                for &u in selected.iter().take(6) {
-                    if u < MAX_UNITS && s.u_active[u] != 0 && s.u_team[u] == 0 {
-                        let def = &UNIT_DEFS[s.u_type[u] as usize];
-                        if def.special == sk && def.special_range_px > 0 {
-                            let ux = s.u_x[u] >> FP_SHIFT;
-                            let uy = s.u_y[u] >> FP_SHIFT;
-                            let uz = world_elev_z(s, ux, uy);
-                            self.draw_iso_world_circle_outline(ux, uy, uz, def.special_range_px, rcol, 150, true);
+            if let Some(act_id) = self.ability_mode.armed_action() {
+                let ad = action_def(act_id);
+                if ad.uses_special_range {
+                    for &u in selected.iter().take(6) {
+                        if u < MAX_UNITS && s.u_active[u] != 0 && s.u_team[u] == 0 {
+                            let def = &UNIT_DEFS[s.u_type[u] as usize];
+                            if let Some(spec) = unit_action_spec(def, act_id)
+                                && spec.range_px > 0
+                            {
+                                let ux = s.u_x[u] >> FP_SHIFT;
+                                let uy = s.u_y[u] >> FP_SHIFT;
+                                let uz = world_elev_z(s, ux, uy);
+                                self.draw_iso_world_circle_outline(ux, uy, uz, spec.range_px, ad.fg_rgb, 150, true);
+                            }
                         }
                     }
                 }
             }
             let ez = world_elev_z(s, self.mouse_world_x, self.mouse_world_y);
             let (col, lbl, r_w): (u32, String, i32) = match self.ability_mode {
-                AbilityMode::Phase => (0x22d3ee, "PHASE BLINK [LMB]".to_string(), 16),
-                AbilityMode::Jetpack => (0xfb923c, "JETPACK LEAP [LMB]".to_string(), 16),
-                AbilityMode::Burrow => {
-                    let tx = (self.mouse_world_x / TILE_PX).clamp(0, MAP_W as i32 - 1) as usize;
-                    let ty = (self.mouse_world_y / TILE_PX).clamp(0, MAP_H as i32 - 1) as usize;
-                    let tt = s.tile_type[ty * MAP_W + tx];
-                    if matches!(tt, TERRAIN_OPEN | TERRAIN_LIGHT_COVER | TERRAIN_HYDRO_FARM) {
-                        (0xf59e0b, "MOLE BURROW TO SOIL [LMB]".to_string(), 22)
-                    } else {
-                        (0xef4444, "BLOCKED BY PAVING / WATER".to_string(), 22)
-                    }
-                }
-                AbilityMode::Smoke => (0xcbd5e1, "POP SMOKE [LMB | SH+G:SELF]".to_string(), 58),
-                AbilityMode::AttackMove => (0xfacc15, "ATTACK-MOVE".to_string(), 14),
-                AbilityMode::Load => (0x4ade80, "BOARD TRANSPORT (IFV/APC)".to_string(), 18),
-                AbilityMode::UnloadAt => {
-                    if hovered_bldg >= 0 && s.b_team[hovered_bldg as usize] != 1 {
-                        self.draw_building_footprint(s, hovered_bldg as usize, 0x34d399, 245);
-                        (0x4ade80, "UNLOAD -> GARRISON BLDG".to_string(), 18)
-                    } else {
-                        (0x34d399, "UNLOAD AT POSITION".to_string(), 18)
+                AbilityMode::Action(act_id) => {
+                    let ad = action_def(act_id);
+                    match ad.targeting {
+                        TargetMode::SoilPoint { reticle_radius } => {
+                            let tx = (self.mouse_world_x / TILE_PX).clamp(0, MAP_W as i32 - 1) as usize;
+                            let ty = (self.mouse_world_y / TILE_PX).clamp(0, MAP_H as i32 - 1) as usize;
+                            let tt = s.tile_type[ty * MAP_W + tx];
+                            if matches!(tt, TERRAIN_OPEN | TERRAIN_LIGHT_COVER | TERRAIN_HYDRO_FARM) {
+                                (ad.fg_rgb, ad.cursor_label.to_string(), reticle_radius)
+                            } else {
+                                (0xef4444, "BLOCKED BY PAVING / WATER".to_string(), reticle_radius)
+                            }
+                        }
+                        TargetMode::BldgOrPoint { reticle_radius } => {
+                            if hovered_bldg >= 0 && s.b_team[hovered_bldg as usize] != 1 {
+                                self.draw_building_footprint(s, hovered_bldg as usize, 0x34d399, 245);
+                                (0x4ade80, "UNLOAD -> GARRISON BLDG".to_string(), reticle_radius)
+                            } else {
+                                (ad.fg_rgb, ad.cursor_label.to_string(), reticle_radius)
+                            }
+                        }
+                        TargetMode::GroundPoint { reticle_radius, .. }
+                        | TargetMode::FriendlyTransport { reticle_radius } => {
+                            (ad.fg_rgb, ad.cursor_label.to_string(), reticle_radius)
+                        }
+                        TargetMode::Instant | TargetMode::Toggle => {
+                            (ad.fg_rgb, ad.cursor_label.to_string(), 14)
+                        }
                     }
                 }
                 AbilityMode::Spawn(ut) => {
@@ -5022,13 +5017,6 @@ impl PixelRenderer {
                     let key = platoon_key_label(plt);
                     let f = formation_label(s.platoon_form[0][(plt as usize).min(MAX_PLATOONS - 1)]);
                     (0x4ade80, format!("DEPLOY PLATOON [{}] WAVE ({}) [LMB]", key, f), 42)
-                }
-                AbilityMode::FirePos { smoke } => {
-                    if smoke {
-                        (0xcbd5e1, "ARTY SMOKE BARRAGE [LMB]".to_string(), 52)
-                    } else {
-                        (0xf97316, "ARTY HE FIRE POS [LMB]".to_string(), 46)
-                    }
                 }
                 AbilityMode::None => (0xffffff, String::new(), 0),
             };
@@ -6989,236 +6977,31 @@ impl PixelRenderer {
             px += pw + 4;
         }
 
-        // Context-sensitive WARNO Command Strip pills for Stealth Mode ([H]), Radar AA ([R]) & Artillery ([B])!
-        let mut jet_cnt = 0usize;
-        let mut jet_ready = 0usize;
-        let mut jet_min_cd = i32::MAX;
-        let mut phs_cnt = 0usize;
-        let mut phs_ready = 0usize;
-        let mut phs_min_cd = i32::MAX;
-        let mut sub_cnt = 0usize;
-        let mut sub_burrowed = 0usize;
-        let mut sub_ready = 0usize;
-        let mut sub_min_cd = i32::MAX;
-        let mut smk_cnt = 0usize;
-        let mut smk_ready = 0usize;
-        let mut smk_min_cd = i32::MAX;
-        let mut stealth_total = 0usize;
-        let mut stealth_on = 0usize;
-        let mut radar_total = 0usize;
-        let mut radar_on = 0usize;
-        let mut has_arty = false;
-        let mut arty_firing = false;
-        let mut has_loaded_trn = false;
-        let mut has_any_trn = false;
-        let mut has_boardable_inf = false;
-        let mut has_garrisoned = false;
-        let mut sel_player_cnt = 0usize;
-        for &u in selected {
-            if u < MAX_UNITS && s.u_active[u] != 0 && s.u_team[u] == 0 {
-                sel_player_cnt += 1;
-                let udef = &UNIT_DEFS[s.u_type[u] as usize];
-                let cd = s.u_special_cd[u] as i32;
-                let has_en = s.u_energy[u] >= udef.special_energy;
-                match udef.special {
-                    SpecialKind::Jetpack => {
-                        jet_cnt += 1;
-                        if cd == 0 && has_en { jet_ready += 1; }
-                        jet_min_cd = jet_min_cd.min(cd);
-                    }
-                    SpecialKind::Phase => {
-                        phs_cnt += 1;
-                        if cd == 0 && has_en { phs_ready += 1; }
-                        phs_min_cd = phs_min_cd.min(cd);
-                    }
-                    SpecialKind::Subterranean => {
-                        sub_cnt += 1;
-                        if s.u_sub_depth[u] > 0 { sub_burrowed += 1; }
-                        if cd == 0 && has_en { sub_ready += 1; }
-                        sub_min_cd = sub_min_cd.min(cd);
-                    }
-                    SpecialKind::Smoke => {
-                        smk_cnt += 1;
-                        if cd == 0 && has_en { smk_ready += 1; }
-                        smk_min_cd = smk_min_cd.min(cd);
-                    }
-                    _ => {}
-                }
-                if !udef.is_air {
-                    stealth_total += 1;
-                    if s.u_stealth_mode[u] != 0 {
-                        stealth_on += 1;
-                    }
-                }
-                let tr = udef.traits;
-                if (tr & TRAIT_RADAR_AA) != 0 {
-                    radar_total += 1;
-                    if s.u_radar_off[u] == 0 && (s.u_order_flags[u] & FLAG_RADAR_OFF) == 0 {
-                        radar_on += 1;
-                    }
-                }
-                if (tr & TRAIT_INDIRECT_ARTY) != 0 {
-                    has_arty = true;
-                    if s.u_fire_pos_active[u] != 0 {
-                        arty_firing = true;
-                    }
-                }
-                if udef.transport_cap > 0 {
-                    has_any_trn = true;
-                    if s.u_passenger_cnt[u] > 0 {
-                        has_loaded_trn = true;
-                    }
-                }
-                if udef.can_garrison && s.u_state[u] != STATE_GARRISONED && s.u_state[u] != STATE_EMBARKED {
-                    has_boardable_inf = true;
-                }
-                if s.u_garrison_bldg[u] >= 0 {
-                    has_garrisoned = true;
-                }
+        // First-Class Data-Driven Tactical Action Pill Strip (single resolver shared with Inspector & Keybind HUD!)
+        self.layout.action_pill_cnt = 0;
+        let resolved = resolve_selection_actions(
+            s,
+            selected,
+            0,
+            self.ability_mode.armed_action(),
+            self.reverse_move_mode,
+        );
+        for act in &resolved {
+            let pw = (act.pill_label.len() as i32) * 6 + 10;
+            if px + pw < fw as i32 - 6 && self.layout.action_pill_cnt < MAX_HUD_ACTION_PILLS {
+                let r = Rect::new(px, py, pw, 17);
+                let idx = self.layout.action_pill_cnt;
+                self.layout.action_pills[idx] = (r, act.id);
+                self.layout.action_pill_cnt += 1;
+                let hov = r.contains(self.mouse_fb_x, self.mouse_fb_y);
+                let fcol = if !act.ready && !act.active_or_armed { 0x64748b } else { act.fg_rgb };
+                let bcol = if act.active_or_armed { 0xfacc15 } else if !act.ready { 0x334155 } else { act.border_rgb };
+                self.fill_rect_alpha(r.x, r.y, r.w, r.h, if act.active_or_armed || hov { act.bg_hov_rgb } else { act.bg_rgb }, 235);
+                self.stroke_rect(r.x, r.y, r.w, r.h, bcol);
+                draw_text_centered(&mut self.fb, fw, fh, r.x + r.w / 2, r.y + 5, &act.pill_label, fcol, 1);
+                px += pw + 4;
             }
         }
-        self.layout.btn_jetpack = Rect::new(0, 0, 0, 0);
-        self.layout.btn_phase = Rect::new(0, 0, 0, 0);
-        self.layout.btn_burrow = Rect::new(0, 0, 0, 0);
-        self.layout.btn_smoke = Rect::new(0, 0, 0, 0);
-        self.layout.btn_stealth_toggle = Rect::new(0, 0, 0, 0);
-        self.layout.btn_radar_toggle = Rect::new(0, 0, 0, 0);
-        self.layout.btn_fire_pos = Rect::new(0, 0, 0, 0);
-        self.layout.btn_fire_smoke = Rect::new(0, 0, 0, 0);
-        self.layout.btn_unload = Rect::new(0, 0, 0, 0);
-        self.layout.btn_unload_at = Rect::new(0, 0, 0, 0);
-        self.layout.btn_board = Rect::new(0, 0, 0, 0);
-        self.layout.btn_evac = Rect::new(0, 0, 0, 0);
-        self.layout.btn_atk_move = Rect::new(0, 0, 0, 0);
-        self.layout.btn_rev_move = Rect::new(0, 0, 0, 0);
-        self.layout.btn_stop = Rect::new(0, 0, 0, 0);
-
-        // Helper closure to draw a crisp hotkey-badged context action pill along the bottom viewport bar!
-        macro_rules! draw_action_pill {
-            ($slot:expr, $lbl:expr, $active:expr, $ready:expr, $fg:expr, $bg:expr, $bg_hov:expr, $border:expr) => {{
-                let lbl_s: &str = $lbl;
-                let pw = (lbl_s.len() as i32) * 6 + 10;
-                if px + pw < fw as i32 - 6 {
-                    let r = Rect::new(px, py, pw, 17);
-                    $slot = r;
-                    let hov = r.contains(self.mouse_fb_x, self.mouse_fb_y);
-                    let fcol = if !$ready && !$active { 0x64748b } else { $fg };
-                    let bcol = if $active { 0xfacc15 } else if !$ready { 0x334155 } else { $border };
-                    self.fill_rect_alpha(r.x, r.y, r.w, r.h, if $active || hov { $bg_hov } else { $bg }, 235);
-                    self.stroke_rect(r.x, r.y, r.w, r.h, bcol);
-                    draw_text_centered(&mut self.fb, fw, fh, r.x + r.w / 2, r.y + 5, lbl_s, fcol, 1);
-                    px += pw + 4;
-                }
-            }};
-        }
-
-        // 1. Unit-Specific Active Specials FIRST (Jetpack, Phase, Mole Burrow/Surface, Smoke)!
-        if jet_cnt > 0 {
-            let armed = self.ability_mode == AbilityMode::Jetpack;
-            let lbl = if armed {
-                "[J] JETPACK: LMB".to_string()
-            } else if jet_ready > 0 {
-                "[J] JETPACK".to_string()
-            } else {
-                format!("[J] JET {}S", (jet_min_cd + 19) / 20)
-            };
-            draw_action_pill!(self.layout.btn_jetpack, &lbl, armed, jet_ready > 0, 0xfb923c, 0x261408, 0x3f210c, 0xf97316);
-        }
-        if phs_cnt > 0 {
-            let armed = self.ability_mode == AbilityMode::Phase;
-            let lbl = if armed {
-                "[P] PHASE: LMB".to_string()
-            } else if phs_ready > 0 {
-                "[P] PHASE".to_string()
-            } else {
-                format!("[P] PHS {}S", (phs_min_cd + 19) / 20)
-            };
-            draw_action_pill!(self.layout.btn_phase, &lbl, armed, phs_ready > 0, 0x22d3ee, 0x092230, 0x11384d, 0x06b6d4);
-        }
-        if sub_cnt > 0 {
-            let armed = self.ability_mode == AbilityMode::Burrow;
-            let lbl = if sub_burrowed > 0 {
-                "[N/P] SURFACE".to_string()
-            } else if armed {
-                "[N/P] BURROW: LMB".to_string()
-            } else if sub_ready > 0 {
-                "[N/P] BURROW".to_string()
-            } else {
-                format!("[N] DRILL {}S", (sub_min_cd + 19) / 20)
-            };
-            draw_action_pill!(self.layout.btn_burrow, &lbl, armed || sub_burrowed > 0, sub_ready > 0 || sub_burrowed > 0, 0xf59e0b, 0x291a06, 0x422a0a, 0xd97706);
-        }
-        if smk_cnt > 0 {
-            let armed = self.ability_mode == AbilityMode::Smoke;
-            let lbl = if armed {
-                "[G] SMOKE: LMB".to_string()
-            } else if smk_ready > 0 {
-                "[G] SMOKE".to_string()
-            } else {
-                format!("[G] SMK {}S", (smk_min_cd + 19) / 20)
-            };
-            draw_action_pill!(self.layout.btn_smoke, &lbl, armed, smk_ready > 0, 0xe2e8f0, 0x151e2c, 0x243347, 0x94a3b8);
-        }
-
-        // 2. Radar AA, Indirect Artillery & Stealth Mode toggles
-        if radar_total > 0 {
-            let is_on = radar_on > 0;
-            let lbl = if is_on { "[R] RADAR: ON" } else { "[R] RADAR: OFF" };
-            draw_action_pill!(
-                self.layout.btn_radar_toggle,
-                lbl,
-                false,
-                true,
-                if is_on { 0x22d3ee } else { 0xf59e0b },
-                if is_on { 0x0b2a38 } else { 0x281c08 },
-                if is_on { 0x16384a } else { 0x3b290b },
-                if is_on { 0x22d3ee } else { 0xf59e0b }
-            );
-        }
-        if has_arty {
-            let he_active = matches!(self.ability_mode, AbilityMode::FirePos { smoke: false });
-            let lbl_he = if arty_firing { "[B] FIRING POS" } else { "[B] FIRE POS" };
-            draw_action_pill!(self.layout.btn_fire_pos, lbl_he, he_active || arty_firing, true, 0xf97316, 0x1c1008, 0x331b08, 0xf97316);
-            let smk_active = matches!(self.ability_mode, AbilityMode::FirePos { smoke: true });
-            draw_action_pill!(self.layout.btn_fire_smoke, "[SH+B] SMOKE", smk_active, true, 0xcbd5e1, 0x0f172a, 0x1e293b, 0x67e8f9);
-        }
-        if stealth_total > 0 {
-            let is_on = stealth_on > 0;
-            let lbl = if is_on { "[H] STEALTH: ON" } else { "[H] STEALTH: OFF" };
-            draw_action_pill!(
-                self.layout.btn_stealth_toggle,
-                lbl,
-                is_on,
-                true,
-                if is_on { 0xc4b5fd } else { 0x94a3b8 },
-                if is_on { 0x241242 } else { 0x111827 },
-                0x311859,
-                if is_on { 0xa78bfa } else { 0x475569 }
-            );
-        }
-
-        // 3. Transport & Building Context Pills (Unload, Unload-At, Board, Evacuate)
-        if has_loaded_trn {
-            draw_action_pill!(self.layout.btn_unload, "[U] DROP", false, true, 0x34d399, 0x09241b, 0x113d2e, 0x10b981);
-            let y_arm = self.ability_mode == AbilityMode::UnloadAt;
-            draw_action_pill!(self.layout.btn_unload_at, "[Y] DROP-AT", y_arm, true, 0x34d399, 0x09241b, 0x113d2e, 0x10b981);
-        } else if has_any_trn || has_boardable_inf {
-            let l_arm = self.ability_mode == AbilityMode::Load;
-            draw_action_pill!(self.layout.btn_board, "[L] BOARD", l_arm, true, 0x4ade80, 0x0a2117, 0x123827, 0x22c55e);
-        }
-        if has_garrisoned {
-            draw_action_pill!(self.layout.btn_evac, "[E] EVAC", false, true, 0xfacc15, 0x261f08, 0x3b300c, 0xeab308);
-        }
-
-        // 4. Universal Combat Order Pills (when any player unit is selected and space permits!)
-        if sel_player_cnt > 0 {
-            let q_arm = self.ability_mode == AbilityMode::AttackMove;
-            draw_action_pill!(self.layout.btn_atk_move, "[Q] ATK", q_arm, true, 0xfacc15, 0x17181f, 0x2b2914, 0x64748b);
-            let z_on = self.reverse_move_mode;
-            draw_action_pill!(self.layout.btn_rev_move, "[Z] REV", z_on, true, 0x38bdf8, 0x111827, 0x162a3d, 0x475569);
-            draw_action_pill!(self.layout.btn_stop, "[X] STOP", false, true, 0xf87171, 0x1f1215, 0x36191f, 0x7f1d1d);
-        }
-        let _ = px;
     }
 
     /// Render clear 3D Line of Sight, Weapon Range & Field of View graphics for selected units!
@@ -7802,6 +7585,13 @@ impl PixelRenderer {
 
         let blue_fac = s.team_faction_id(0) as usize;
         let blue_meta = &FACTION_META[blue_fac % FACTION_META.len()];
+        let resolved_actions = resolve_selection_actions(
+            s,
+            selected,
+            0,
+            self.ability_mode.armed_action(),
+            self.reverse_move_mode,
+        );
 
         // Box 1: Squad & Terrain Inspector
         let ir = lay.inspector_rect;
@@ -7902,27 +7692,14 @@ impl PixelRenderer {
                         format!("CARGO 0/{} [L:BRD]", cap)
                     };
                     draw_text(&mut self.fb, fw, fh, txt_x, ir.y + 42, clip_str(&cargo_s, rem_chars), 0x34d399, 1);
-                    // Always display Transport's active special keybind (Mole Burrow [N/P] or Smoke [G]) right in the inspector!
-                    let trn_sp = match def.special {
-                        SpecialKind::Subterranean => {
-                            if s.u_sub_depth[id] > 0 {
-                                ("[N/P] BURROWED -> PRESS TO SURFACE!".to_string(), 0xf59e0b)
-                            } else if s.u_special_cd[id] > 0 {
-                                (format!("[N/P] BURROW CD:{}S | F{}/S{}", (s.u_special_cd[id] + 19) / 20, def.front_armor, def.side_armor), 0x94a3b8)
-                            } else {
-                                (format!("[N/P] BURROW RDY | F{}/S{}", def.front_armor, def.side_armor), 0xfb923c)
-                            }
-                        }
-                        SpecialKind::Smoke => {
-                            if s.u_special_cd[id] > 0 {
-                                (format!("[G] SMOKE CD:{}S | F{}/S{} AM:{}", (s.u_special_cd[id] + 19) / 20, def.front_armor, def.side_armor, s.u_ammo[id]), 0x94a3b8)
-                            } else {
-                                (format!("[G] SMOKE (SH+G SELF) F{}/S{}", def.front_armor, def.side_armor), 0x67e8f9)
-                            }
-                        }
-                        _ => (format!("F{}/S{}/R{} AM:{} | [H] STEALTH", def.front_armor, def.side_armor, def.rear_armor, s.u_ammo[id]), 0xfacc15),
+                    // Display Transport's active special keybind (Mole Burrow [N/P] or Smoke [G]) directly from the Action Registry!
+                    let (trn_txt, trn_col) = if let Some(sp) = resolved_actions.iter().find(|a| a.category == ActionCategory::ActiveSpecial) {
+                        let c = if sp.ready || sp.active_or_armed { sp.fg_rgb } else { 0x94a3b8 };
+                        (format!("{} | F{}/S{}", sp.inspector_label, def.front_armor, def.side_armor), c)
+                    } else {
+                        (format!("F{}/S{}/R{} AM:{} | [H] STEALTH", def.front_armor, def.side_armor, def.rear_armor, s.u_ammo[id]), 0xfacc15)
                     };
-                    draw_text(&mut self.fb, fw, fh, ir.x + 7, ir.y + 55, &clip(trn_sp.0), trn_sp.1, 1);
+                    draw_text(&mut self.fb, fw, fh, ir.x + 7, ir.y + 55, &clip(trn_txt), trn_col, 1);
                 } else {
                     let l3 = if g_st > 0 {
                         format!("GARRISON RNG:{}PX | [E] EVAC", Simulation::unit_effective_range_px(s, id, 1))
@@ -7937,52 +7714,16 @@ impl PixelRenderer {
                     };
                     draw_text(&mut self.fb, fw, fh, ir.x + 7, ir.y + 42, &clip(l3), 0xfacc15, 1);
 
-                    // Context special hotkey line: ALWAYS shows the unit's active ability keybind & live cooldown/status!
+                    // Context special hotkey line: driven directly by `resolve_selection_actions`!
                     if s.u_stealth_mode[id] != 0 {
                         draw_text(&mut self.fb, fw, fh, ir.x + 7, ir.y + 55, &clip("[H] STEALTH: HIDDEN (0 AOC)".to_string()), 0xc4b5fd, 1);
-                    } else if def.special == SpecialKind::Jetpack {
-                        let txt = if s.u_special_cd[id] > 0 {
-                            format!("[J] JETPACK CD:{}S", (s.u_special_cd[id] + 19) / 20)
-                        } else {
-                            "[J] JETPACK LEAP READY [LMB]".to_string()
-                        };
-                        draw_text(&mut self.fb, fw, fh, ir.x + 7, ir.y + 55, &clip(txt), 0xfb923c, 1);
-                    } else if def.special == SpecialKind::Phase {
-                        let txt = if s.u_special_cd[id] > 0 {
-                            format!("[P] PHASE BLINK CD:{}S", (s.u_special_cd[id] + 19) / 20)
-                        } else {
-                            "[P] PHASE BLINK READY [LMB]".to_string()
-                        };
-                        draw_text(&mut self.fb, fw, fh, ir.x + 7, ir.y + 55, &clip(txt), 0x22d3ee, 1);
-                    } else if def.special == SpecialKind::Smoke {
-                        let txt = if s.u_special_cd[id] > 0 {
-                            format!("[G] SMOKE CD:{}S | [H] STEALTH", (s.u_special_cd[id] + 19) / 20)
-                        } else {
-                            "[G] POP SMOKE (SH+G SELF)".to_string()
-                        };
-                        draw_text(&mut self.fb, fw, fh, ir.x + 7, ir.y + 55, &clip(txt), 0x67e8f9, 1);
-                    } else if (def.traits & TRAIT_RADAR_AA) != 0 {
-                        let rdr_off = s.u_radar_off[id] != 0 || (s.u_order_flags[id] & FLAG_RADAR_OFF) != 0;
-                        let (rtxt, rcol) = if rdr_off {
-                            ("[R] RADAR: OFF (SEAD SAFE)", 0xf59e0b)
-                        } else {
-                            ("[R] RADAR: ON (SEAD VULN)", 0x22d3ee)
-                        };
-                        draw_text(&mut self.fb, fw, fh, ir.x + 7, ir.y + 55, &clip(rtxt.to_string()), rcol, 1);
-                    } else if (def.traits & TRAIT_INDIRECT_ARTY) != 0 {
-                        let atxt = if s.u_fire_pos_active[id] != 0 {
-                            "[B] BARRAGE ACTIVE | [X] STOP"
-                        } else {
-                            "[B] FIRE POS | [SH+B] SMOKE"
-                        };
-                        draw_text(&mut self.fb, fw, fh, ir.x + 7, ir.y + 55, &clip(atxt.to_string()), 0xf97316, 1);
-                    } else if (def.traits & TRAIT_SUBTERRANEAN) != 0 {
-                        let stxt = if s.u_sub_depth[id] > 0 {
-                            format!("[N/P] BURROWED ({}%) -> SURFACE", (s.u_sub_depth[id] as i32 * 5).min(100))
-                        } else {
-                            "[N/P] SUB-DRILL BURROW READY".to_string()
-                        };
-                        draw_text(&mut self.fb, fw, fh, ir.x + 7, ir.y + 55, &clip(stxt), 0xfb923c, 1);
+                    } else if let Some(act) = resolved_actions.iter().find(|a| {
+                        a.category == ActionCategory::ActiveSpecial
+                            || a.id == ActionId::RadarToggle
+                            || a.id == ActionId::FirePosHe
+                    }) {
+                        let c = if act.ready || act.active_or_armed { act.fg_rgb } else { 0x94a3b8 };
+                        draw_text(&mut self.fb, fw, fh, ir.x + 7, ir.y + 55, &clip(act.inspector_label.clone()), c, 1);
                     } else {
                         let (aff_lbl, aff_col, _) = affinity_badge(def.terrain_affinity);
                         let (chips, n_chips) = collect_trait_chips(def.traits);
@@ -8139,30 +7880,19 @@ impl PixelRenderer {
             self.fill_rect(cr.x, cr.y, cr.w, cr.h, if hov { 0x111a28 } else { 0x0a0e16 });
             self.stroke_rect(cr.x, cr.y, cr.w, cr.h, if hov { 0xfacc15 } else if !selected.is_empty() { 0x38bdf8 } else { 0x253247 });
             let cm = ((cr.w - 10) / 6).max(16) as usize;
-            if !selected.is_empty() {
-                let mut sp_keys: Vec<&str> = Vec::new();
-                let mut has_trn = false;
-                let mut has_gar = false;
-                let mut has_inf_brd = false;
-                let mut has_gnd = false;
-                for &u in selected {
-                    if u < MAX_UNITS && s.u_active[u] != 0 && s.u_team[u] == 0 {
-                        let d = &UNIT_DEFS[s.u_type[u] as usize];
-                        if !d.is_air { has_gnd = true; }
-                        match d.special {
-                            SpecialKind::Jetpack if !sp_keys.contains(&"J:JET") => sp_keys.push("J:JET"),
-                            SpecialKind::Phase if !sp_keys.contains(&"P:PHS") => sp_keys.push("P:PHS"),
-                            SpecialKind::Subterranean if !sp_keys.contains(&"N/P:DRL") => sp_keys.push("N/P:DRL"),
-                            SpecialKind::Smoke if !sp_keys.contains(&"G:SMK") => sp_keys.push("G:SMK"),
-                            _ => {}
-                        }
-                        if (d.traits & TRAIT_RADAR_AA) != 0 && !sp_keys.contains(&"R:RDR") { sp_keys.push("R:RDR"); }
-                        if (d.traits & TRAIT_INDIRECT_ARTY) != 0 && !sp_keys.contains(&"B:ART") { sp_keys.push("B:ART"); }
-                        if d.transport_cap > 0 { has_trn = true; }
-                        if s.u_garrison_bldg[u] >= 0 { has_gar = true; }
-                        if d.can_garrison && s.u_state[u] != STATE_GARRISONED { has_inf_brd = true; }
-                    }
-                }
+            if !resolved_actions.is_empty() {
+                let sp_keys: Vec<&str> = resolved_actions
+                    .iter()
+                    .filter(|a| {
+                        a.category == ActionCategory::ActiveSpecial
+                            || matches!(a.id, ActionId::RadarToggle | ActionId::FirePosHe)
+                    })
+                    .map(|a| a.short_key)
+                    .collect();
+                let has_gnd = resolved_actions.iter().any(|a| a.id == ActionId::StealthToggle);
+                let has_trn = resolved_actions.iter().any(|a| matches!(a.id, ActionId::UnloadNow | ActionId::UnloadAt));
+                let has_gar = resolved_actions.iter().any(|a| a.id == ActionId::Evacuate);
+                let has_brd = resolved_actions.iter().any(|a| a.id == ActionId::Board);
                 let l1 = if !sp_keys.is_empty() {
                     format!("SP: {}", sp_keys.join(" "))
                 } else if has_gnd {
@@ -8174,7 +7904,7 @@ impl PixelRenderer {
                     "U:DROP Y:AT L:BRD".to_string()
                 } else if has_gar {
                     "E:EVAC  H:STEALTH".to_string()
-                } else if has_inf_brd {
+                } else if has_brd {
                     "L:BOARD RMB:GARR".to_string()
                 } else {
                     "RMB-DRAG:FORM [T]".to_string()

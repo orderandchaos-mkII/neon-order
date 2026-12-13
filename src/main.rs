@@ -26,6 +26,7 @@ use winit::window::{Fullscreen, Window, WindowId};
 
 use neon_order::audio::synth::SfxId;
 use neon_order::audio::SoundEngine;
+use neon_order::engine::actions::{action_def, unit_supports_action, ActionId};
 use neon_order::engine::deck::ArmyDeck;
 use neon_order::engine::factions::{
     faction_transports, FACTION_AEGIS, FACTION_FERRUM, NUM_UNIT_TYPES,
@@ -763,7 +764,7 @@ fn run_dump_ui_shots(dir: &str) {
     sp_sel.insert(jmp_id);
     sp_sel.insert(phs_id);
     sp_sel.insert(ifv_id);
-    renderer.ability_mode = AbilityMode::Jetpack;
+    renderer.ability_mode = AbilityMode::Action(ActionId::Jetpack);
     renderer.mouse_world_x = 114 * TILE_PX;
     renderer.mouse_world_y = 116 * TILE_PX;
     renderer.render(&menu_s, &sp_sel, false, 1.0, audio_hud(), &disp);
@@ -1069,106 +1070,285 @@ impl App {
         );
     }
 
-    fn trigger_stealth_toggle(&mut self) -> bool {
+    /// Unified First-Class Action Trigger (handles both hotkey presses and HUD Action Pill clicks!).
+    fn trigger_action(&mut self, id: ActionId) -> bool {
+        if id == ActionId::ReverseToggle {
+            self.renderer.reverse_move_mode = !self.renderer.reverse_move_mode;
+            self.audio.play_ui(SfxId::UiSelect);
+            self.renderer.toast(
+                if self.renderer.reverse_move_mode { "REVERSE MOVE: ON (RMB TO REVERSE)" } else { "REVERSE MOVE: OFF" },
+                90,
+            );
+            return true;
+        }
         if self.session.mode != SessionMode::Live || self.session.state.winner != -1 {
             return false;
         }
         let s = &*self.session.state;
-        let ids: Vec<u16> = self.selected.iter()
-            .copied()
-            .filter(|&u| {
-                u < MAX_UNITS
-                    && s.u_active[u] != 0
-                    && s.u_team[u] == 0
-                    && !UNIT_DEFS[s.u_type[u] as usize].is_air
-            })
-            .map(|u| u as u16)
-            .collect();
-        if ids.is_empty() {
-            return false;
-        }
-        let any_off = ids.iter().any(|&id| s.u_stealth_mode[id as usize] == 0);
-        let n = ids.len();
-        self.session.enqueue_command(Command::toggle_stealth(0, ids, 0));
-        self.audio.play_ui(SfxId::UiSelect);
-        self.renderer.toast(
-            if any_off {
-                format!("STEALTH MODE ON ({} SQUAD(S)): HOLD FIRE & 0 INFLUENCE [H]", n)
-            } else {
-                format!("STEALTH MODE OFF ({} SQUAD(S)): WEAPONS FREE [H]", n)
-            },
-            115,
-        );
-        true
-    }
-
-    fn trigger_radar_toggle(&mut self) -> bool {
-        if self.session.mode != SessionMode::Live || self.session.state.winner != -1 {
-            return false;
-        }
-        let s = &*self.session.state;
-        let radar_ids: Vec<u16> = self.selected.iter()
-            .copied()
-            .filter(|&u| {
-                u < MAX_UNITS
-                    && s.u_active[u] != 0
-                    && s.u_team[u] == 0
-                    && (UNIT_DEFS[s.u_type[u] as usize].traits & TRAIT_RADAR_AA) != 0
-            })
-            .map(|u| u as u16)
-            .collect();
-        if radar_ids.is_empty() {
-            return false;
-        }
-        let n = radar_ids.len();
-        self.session.enqueue_command(Command::toggle_radar(0, radar_ids));
-        self.audio.play_ui(SfxId::UiSelect);
-        self.renderer.toast(format!("RADAR EMISSIONS TOGGLED ON {} AA UNIT(S) [R]", n), 110);
-        true
-    }
-
-    fn prime_fire_pos(&mut self, smoke: bool) -> bool {
-        if self.session.mode != SessionMode::Live || self.session.state.winner != -1 {
-            return false;
-        }
-        let s = &*self.session.state;
-        let has_arty = self.selected.iter().any(|&u| {
-            u < MAX_UNITS
-                && s.u_active[u] != 0
-                && s.u_team[u] == 0
-                && (UNIT_DEFS[s.u_type[u] as usize].traits & TRAIT_INDIRECT_ARTY) != 0
-        });
-        if !has_arty {
-            let mut found = None;
-            for i in 0..MAX_UNITS {
-                if s.u_active[i] != 0
-                    && s.u_team[i] == 0
-                    && (UNIT_DEFS[s.u_type[i] as usize].traits & TRAIT_INDIRECT_ARTY) != 0
-                {
-                    found = Some(i);
-                    break;
+        match id {
+            ActionId::StealthToggle => {
+                let ids: Vec<u16> = self.selected.iter()
+                    .copied()
+                    .filter(|&u| s.u_team[u] == 0 && unit_supports_action(s, u, id))
+                    .map(|u| u as u16)
+                    .collect();
+                if ids.is_empty() { return false; }
+                let any_off = ids.iter().any(|&uid| s.u_stealth_mode[uid as usize] == 0);
+                let n = ids.len();
+                self.session.enqueue_command(Command::action(0, id, ids, 0, 0, -1, 0));
+                self.audio.play_ui(SfxId::UiSelect);
+                self.renderer.toast(
+                    if any_off {
+                        format!("STEALTH MODE ON ({} SQUAD(S)): HOLD FIRE & 0 INFLUENCE [H]", n)
+                    } else {
+                        format!("STEALTH MODE OFF ({} SQUAD(S)): WEAPONS FREE [H]", n)
+                    },
+                    115,
+                );
+                true
+            }
+            ActionId::RadarToggle => {
+                let ids: Vec<u16> = self.selected.iter()
+                    .copied()
+                    .filter(|&u| s.u_team[u] == 0 && unit_supports_action(s, u, id))
+                    .map(|u| u as u16)
+                    .collect();
+                if ids.is_empty() { return false; }
+                let n = ids.len();
+                self.session.enqueue_command(Command::action(0, id, ids, 0, 0, -1, 0));
+                self.audio.play_ui(SfxId::UiSelect);
+                self.renderer.toast(format!("RADAR EMISSIONS TOGGLED ON {} AA UNIT(S) [R]", n), 110);
+                true
+            }
+            ActionId::UnloadNow => {
+                let mut cs: Vec<u16> = self.selected.iter()
+                    .copied()
+                    .filter(|&u| s.u_team[u] == 0 && unit_supports_action(s, u, id))
+                    .map(|u| u as u16)
+                    .collect();
+                if cs.is_empty() {
+                    for i in 0..MAX_UNITS {
+                        if s.u_active[i] != 0 && s.u_team[i] == 0 && unit_supports_action(s, i, id) {
+                            cs.push(i as u16);
+                            break;
+                        }
+                    }
+                }
+                if !cs.is_empty() {
+                    let n = cs.len();
+                    self.session.enqueue_command(Command::action(0, id, cs, 0, 0, -1, 0));
+                    self.audio.play_ui(SfxId::UiOrder);
+                    self.renderer.toast(format!("UNLOADING {} TRANSPORT(S)!", n), 90);
+                    true
+                } else {
+                    self.renderer.toast("NO LOADED TRANSPORTS TO UNLOAD", 80);
+                    false
                 }
             }
-            if let Some(id) = found {
-                self.selected.clear();
-                self.selected.insert(id);
-            } else {
-                self.audio.play_ui(SfxId::UiAlert);
-                self.renderer.toast("NO INDIRECT ARTILLERY ON FIELD FOR FIRE POS [B]", 110);
-                return false;
+            ActionId::Evacuate => {
+                let garr: Vec<u16> = self.selected.iter()
+                    .copied()
+                    .filter(|&u| s.u_team[u] == 0 && unit_supports_action(s, u, id))
+                    .map(|u| u as u16)
+                    .collect();
+                if garr.is_empty() { return false; }
+                self.session.enqueue_command(Command::action(0, id, garr, 0, 0, -1, 0));
+                self.audio.play_ui(SfxId::UiOrder);
+                true
+            }
+            ActionId::Stop => {
+                if self.selected.is_empty() { return false; }
+                let ids: Vec<u16> = self.selected.iter().map(|&u| u as u16).collect();
+                self.session.enqueue_command(Command::action(0, id, ids, 0, 0, -1, 0));
+                self.renderer.ability_mode = AbilityMode::None;
+                self.audio.play_ui(SfxId::UiOrder);
+                true
+            }
+            ActionId::Burrow => {
+                // If any selected Mole Drill-APC is already underground, surface it immediately!
+                let burrowed: Vec<u16> = self.selected.iter()
+                    .copied()
+                    .filter(|&u| s.u_team[u] == 0 && unit_supports_action(s, u, id) && s.u_sub_depth[u] > 0)
+                    .map(|u| u as u16)
+                    .collect();
+                if !burrowed.is_empty() {
+                    let x_fp = s.u_x[burrowed[0] as usize];
+                    let y_fp = s.u_y[burrowed[0] as usize];
+                    self.session.enqueue_command(Command::action(0, id, burrowed, x_fp, y_fp, -1, 0));
+                    self.renderer.ability_mode = AbilityMode::None;
+                    self.audio.play_ui(SfxId::UiOrder);
+                    self.renderer.toast("MOLE DRILL-APC SURFACING!", 100);
+                    return true;
+                }
+                self.arm_targeted_action(id)
+            }
+            ActionId::Smoke if self.is_shift_held() => {
+                let smokers: Vec<(u16, i32, i32)> = self.selected.iter()
+                    .copied()
+                    .filter(|&u| s.u_team[u] == 0 && unit_supports_action(s, u, id))
+                    .map(|u| (u as u16, s.u_x[u], s.u_y[u]))
+                    .collect();
+                if !smokers.is_empty() {
+                    for &(uid, x_fp, y_fp) in &smokers {
+                        self.session.enqueue_command(Command::action(0, id, vec![uid], x_fp, y_fp, -1, 0));
+                    }
+                    self.renderer.ability_mode = AbilityMode::None;
+                    self.audio.play_ui(SfxId::UiOrder);
+                    self.renderer.toast(format!("DEPLOYING SELF-SMOKE ({} UNIT(S))!", smokers.len()), 95);
+                    return true;
+                }
+                self.arm_targeted_action(id)
+            }
+            _ => self.arm_targeted_action(id),
+        }
+    }
+
+    fn arm_targeted_action(&mut self, id: ActionId) -> bool {
+        let ad = action_def(id);
+        let require_capable = matches!(
+            id,
+            ActionId::Jetpack
+                | ActionId::Phase
+                | ActionId::Burrow
+                | ActionId::Smoke
+                | ActionId::FirePosHe
+                | ActionId::FirePosSmoke
+        );
+        if require_capable || id == ActionId::UnloadAt {
+            let s = &*self.session.state;
+            let has_sel = self.selected.iter().any(|&u| s.u_team[u] == 0 && unit_supports_action(s, u, id));
+            if !has_sel {
+                let found = if id == ActionId::UnloadAt {
+                    (0..MAX_UNITS).find(|&i| s.u_active[i] != 0 && s.u_team[i] == 0 && s.u_passenger_cnt[i] > 0)
+                } else {
+                    (0..MAX_UNITS).find(|&i| {
+                        s.u_active[i] != 0
+                            && s.u_team[i] == 0
+                            && s.u_state[i] != STATE_EMBARKED
+                            && unit_supports_action(s, i, id)
+                    })
+                };
+                if let Some(u) = found {
+                    self.selected.clear();
+                    self.selected.insert(u);
+                } else if require_capable {
+                    self.audio.play_ui(SfxId::UiAlert);
+                    self.renderer.toast(format!("NO {} UNIT AVAILABLE", ad.label), 95);
+                    return false;
+                }
             }
         }
         self.audio.play_ui(SfxId::UiSelect);
-        self.renderer.ability_mode = AbilityMode::FirePos { smoke };
-        self.renderer.toast(
-            if smoke {
-                "ARTY SMOKE BARRAGE [SH+B] - LEFT-CLICK TARGET"
-            } else {
-                "ARTY FIRE POSITION [B] - LEFT-CLICK TARGET"
-            },
-            130,
-        );
+        self.renderer.ability_mode = AbilityMode::Action(id);
+        self.renderer.toast(format!("{} - {}", ad.label, ad.cursor_label), 120);
         true
+    }
+
+    /// Unified LMB target execution for any armed `AbilityMode::Action(id)`!
+    fn execute_targeted_action(&mut self, id: ActionId, fx: i32, fy: i32, wx: i32, wy: i32) {
+        let x_fp = wx << FP_SHIFT;
+        let y_fp = wy << FP_SHIFT;
+        match id {
+            ActionId::Jetpack | ActionId::Phase | ActionId::Burrow | ActionId::Smoke => {
+                let s = &*self.session.state;
+                let matching: Vec<u16> = self.selected.iter()
+                    .copied()
+                    .filter(|&u| s.u_team[u] == 0 && unit_supports_action(s, u, id))
+                    .map(|u| u as u16)
+                    .collect();
+                if !matching.is_empty() {
+                    self.session.enqueue_command(Command::action(0, id, matching, x_fp, y_fp, -1, 0));
+                    self.audio.play_ui(SfxId::UiOrder);
+                }
+            }
+            ActionId::FirePosHe | ActionId::FirePosSmoke => {
+                let s = &*self.session.state;
+                let arty_ids: Vec<u16> = self.selected.iter()
+                    .copied()
+                    .filter(|&u| s.u_team[u] == 0 && unit_supports_action(s, u, id))
+                    .map(|u| u as u16)
+                    .collect();
+                if !arty_ids.is_empty() {
+                    self.session.enqueue_command(Command::action(0, id, arty_ids, x_fp, y_fp, -1, 0));
+                    self.audio.play_ui(SfxId::UiOrder);
+                    self.renderer.toast(
+                        if id == ActionId::FirePosSmoke { "ARTY SMOKE BARRAGE FIRED!" } else { "ARTY FIRE POSITION ORDERED!" },
+                        100,
+                    );
+                }
+            }
+            ActionId::AttackMove => {
+                let ids: Vec<u16> = self.selected.iter().map(|&u| u as u16).collect();
+                if !ids.is_empty() {
+                    let flags = 1 | ((self.active_formation & 7) << 2);
+                    self.session.enqueue_command(Command::move_formation(0, ids, x_fp, y_fp, -1, flags));
+                    self.audio.play_ui(SfxId::UiOrder);
+                }
+            }
+            ActionId::Board => {
+                let c = self.pick_unit_at_fb(fx, fy, Some(0));
+                if c >= 0 {
+                    let ci = c as usize;
+                    let td = &UNIT_DEFS[self.session.state.u_type[ci] as usize];
+                    if td.transport_cap > 0 {
+                        if self.session.state.u_passenger_cnt[ci] >= td.transport_cap {
+                            self.renderer.toast(format!("{} IS FULL ({}/{})", td.code, td.transport_cap, td.transport_cap), 90);
+                        } else {
+                            let inf: Vec<u16> = self.selected.iter()
+                                .copied()
+                                .filter(|&u| u != ci && self.session.state.u_active[u] != 0 && UNIT_DEFS[self.session.state.u_type[u] as usize].move_class == MOVE_INFANTRY)
+                                .map(|u| u as u16)
+                                .collect();
+                            if !inf.is_empty() {
+                                self.session.enqueue_command(Command::action(0, id, inf, 0, 0, c as i16, 0));
+                                self.audio.play_ui(SfxId::UiOrder);
+                                self.renderer.toast(format!("BOARDING {} ({}/{})", td.code, self.session.state.u_passenger_cnt[ci], td.transport_cap), 90);
+                            } else {
+                                self.renderer.toast("SELECT INFANTRY FIRST TO BOARD TRANSPORT!", 90);
+                            }
+                        }
+                    }
+                }
+            }
+            ActionId::UnloadAt => {
+                let s = &*self.session.state;
+                let mut transports: Vec<u16> = self.selected.iter()
+                    .copied()
+                    .filter(|&u| s.u_team[u] == 0 && unit_supports_action(s, u, ActionId::UnloadNow))
+                    .map(|u| u as u16)
+                    .collect();
+                if transports.is_empty() {
+                    transports = self.selected.iter()
+                        .copied()
+                        .filter(|&u| s.u_team[u] == 0 && unit_supports_action(s, u, ActionId::UnloadAt))
+                        .map(|u| u as u16)
+                        .collect();
+                }
+                if transports.is_empty() {
+                    for i in 0..MAX_UNITS {
+                        if s.u_active[i] != 0 && s.u_team[i] == 0 && s.u_passenger_cnt[i] > 0 {
+                            transports.push(i as u16);
+                            break;
+                        }
+                    }
+                }
+                if !transports.is_empty() {
+                    let bldg = s.building_at_world(wx, wy);
+                    let target_bldg = if bldg >= 0 && s.b_team[bldg as usize] != 1 { bldg } else { -1 };
+                    let is_dep = s.phase == PHASE_DEPLOY;
+                    self.session.enqueue_command(Command::action(0, id, transports, x_fp, y_fp, target_bldg, 0));
+                    self.audio.play_ui(SfxId::UiOrder);
+                    if is_dep {
+                        self.renderer.toast(if target_bldg >= 0 { "QUEUED OPENING DROP -> GARRISON!" } else { "QUEUED OPENING UNLOAD AT POSITION!" }, 110);
+                    } else {
+                        self.renderer.toast(if target_bldg >= 0 { "TRANSPORT: DRIVE & GARRISON BUILDING!" } else { "TRANSPORT: DRIVE & UNLOAD AT POSITION!" }, 110);
+                    }
+                } else {
+                    self.renderer.toast("NO TRANSPORT SELECTED FOR UNLOAD-AT!", 90);
+                }
+            }
+            _ => {}
+        }
     }
 
     fn dispatch_armory_action(&mut self, action: ArmoryAction) {
@@ -1449,174 +1629,6 @@ impl App {
             }
         }
         best
-    }
-
-    fn select_or_prime_special(&mut self, mode: AbilityMode, kind: SpecialKind, label: &str) {
-        let s = &*self.session.state;
-        let has = self.selected.iter().any(|&id| {
-            id < MAX_UNITS && s.u_active[id] != 0 && s.u_team[id] == 0 && UNIT_DEFS[s.u_type[id] as usize].special == kind
-        });
-        if !has {
-            let mut found = None;
-            for i in 0..MAX_UNITS {
-                if s.u_active[i] != 0
-                    && s.u_team[i] == 0
-                    && s.u_state[i] != STATE_EMBARKED
-                    && UNIT_DEFS[s.u_type[i] as usize].special == kind
-                {
-                    found = Some(i);
-                    break;
-                }
-            }
-            if let Some(u) = found {
-                self.selected.clear();
-                self.selected.insert(u);
-            } else {
-                self.renderer.toast(format!("NO {label} UNIT AVAILABLE"), 85);
-                return;
-            }
-        }
-        self.audio.play_ui(SfxId::UiSelect);
-        self.renderer.ability_mode = mode;
-        self.renderer.toast(format!("{label} READY - LEFT-CLICK TARGET"), 120);
-    }
-
-    /// Trigger Mole Subterranean Burrow / Instant Surface (`SpecialKind::Subterranean`) across any faction!
-    fn trigger_burrow_or_surface(&mut self) {
-        if self.session.mode != SessionMode::Live { return; }
-        let s = &*self.session.state;
-        let mut burrowed: Vec<u16> = Vec::new();
-        let mut has_sub = false;
-        for &id in &self.selected {
-            if id < MAX_UNITS && s.u_active[id] != 0 && s.u_team[id] == 0 && UNIT_DEFS[s.u_type[id] as usize].special == SpecialKind::Subterranean {
-                has_sub = true;
-                if s.u_sub_depth[id] > 0 {
-                    burrowed.push(id as u16);
-                }
-            }
-        }
-        if !burrowed.is_empty() {
-            let x_fp = s.u_x[burrowed[0] as usize];
-            let y_fp = s.u_y[burrowed[0] as usize];
-            self.session.enqueue_command(Command::special(0, burrowed, x_fp, y_fp));
-            self.renderer.ability_mode = AbilityMode::None;
-            self.audio.play_ui(SfxId::UiOrder);
-            self.renderer.toast("MOLE DRILL-APC SURFACING!", 100);
-            return;
-        }
-        if !has_sub {
-            self.select_or_prime_special(AbilityMode::Burrow, SpecialKind::Subterranean, "MOLE BURROW");
-        } else {
-            self.audio.play_ui(SfxId::UiSelect);
-            self.renderer.ability_mode = AbilityMode::Burrow;
-            self.renderer.toast("MOLE BURROW READY - CLICK OPEN SOIL TARGET", 120);
-        }
-    }
-
-    /// Smart `[P]` handler: triggers Mole Burrow/Surface when a Subterranean unit is selected,
-    /// otherwise primes Phase Blink (`NULL-SEC PHASE` / `MANTIS STALKERS`)!
-    fn trigger_phase_or_burrow(&mut self) {
-        let s = &*self.session.state;
-        let has_sub_sel = self.selected.iter().any(|&id| {
-            id < MAX_UNITS && s.u_active[id] != 0 && s.u_team[id] == 0 && UNIT_DEFS[s.u_type[id] as usize].special == SpecialKind::Subterranean
-        });
-        if has_sub_sel {
-            self.trigger_burrow_or_surface();
-            return;
-        }
-        let has_phase_any = (0..MAX_UNITS).any(|i| {
-            s.u_active[i] != 0 && s.u_team[i] == 0 && s.u_state[i] != STATE_EMBARKED && UNIT_DEFS[s.u_type[i] as usize].special == SpecialKind::Phase
-        });
-        if has_phase_any {
-            self.select_or_prime_special(AbilityMode::Phase, SpecialKind::Phase, "PHASE BLINK");
-        } else {
-            self.trigger_burrow_or_surface();
-        }
-    }
-
-    /// Trigger Smoke Launcher (`[G]` target click, OR `[Shift+G]` instant self-smoke on all ready selected Smoke units!).
-    fn trigger_smoke_action(&mut self, instant_self: bool) {
-        if instant_self && self.session.mode == SessionMode::Live {
-            let s = &*self.session.state;
-            let smokers: Vec<(u16, i32, i32)> = self.selected.iter()
-                .filter(|&&u| u < MAX_UNITS && s.u_active[u] != 0 && s.u_team[u] == 0 && UNIT_DEFS[s.u_type[u] as usize].special == SpecialKind::Smoke)
-                .map(|&u| (u as u16, s.u_x[u], s.u_y[u]))
-                .collect();
-            if !smokers.is_empty() {
-                for &(uid, x_fp, y_fp) in &smokers {
-                    self.session.enqueue_command(Command::special(0, vec![uid], x_fp, y_fp));
-                }
-                self.renderer.ability_mode = AbilityMode::None;
-                self.audio.play_ui(SfxId::UiOrder);
-                self.renderer.toast(format!("DEPLOYING SELF-SMOKE ({} UNIT(S))!", smokers.len()), 95);
-                return;
-            }
-        }
-        self.select_or_prime_special(AbilityMode::Smoke, SpecialKind::Smoke, "SMOKE");
-    }
-
-    fn trigger_unload_now(&mut self) {
-        if self.session.mode != SessionMode::Live { return; }
-        let s = &*self.session.state;
-        let mut cs: Vec<u16> = self.selected.iter()
-            .copied()
-            .filter(|&u| s.u_active[u] != 0 && s.u_passenger_cnt[u] > 0)
-            .map(|u| u as u16)
-            .collect();
-        if cs.is_empty() {
-            for i in 0..MAX_UNITS {
-                if s.u_active[i] != 0 && s.u_team[i] == 0 && s.u_passenger_cnt[i] > 0 {
-                    cs.push(i as u16);
-                    break;
-                }
-            }
-        }
-        if !cs.is_empty() {
-            let n = cs.len();
-            self.session.enqueue_command(Command::unload(0, cs));
-            self.audio.play_ui(SfxId::UiOrder);
-            self.renderer.toast(format!("UNLOADING {} TRANSPORT(S)!", n), 90);
-        } else {
-            self.renderer.toast("NO LOADED TRANSPORTS TO UNLOAD", 80);
-        }
-    }
-
-    fn trigger_unload_at_mode(&mut self) {
-        if self.session.mode != SessionMode::Live { return; }
-        let s = &*self.session.state;
-        let has_trans = self.selected.iter().any(|&u| s.u_active[u] != 0 && UNIT_DEFS[s.u_type[u] as usize].transport_cap > 0);
-        if !has_trans {
-            for i in 0..MAX_UNITS {
-                if s.u_active[i] != 0 && s.u_team[i] == 0 && s.u_passenger_cnt[i] > 0 {
-                    self.selected.clear();
-                    self.selected.insert(i);
-                    break;
-                }
-            }
-        }
-        self.renderer.ability_mode = AbilityMode::UnloadAt;
-        self.audio.play_ui(SfxId::UiSelect);
-        self.renderer.toast("UNLOAD AT POSITION - CLICK GROUND OR BUILDING!", 120);
-    }
-
-    fn trigger_evac_now(&mut self) {
-        if self.session.mode != SessionMode::Live || self.selected.is_empty() { return; }
-        let garr: Vec<u16> = self.selected.iter()
-            .filter(|&&u| self.session.state.u_garrison_bldg[u] >= 0)
-            .map(|&u| u as u16)
-            .collect();
-        if !garr.is_empty() {
-            self.session.enqueue_command(Command::evacuate(0, garr));
-            self.audio.play_ui(SfxId::UiOrder);
-        }
-    }
-
-    fn trigger_stop_now(&mut self) {
-        if self.session.mode != SessionMode::Live || self.selected.is_empty() { return; }
-        let ids: Vec<u16> = self.selected.iter().map(|&u| u as u16).collect();
-        self.session.enqueue_command(Command::stop(0, ids));
-        self.renderer.ability_mode = AbilityMode::None;
-        self.audio.play_ui(SfxId::UiOrder);
     }
 
     fn scrub_to_mouse(&mut self, fx: i32) {
@@ -2005,72 +2017,12 @@ impl App {
             self.audio.play_ui(SfxId::UiSelect);
             return true;
         }
-        // Context-Aware Unit Special Action, Stealth, Radar, Artillery, Transport & Order Pills!
-        if lay.btn_jetpack.w > 0 && lay.btn_jetpack.contains(fx, fy) {
-            self.select_or_prime_special(AbilityMode::Jetpack, SpecialKind::Jetpack, "JETPACK");
-            return true;
-        }
-        if lay.btn_phase.w > 0 && lay.btn_phase.contains(fx, fy) {
-            self.select_or_prime_special(AbilityMode::Phase, SpecialKind::Phase, "PHASE BLINK");
-            return true;
-        }
-        if lay.btn_burrow.w > 0 && lay.btn_burrow.contains(fx, fy) {
-            self.trigger_burrow_or_surface();
-            return true;
-        }
-        if lay.btn_smoke.w > 0 && lay.btn_smoke.contains(fx, fy) {
-            self.trigger_smoke_action(self.is_shift_held());
-            return true;
-        }
-        if lay.btn_stealth_toggle.w > 0 && lay.btn_stealth_toggle.contains(fx, fy) {
-            self.trigger_stealth_toggle();
-            return true;
-        }
-        if lay.btn_radar_toggle.w > 0 && lay.btn_radar_toggle.contains(fx, fy) {
-            self.trigger_radar_toggle();
-            return true;
-        }
-        if lay.btn_fire_pos.w > 0 && lay.btn_fire_pos.contains(fx, fy) {
-            self.prime_fire_pos(false);
-            return true;
-        }
-        if lay.btn_fire_smoke.w > 0 && lay.btn_fire_smoke.contains(fx, fy) {
-            self.prime_fire_pos(true);
-            return true;
-        }
-        if lay.btn_unload.w > 0 && lay.btn_unload.contains(fx, fy) {
-            self.trigger_unload_now();
-            return true;
-        }
-        if lay.btn_unload_at.w > 0 && lay.btn_unload_at.contains(fx, fy) {
-            self.trigger_unload_at_mode();
-            return true;
-        }
-        if lay.btn_board.w > 0 && lay.btn_board.contains(fx, fy) {
-            self.renderer.ability_mode = AbilityMode::Load;
-            self.audio.play_ui(SfxId::UiSelect);
-            self.renderer.toast("BOARD TRANSPORT - CLICK FRIENDLY IFV / APC", 100);
-            return true;
-        }
-        if lay.btn_evac.w > 0 && lay.btn_evac.contains(fx, fy) {
-            self.trigger_evac_now();
-            return true;
-        }
-        if lay.btn_atk_move.w > 0 && lay.btn_atk_move.contains(fx, fy) {
-            self.renderer.ability_mode = AbilityMode::AttackMove;
-            self.audio.play_ui(SfxId::UiSelect);
-            self.renderer.toast("ATTACK-MOVE READY - LEFT-CLICK TARGET", 90);
-            return true;
-        }
-        if lay.btn_rev_move.w > 0 && lay.btn_rev_move.contains(fx, fy) {
-            self.renderer.reverse_move_mode = !self.renderer.reverse_move_mode;
-            self.audio.play_ui(SfxId::UiSelect);
-            self.renderer.toast(if self.renderer.reverse_move_mode { "REVERSE MOVE: ON (RMB TO REVERSE)" } else { "REVERSE MOVE: OFF" }, 90);
-            return true;
-        }
-        if lay.btn_stop.w > 0 && lay.btn_stop.contains(fx, fy) {
-            self.trigger_stop_now();
-            return true;
+        // First-Class Data-Driven Action Pill Bar clicks!
+        for &(r, act_id) in &lay.action_pills[..lay.action_pill_cnt] {
+            if r.contains(fx, fy) {
+                self.trigger_action(act_id);
+                return true;
+            }
         }
         // 1-Click Regiment Platoon Wave Call-In Pill (`[+WAVE GRP X]`)
         if lay.btn_platoon_wave.w > 0 && lay.btn_platoon_wave.contains(fx, fy) {
@@ -2383,7 +2335,6 @@ impl ApplicationHandler for App {
                         if self.renderer.ability_mode != AbilityMode::None && self.session.mode == SessionMode::Live {
                             let x_fp = wx << FP_SHIFT;
                             let y_fp = wy << FP_SHIFT;
-                            let ids: Vec<u16> = self.selected.iter().map(|&u| u as u16).collect();
                             match self.renderer.ability_mode {
                                 AbilityMode::Spawn(ut) => {
                                     self.session.enqueue_command(Command::spawn(0, ut, x_fp, y_fp));
@@ -2401,108 +2352,8 @@ impl ApplicationHandler for App {
                                         120,
                                     );
                                 }
-                                AbilityMode::FirePos { smoke } => {
-                                    let arty_ids: Vec<u16> = self.selected.iter()
-                                        .copied()
-                                        .filter(|&u| {
-                                            u < MAX_UNITS
-                                                && self.session.state.u_active[u] != 0
-                                                && self.session.state.u_team[u] == 0
-                                                && (UNIT_DEFS[self.session.state.u_type[u] as usize].traits & TRAIT_INDIRECT_ARTY) != 0
-                                        })
-                                        .map(|u| u as u16)
-                                        .collect();
-                                    if !arty_ids.is_empty() {
-                                        self.session.enqueue_command(Command::fire_pos(0, arty_ids, x_fp, y_fp, smoke));
-                                        self.audio.play_ui(SfxId::UiOrder);
-                                        self.renderer.toast(
-                                            if smoke { "ARTY SMOKE BARRAGE FIRED!" } else { "ARTY FIRE POSITION ORDERED!" },
-                                            100,
-                                        );
-                                    }
-                                }
-                                AbilityMode::AttackMove => if !ids.is_empty() {
-                                    let flags = 1 | ((self.active_formation & 7) << 2);
-                                    self.session.enqueue_command(Command::move_formation(0, ids, x_fp, y_fp, -1, flags));
-                                    self.audio.play_ui(SfxId::UiOrder);
-                                },
-                                AbilityMode::Load => {
-                                    let c = self.pick_unit_at_fb(fx, fy, Some(0));
-                                    if c >= 0 {
-                                        let ci = c as usize;
-                                        let td = &UNIT_DEFS[self.session.state.u_type[ci] as usize];
-                                        if td.transport_cap > 0 {
-                                            if self.session.state.u_passenger_cnt[ci] >= td.transport_cap {
-                                                self.renderer.toast(format!("{} IS FULL ({}/{})", td.code, td.transport_cap, td.transport_cap), 90);
-                                            } else {
-                                                let inf: Vec<u16> = self.selected.iter()
-                                                    .copied()
-                                                    .filter(|&u| u != ci && self.session.state.u_active[u] != 0 && UNIT_DEFS[self.session.state.u_type[u] as usize].move_class == MOVE_INFANTRY)
-                                                    .map(|u| u as u16)
-                                                    .collect();
-                                                if !inf.is_empty() {
-                                                    self.session.enqueue_command(Command::load(0, inf, c as i16));
-                                                    self.audio.play_ui(SfxId::UiOrder);
-                                                    self.renderer.toast(format!("BOARDING {} ({}/{})", td.code, self.session.state.u_passenger_cnt[ci], td.transport_cap), 90);
-                                                } else {
-                                                    self.renderer.toast("SELECT INFANTRY FIRST TO BOARD TRANSPORT!", 90);
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                                AbilityMode::UnloadAt => {
-                                    let s = &*self.session.state;
-                                    let mut transports: Vec<u16> = self.selected.iter()
-                                        .copied()
-                                        .filter(|&u| s.u_active[u] != 0 && UNIT_DEFS[s.u_type[u] as usize].transport_cap > 0 && s.u_passenger_cnt[u] > 0)
-                                        .map(|u| u as u16)
-                                        .collect();
-                                    if transports.is_empty() {
-                                        transports = self.selected.iter()
-                                            .copied()
-                                            .filter(|&u| s.u_active[u] != 0 && UNIT_DEFS[s.u_type[u] as usize].transport_cap > 0)
-                                            .map(|u| u as u16)
-                                            .collect();
-                                    }
-                                    if transports.is_empty() {
-                                        for i in 0..MAX_UNITS {
-                                            if s.u_active[i] != 0 && s.u_team[i] == 0 && s.u_passenger_cnt[i] > 0 {
-                                                transports.push(i as u16);
-                                                break;
-                                            }
-                                        }
-                                    }
-                                    if !transports.is_empty() {
-                                        let bldg = s.building_at_world(wx, wy);
-                                        let target_bldg = if bldg >= 0 && s.b_team[bldg as usize] != 1 { bldg } else { -1 };
-                                        let is_dep = s.phase == PHASE_DEPLOY;
-                                        self.session.enqueue_command(Command::unload_at(0, transports, x_fp, y_fp, target_bldg));
-                                        self.audio.play_ui(SfxId::UiOrder);
-                                        if is_dep {
-                                            self.renderer.toast(if target_bldg >= 0 { "QUEUED OPENING DROP -> GARRISON!" } else { "QUEUED OPENING UNLOAD AT POSITION!" }, 110);
-                                        } else {
-                                            self.renderer.toast(if target_bldg >= 0 { "TRANSPORT: DRIVE & GARRISON BUILDING!" } else { "TRANSPORT: DRIVE & UNLOAD AT POSITION!" }, 110);
-                                        }
-                                    } else {
-                                        self.renderer.toast("NO TRANSPORT SELECTED FOR UNLOAD-AT!", 90);
-                                    }
-                                }
-                                AbilityMode::Jetpack | AbilityMode::Phase | AbilityMode::Burrow | AbilityMode::Smoke => {
-                                    let kind = match self.renderer.ability_mode {
-                                        AbilityMode::Jetpack => SpecialKind::Jetpack,
-                                        AbilityMode::Phase => SpecialKind::Phase,
-                                        AbilityMode::Burrow => SpecialKind::Subterranean,
-                                        _ => SpecialKind::Smoke,
-                                    };
-                                    let matching: Vec<u16> = self.selected.iter()
-                                        .filter(|&&u| UNIT_DEFS[self.session.state.u_type[u] as usize].special == kind)
-                                        .map(|&u| u as u16)
-                                        .collect();
-                                    if !matching.is_empty() {
-                                        self.session.enqueue_command(Command::special(0, matching, x_fp, y_fp));
-                                        self.audio.play_ui(SfxId::UiOrder);
-                                    }
+                                AbilityMode::Action(act_id) => {
+                                    self.execute_targeted_action(act_id, fx, fy, wx, wy);
                                 }
                                 AbilityMode::None => {}
                             }
@@ -2775,10 +2626,10 @@ impl ApplicationHandler for App {
                             KeyCode::KeyC => self.renderer.show_los_tool = true,
                             KeyCode::KeyF => self.renderer.fog_of_war = !self.renderer.fog_of_war,
                             KeyCode::KeyH if !event.repeat => {
-                                self.trigger_stealth_toggle();
+                                self.trigger_action(ActionId::StealthToggle);
                             }
                             KeyCode::KeyR => {
-                                if !self.is_shift_held() && self.trigger_radar_toggle() {
+                                if !self.is_shift_held() && self.trigger_action(ActionId::RadarToggle) {
                                     // Handled: toggled selected Radar AA units!
                                 } else {
                                     self.renderer.rain_fx = !self.renderer.rain_fx;
@@ -2786,7 +2637,7 @@ impl ApplicationHandler for App {
                                 }
                             }
                             KeyCode::KeyB => {
-                                self.prime_fire_pos(self.is_shift_held());
+                                self.trigger_action(if self.is_shift_held() { ActionId::FirePosSmoke } else { ActionId::FirePosHe });
                             }
                             KeyCode::KeyM => {
                                 if self.is_shift_held() {
@@ -2800,28 +2651,33 @@ impl ApplicationHandler for App {
                             KeyCode::KeyT => self.cycle_formation(),
                             KeyCode::KeyZ if !event.repeat => {
                                 self.z_used_while_held = false;
-                                self.renderer.reverse_move_mode = !self.renderer.reverse_move_mode;
-                                self.audio.play_ui(SfxId::UiSelect);
-                                self.renderer.toast(if self.renderer.reverse_move_mode { "REVERSE MOVE: ON (RMB TO REVERSE)" } else { "REVERSE MOVE: OFF" }, 90);
+                                self.trigger_action(ActionId::ReverseToggle);
                             }
-                            KeyCode::KeyQ => {
-                                self.renderer.ability_mode = AbilityMode::AttackMove;
-                                self.audio.play_ui(SfxId::UiSelect);
-                                self.renderer.toast("ATTACK-MOVE READY - LEFT-CLICK TARGET", 90);
+                            KeyCode::KeyQ => { self.trigger_action(ActionId::AttackMove); }
+                            KeyCode::KeyJ => { self.trigger_action(ActionId::Jetpack); }
+                            KeyCode::KeyP => {
+                                let s = &*self.session.state;
+                                let act = if self.selected.iter().any(|&u| s.u_team[u] == 0 && unit_supports_action(s, u, ActionId::Burrow)) {
+                                    ActionId::Burrow
+                                } else if (0..MAX_UNITS).any(|i| {
+                                    s.u_active[i] != 0
+                                        && s.u_team[i] == 0
+                                        && s.u_state[i] != STATE_EMBARKED
+                                        && unit_supports_action(s, i, ActionId::Phase)
+                                }) {
+                                    ActionId::Phase
+                                } else {
+                                    ActionId::Burrow
+                                };
+                                self.trigger_action(act);
                             }
-                            KeyCode::KeyJ => self.select_or_prime_special(AbilityMode::Jetpack, SpecialKind::Jetpack, "JETPACK"),
-                            KeyCode::KeyP => self.trigger_phase_or_burrow(),
-                            KeyCode::KeyN => self.trigger_burrow_or_surface(),
-                            KeyCode::KeyG => self.trigger_smoke_action(self.is_shift_held()),
-                            KeyCode::KeyL => {
-                                self.renderer.ability_mode = AbilityMode::Load;
-                                self.audio.play_ui(SfxId::UiSelect);
-                                self.renderer.toast("BOARD TRANSPORT - CLICK FRIENDLY IFV / APC", 100);
-                            }
-                            KeyCode::KeyY => self.trigger_unload_at_mode(),
-                            KeyCode::KeyE => self.trigger_evac_now(),
-                            KeyCode::KeyU => self.trigger_unload_now(),
-                            KeyCode::KeyX => self.trigger_stop_now(),
+                            KeyCode::KeyN => { self.trigger_action(ActionId::Burrow); }
+                            KeyCode::KeyG => { self.trigger_action(ActionId::Smoke); }
+                            KeyCode::KeyL => { self.trigger_action(ActionId::Board); }
+                            KeyCode::KeyY => { self.trigger_action(ActionId::UnloadAt); }
+                            KeyCode::KeyE => { self.trigger_action(ActionId::Evacuate); }
+                            KeyCode::KeyU => { self.trigger_action(ActionId::UnloadNow); }
+                            KeyCode::KeyX => { self.trigger_action(ActionId::Stop); }
                             KeyCode::Escape => {
                                 if self.rmb_drag.is_some() {
                                     self.rmb_drag = None;
