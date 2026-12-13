@@ -151,9 +151,9 @@ impl IsoProp {
 pub struct SpriteAtlas {
     /// Core 11 AEGIS unit sheets (`0..11`, exact `UTYPE_BREACHER..UTYPE_APC` contract!)
     pub units: Vec<UnitSheet>,
-    /// All remaining bespoke `(faction, chassis_kind)` deduplicated sheets across all 92 units!
+    /// All remaining 81 bespoke per-unit sheets (`11..92`, ZERO sprite reuse across all 92 units!)
     pub extra_sheets: Vec<UnitSheet>,
-    /// Direct O(1) lookup from `unit_type` (`0..NUM_UNIT_TYPES`) -> sheet index (`0..11` in `units`, `11..` in `extra_sheets`)!
+    /// Direct O(1) lookup from `unit_type` (`0..NUM_UNIT_TYPES`) -> bespoke sheet index (`unit_sheet_map[ut] == ut as u16`)!
     pub unit_sheet_map: [u16; NUM_UNIT_TYPES],
     /// Unified cohesive multi-tile brutalist Blade Runner buildings cached by
     /// `(variant, stories, dmg_stage, bw_tiles, bh_tiles)` — zero internal voxel seams!
@@ -178,10 +178,10 @@ pub struct SpriteAtlas {
 
 #[derive(Clone, Copy)]
 struct UnitBakeSpec {
+    unit_id: u8,
     code: &'static str,
     name: &'static str,
     faction: u8,
-    chassis_kind: u8,
     body_kind: ModelKind,
     turret_kind: Option<ModelKind>,
     facings: usize,
@@ -196,8 +196,8 @@ struct UnitBakeSpec {
 
 const CORE_UNIT_COUNT: usize = 11;
 
-fn make_bake_spec(faction: u8, chassis_kind: u8, is_infantry: bool, code: &'static str, name: &'static str) -> UnitBakeSpec {
-    let (body_kind, turret_kind, facings, anim_frames, w, h, world_span, anchor_y_frac, render_scale, cast_shadow) = match chassis_kind {
+fn make_bake_spec(unit_id: u8, faction: u8, chassis_kind: u8, is_infantry: bool, code: &'static str, name: &'static str) -> UnitBakeSpec {
+    let (body_kind, turret_kind, facings, anim_frames, w, h, mut world_span, mut anchor_y_frac, render_scale, cast_shadow) = match chassis_kind {
         // ---- Infantry (0..=8): native >= 46x46, eff_h = h * render_scale in 14.0..=19.0 (< 20px 1F bldg!) ----
         CHASSIS_INF_LINE     => (ModelKind::InfLine,     None, 8, 6, 58, 58, 2.04, 0.78, 0.305, true),
         CHASSIS_INF_SHIELD   => (ModelKind::InfShield,   None, 8, 6, 58, 58, 1.98, 0.78, 0.310, true),
@@ -256,11 +256,44 @@ fn make_bake_spec(faction: u8, chassis_kind: u8, is_infantry: bool, code: &'stat
         _ => (ModelKind::InfLine, None, 8, 6, 58, 58, 2.04, 0.78, 0.305, true),
     };
 
+    // Per-unit canvas framing calibration so tall crowns, whips, Faraday cages, radar arrays,
+    // shields, pincers, long railguns & forward-swept wings ALWAYS have edge-touch=0!
+    match unit_id {
+        11 => { world_span = 3.92; anchor_y_frac = 0.79; } // CMDH Warden CMD Mech (tall crown + whips)
+        16 => { world_span = 2.54; anchor_y_frac = 0.80; } // PAC Pacifier Arc-Eng (tall Tesla prongs + arc-lance)
+        18 => { world_span = 2.40; anchor_y_frac = 0.78; } // REC Specter Commandos (hooded cape + suppressed carbine)
+        21 => { world_span = 3.64; anchor_y_frac = 0.78; } // SGM Bastion Siege-Mech (tower shield + rotary cannon)
+        25 => { world_span = 3.08; anchor_y_frac = 0.70; } // SMK Shroud Smoke-Rig (6 smoke tubes + aerosol drums)
+        26 => { world_span = 3.96; anchor_y_frac = 0.72; } // CBR Lance Counter-Batt (fire-finder radar + twin tubes)
+        32 => { world_span = 3.68; anchor_y_frac = 0.72; } // TCMD Foundry CMD Tank (twin radio masts + cupola beacon)
+        38 => { world_span = 2.48; anchor_y_frac = 0.78; } // FRN Furnace Thermobaric (dual back fuel tanks + flame tube)
+        39 => { world_span = 2.44; anchor_y_frac = 0.78; } // HMR Hammer AT-Crew (tripod + long ATGM tube)
+        41 => { world_span = 2.48; anchor_y_frac = 0.78; } // SAP Gantry Sappers (exo-apron + satchel + plasma lance)
+        48 => { world_span = 3.62; anchor_y_frac = 0.73; } // HND Hound Seismic GSR (rear pile-driver + radar mast)
+        50 => { world_span = 3.88; anchor_y_frac = 0.68; } // T80 Moloch-80U ERA (ERA + exhaust stacks + heavy gun)
+        56 => { world_span = 3.56; anchor_y_frac = 0.71; } // MLRS Brimstone 220 (8x8 truck + tilted 12-tube rack)
+        57 => { world_span = 3.66; anchor_y_frac = 0.70; } // TOS Smelter Rocket (MBT + front dozer + thermobaric block)
+        60 => { world_span = 3.62; anchor_y_frac = 0.74; } // JAM Static-Mill Jammer (spinning Faraday cage + Tesla spire)
+        63 => { world_span = 3.92; anchor_y_frac = 0.78; } // SCMD Sovereign Spider CV (dorsal spire-crown + orbiting halo)
+        65 => { world_span = 2.96; anchor_y_frac = 0.60; } // PDR Parasite Drop-Drone (4 quad-duct rotors + cargo pod)
+        72 => { world_span = 2.58; anchor_y_frac = 0.80; } // MRG Mirage Holo-EW (floating + orbiting holo-halo + ECM spine)
+        74 => { world_span = 3.18; anchor_y_frac = 0.67; } // SHD Shade Hover-IFV (long troop-bay hover-skiff)
+        75 => { world_span = 2.50; anchor_y_frac = 0.62; } // OWL Owl Whisper-Drone (wide forward-swept stealth wings)
+        77 => { world_span = 3.74; anchor_y_frac = 0.76; } // TACH Spider-Eye GSR (4-leg Tachikoma + huge eye-dome + whip)
+        78 => { world_span = 2.56; anchor_y_frac = 0.78; } // PHT Phantom Saboteurs (twin shoulder packs + rail-carbine)
+        79 => { world_span = 3.76; anchor_y_frac = 0.73; } // STK Stalker Tri-Leg TD (extra-long dorsal needle railgun)
+        81 => { world_span = 3.58; anchor_y_frac = 0.66; } // SCR Scorpion Hover-Tank (swept pincers + long rail-cannon)
+        82 => { world_span = 3.78; anchor_y_frac = 0.74; } // FLY Flayer Sonic Walker (massive parabolic sonic dish + fins)
+        84 => { world_span = 3.46; anchor_y_frac = 0.70; } // VNM Venom Toxin Arty (3 bio-toxic tanks + hooded mortar)
+        85 => { world_span = 3.68; anchor_y_frac = 0.72; } // SHK Shriek Panic-MLRS (splayed double-wing pods + siren horn)
+        _ => {}
+    }
+
     UnitBakeSpec {
+        unit_id,
         code,
         name,
         faction,
-        chassis_kind,
         body_kind,
         turret_kind,
         facings,
@@ -274,30 +307,23 @@ fn make_bake_spec(faction: u8, chassis_kind: u8, is_infantry: bool, code: &'stat
     }
 }
 
-/// Build the deduplicated sheet registry across all 92 `UNIT_DEFS`:
-///   - Slots `0..11`: Exact legacy Aegis core archetypes (`UTYPE_BREACHER..UTYPE_APC`)
-///   - Slots `11..N`: Every remaining unique `(faction, chassis_kind)` pair across all 3 factions!
+/// Build the 100% bespoke per-unit sheet registry across ALL 92 `UNIT_DEFS` (ZERO sprite reuse!):
+///   - Slots `0..11`: Exact legacy Aegis core archetypes (`UTYPE_BREACHER..UTYPE_APC`, in `units`)
+///   - Slots `11..92`: All remaining 81 bespoke per-unit sheets (in `extra_sheets`), `map[ut] == ut as u16`!
 fn build_sheet_specs() -> (Vec<UnitBakeSpec>, [u16; NUM_UNIT_TYPES]) {
-    let mut specs: Vec<UnitBakeSpec> = Vec::with_capacity(80);
+    let mut specs: Vec<UnitBakeSpec> = Vec::with_capacity(NUM_UNIT_TYPES);
     let mut map = [0u16; NUM_UNIT_TYPES];
 
-    // First 11 slots are ALWAYS exact 0..11 core AEGIS units!
-    for ut in 0..CORE_UNIT_COUNT {
-        let def = &UNIT_DEFS[ut];
-        specs.push(make_bake_spec(def.faction, def.chassis_kind, def.squad_size > 1, def.code, def.name));
+    for (ut, def) in UNIT_DEFS.iter().enumerate() {
+        specs.push(make_bake_spec(
+            ut as u8,
+            def.faction,
+            def.chassis_kind,
+            def.squad_size > 1,
+            def.code,
+            def.name,
+        ));
         map[ut] = ut as u16;
-    }
-
-    // Deduplicate all remaining 81 units by (faction, chassis_kind)!
-    for ut in CORE_UNIT_COUNT..NUM_UNIT_TYPES {
-        let def = &UNIT_DEFS[ut];
-        if let Some(existing) = specs.iter().position(|s| s.faction == def.faction && s.chassis_kind == def.chassis_kind) {
-            map[ut] = existing as u16;
-        } else {
-            let idx = specs.len();
-            specs.push(make_bake_spec(def.faction, def.chassis_kind, def.squad_size > 1, def.code, def.name));
-            map[ut] = idx as u16;
-        }
     }
 
     (specs, map)
@@ -355,7 +381,7 @@ fn bake_all_unit_sheets(specs: &[UnitBakeSpec], scale_hi: usize) -> Vec<UnitShee
                             for f in 0..spec.facings {
                                 let yaw = (f as f32) * TAU / (spec.facings as f32);
                                 let (f0, f1) = bake_iso_frame_pair(
-                                    spec.body_kind, spec.faction, yaw, anim as u8,
+                                    spec.body_kind, spec.faction, spec.unit_id, yaw, anim as u8,
                                     fw, fh, spec.world_span, spec.anchor_y_frac, spec.cast_shadow,
                                 );
                                 v0.push(f0.into());
@@ -373,7 +399,7 @@ fn bake_all_unit_sheets(specs: &[UnitBakeSpec], scale_hi: usize) -> Vec<UnitShee
                             for f in 0..spec.facings {
                                 let yaw = (f as f32) * TAU / (spec.facings as f32);
                                 let (f0, f1) = bake_iso_frame_pair(
-                                    tk, spec.faction, yaw, 0,
+                                    tk, spec.faction, spec.unit_id, yaw, 0,
                                     fw, fh, spec.world_span, spec.anchor_y_frac, false,
                                 );
                                 t0.push(f0.into());
@@ -443,7 +469,7 @@ fn bake_all_unit_sheets(specs: &[UnitBakeSpec], scale_hi: usize) -> Vec<UnitShee
         .collect()
 }
 
-const ATLAS_CACHE_MAGIC_V8: &[u8; 8] = b"NOA8_PAR";
+const ATLAS_CACHE_MAGIC_V9: &[u8; 8] = b"NOA9_PAR";
 
 fn atlas_cache_dir() -> Option<PathBuf> {
     if let Ok(xdg) = std::env::var("XDG_CACHE_HOME")
@@ -459,8 +485,8 @@ fn atlas_cache_dir() -> Option<PathBuf> {
     None
 }
 
-fn atlas_cache_path_v8() -> Option<PathBuf> {
-    Some(atlas_cache_dir()?.join("atlas_hires_v8_par.zlib"))
+fn atlas_cache_path_v9() -> Option<PathBuf> {
+    Some(atlas_cache_dir()?.join("atlas_hires_v9_par.zlib"))
 }
 
 fn read_u16_le(cur: &mut &[u8]) -> Option<u16> {
@@ -508,13 +534,13 @@ fn write_sprite(out: &mut Vec<u8>, sp: &Sprite) {
     }
 }
 
-/// Multi-core parallel block-compressed disk cache loader (`NOA8_PAR`):
+/// Multi-core parallel block-compressed disk cache loader (`NOA9_PAR`, 92 bespoke unit sheets):
 /// Decompresses all independent `(sheet, team, anim/turret)` zlib blocks + builds `row_bounds`
 /// simultaneously across all CPU cores!
-fn load_cached_units_v8(specs: &[UnitBakeSpec]) -> Option<Vec<UnitSheet>> {
-    let path = atlas_cache_path_v8()?;
+fn load_cached_units_v9(specs: &[UnitBakeSpec]) -> Option<Vec<UnitSheet>> {
+    let path = atlas_cache_path_v9()?;
     let data = fs::read(&path).ok()?;
-    if data.len() < 16 || &data[0..8] != ATLAS_CACHE_MAGIC_V8 { return None; }
+    if data.len() < 16 || &data[0..8] != ATLAS_CACHE_MAGIC_V9 { return None; }
     let mut cur = &data[8..];
     let sheet_cnt = read_u32_le(&mut cur)? as usize;
     if sheet_cnt != specs.len() { return None; }
@@ -649,9 +675,9 @@ fn load_cached_units_v8(specs: &[UnitBakeSpec]) -> Option<Vec<UnitSheet>> {
     Some(sheets)
 }
 
-/// Save parallel block-compressed `NOA8_PAR` cache across all CPU cores!
-fn save_cached_units_v8(sheets: &[UnitSheet]) {
-    let Some(path) = atlas_cache_path_v8() else { return; };
+/// Save parallel block-compressed `NOA9_PAR` cache across all CPU cores!
+fn save_cached_units_v9(sheets: &[UnitSheet]) {
+    let Some(path) = atlas_cache_path_v9() else { return; };
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
@@ -722,7 +748,7 @@ fn save_cached_units_v8(sheets: &[UnitSheet]) {
     }
 
     let mut out = Vec::with_capacity(16 + block_cnt * 12 + total_payload);
-    out.extend_from_slice(ATLAS_CACHE_MAGIC_V8);
+    out.extend_from_slice(ATLAS_CACHE_MAGIC_V9);
     out.extend_from_slice(&(sheets.len() as u32).to_le_bytes());
     out.extend_from_slice(&(block_cnt as u32).to_le_bytes());
     for slot in &ordered {
@@ -746,11 +772,11 @@ fn save_cached_units_v8(sheets: &[UnitSheet]) {
 
 fn load_or_bake_units(specs: &[UnitBakeSpec], scale_hi: usize) -> Vec<UnitSheet> {
     if scale_hi == 1 {
-        if let Some(cached) = load_cached_units_v8(specs) {
+        if let Some(cached) = load_cached_units_v9(specs) {
             return cached;
         }
         let baked = bake_all_unit_sheets(specs, 1);
-        save_cached_units_v8(&baked);
+        save_cached_units_v9(&baked);
         baked
     } else {
         bake_all_unit_sheets(specs, scale_hi)
@@ -764,7 +790,7 @@ impl Default for SpriteAtlas {
 }
 
 impl SpriteAtlas {
-    /// Load cached `NOA8_PAR` 33-chassis x 3-faction sprite atlas or parallel-bake & cache on first launch!
+    /// Load cached `NOA9_PAR` 92-bespoke-unit sprite atlas or parallel-bake & cache on first launch!
     pub fn new() -> Self {
         Self::new_with_scale(1)
     }
@@ -772,7 +798,7 @@ impl SpriteAtlas {
     pub fn new_with_scale(scale_hi: usize) -> Self {
         let n_threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 16);
 
-        // 1. Parallel-decompress `NOA8_PAR` (or cold-bake all unique (faction, chassis_kind) sheets)!
+        // 1. Parallel-decompress `NOA9_PAR` (or cold-bake all 92 bespoke per-unit sheets)!
         let (specs, unit_sheet_map) = build_sheet_specs();
         let mut all_sheets = load_or_bake_units(&specs, scale_hi);
         let extra_sheets = all_sheets.split_off(CORE_UNIT_COUNT);
@@ -925,7 +951,7 @@ impl SpriteAtlas {
         }
     }
 
-    /// Total deduplicated `(faction, chassis_kind)` unit sheets baked across all 92 units (`11` core + `extra_sheets`).
+    /// Total bespoke per-unit sheets baked across all 92 units (`11` core + `81` extra = `92` unique sheets!).
     #[inline]
     pub fn total_unit_sheets(&self) -> usize {
         self.units.len() + self.extra_sheets.len()
@@ -1210,6 +1236,315 @@ impl SpriteAtlas {
         self.write_silhouette_showcase(&format!("{out_dir}/silhouette_showcase.png"))?;
         count += 1;
         Ok(count)
+    }
+
+    /// Compute composite (body + optional turret) pixel silhouette XOR difference between two units
+    /// at the given heading (`0..256`), aligned cleanly on their `(anchor_x, anchor_y)` origins!
+    pub fn composite_silhouette_xor(&self, ut_a: u8, ut_b: u8, heading256: i16) -> usize {
+        let ba = self.get_body(0, ut_a, heading256, 0);
+        let ta = self.get_turret(0, ut_a, heading256);
+        let bb = self.get_body(0, ut_b, heading256, 0);
+        let tb = self.get_turret(0, ut_b, heading256);
+
+        let is_opaque = |sp: &Sprite, dx: i32, dy: i32| -> bool {
+            let x = sp.anchor_x + dx;
+            let y = sp.anchor_y + dy;
+            if x < 0 || y < 0 || x >= sp.w as i32 || y >= sp.h as i32 {
+                return false;
+            }
+            (sp.pixels[(y as usize) * sp.w + (x as usize)] & OPAQUE_FLAG) == OPAQUE_FLAG
+        };
+
+        let min_dx = -(ba.anchor_x.max(bb.anchor_x));
+        let max_dx = (ba.w as i32 - ba.anchor_x).max(bb.w as i32 - bb.anchor_x);
+        let min_dy = -(ba.anchor_y.max(bb.anchor_y));
+        let max_dy = (ba.h as i32 - ba.anchor_y).max(bb.h as i32 - bb.anchor_y);
+
+        let mut xor_diff = 0usize;
+        for dy in min_dy..max_dy {
+            for dx in min_dx..max_dx {
+                let oa = is_opaque(ba, dx, dy) || ta.is_some_and(|t| is_opaque(t, dx, dy));
+                let ob = is_opaque(bb, dx, dy) || tb.is_some_and(|t| is_opaque(t, dx, dy));
+                if oa != ob {
+                    xor_diff += 1;
+                }
+            }
+        }
+        xor_diff
+    }
+
+    /// Render a crisp full-window (`1280x720`) **15-Group Bespoke Variant Comparison Showcase PNG**
+    /// displaying ALL 35 units across the 15 previously-shared `(faction, chassis_kind)` groups side-by-side
+    /// (Row 0 = AEGIS 5 groups, Row 1 = FERRUM-9 5 groups, Row 2 = CHIMERA 5 groups) with live pairwise XOR metrics!
+    pub fn write_bespoke_variants_showcase(&self, path: &str) -> std::io::Result<()> {
+        let w = 1280usize;
+        let h = 720usize;
+        let mut buf = vec![0xff09_0e17u32; w * h];
+
+        // Header Banner (y = 0..44)
+        for py in 0..44 {
+            for px in 0..w {
+                buf[py * w + px] = if py == 43 { 0xff27_3850 } else { 0xff0f_1623 };
+            }
+        }
+        draw_text(
+            &mut buf, w, h, 12, 8,
+            &format!("NEON ORDER // 92 BESPOKE UNIT SHEETS ({} UNIQUE, ZERO REUSE) -- 15 PREVIOUSLY-SHARED GROUPS COMPARISON", self.total_unit_sheets()),
+            0xffe2_e8f0, 1,
+        );
+        draw_text(&mut buf, w, h, 12, 24, "ROW 1: AEGIS (5 GROUPS)", 0xff00_e5ff, 1);
+        draw_text(&mut buf, w, h, 186, 24, "ROW 2: FERRUM-9 (5 GROUPS)", 0xffff_6b1a, 1);
+        draw_text(&mut buf, w, h, 386, 24, "ROW 3: CHIMERA (5 GROUPS)", 0xffe6_19d1, 1);
+        draw_text(&mut buf, w, h, 594, 24, "3/4 SE PROFILE | ALL 35 UNITS BESPOKE 3D SDF SILHOUETTES | NOA9_PAR", 0xff94_a3b8, 1);
+
+        struct GroupDef<'a> {
+            faction: u8,
+            title: &'a str,
+            members: &'a [(u8, &'a str, &'a str)],
+        }
+
+        const ROW_AEGIS: [GroupDef<'static>; 5] = [
+            GroupDef {
+                faction: FACTION_AEGIS,
+                title: "ART_MORTAR",
+                members: &[
+                    (23, "WHISPER MRT", "OPEN BAY"),
+                    (25, "SHROUD SMK",  "6-TUBE+DRUM"),
+                ],
+            },
+            GroupDef {
+                faction: FACTION_AEGIS,
+                title: "ART_SPH",
+                members: &[
+                    (24, "VERDICT SPH", "155MM BOX"),
+                    (26, "LANCE CBR",   "RADAR+TWIN"),
+                ],
+            },
+            GroupDef {
+                faction: FACTION_AEGIS,
+                title: "INF_LINE",
+                members: &[
+                    (13, "PEACEKEEPER", "RIFLE LINE"),
+                    (18, "SPECTER REC", "NVG+CAPE"),
+                ],
+            },
+            GroupDef {
+                faction: FACTION_AEGIS,
+                title: "INF_SHIELD",
+                members: &[
+                    (0,  "ENFORCER BR", "RIOT SHIELD"),
+                    (16, "PACIFIER AC", "TESLA PRONG"),
+                ],
+            },
+            GroupDef {
+                faction: FACTION_AEGIS,
+                title: "MECH_STRIDER",
+                members: &[
+                    (7,  "VANGUARD MC", "TWIN RAIL"),
+                    (11, "WARDEN CMDH", "CROWN+WHIPS"),
+                    (21, "BASTION SGM", "TOWER SHLD"),
+                ],
+            },
+        ];
+
+        const ROW_FERRUM: [GroupDef<'static>; 5] = [
+            GroupDef {
+                faction: FACTION_FERRUM,
+                title: "ART_MLRS",
+                members: &[
+                    (56, "BRIMSTONE",   "8X8 12-TUBE"),
+                    (57, "SMELTER TOS", "DOZER+BOX"),
+                ],
+            },
+            GroupDef {
+                faction: FACTION_FERRUM,
+                title: "INF_ATGM",
+                members: &[
+                    (38, "FURNACE FRN", "TANKS+FLAME"),
+                    (39, "HAMMER HMR",  "TRIPOD ATGM"),
+                ],
+            },
+            GroupDef {
+                faction: FACTION_FERRUM,
+                title: "INF_LINE",
+                members: &[
+                    (35, "RIVET-HUSK",  "IRON SWARM"),
+                    (41, "GANTRY SAP",  "APRON+LANCE"),
+                ],
+            },
+            GroupDef {
+                faction: FACTION_FERRUM,
+                title: "VEH_EW",
+                members: &[
+                    (48, "HOUND HND",   "PILE-DRIVER"),
+                    (60, "STATIC JAM",  "FARADAY CG"),
+                ],
+            },
+            GroupDef {
+                faction: FACTION_FERRUM,
+                title: "VEH_MBT",
+                members: &[
+                    (32, "FOUNDRY CMD", "CUPOLA+MAST"),
+                    (49, "CRUSHER T72", "DOME+DRUMS"),
+                    (50, "MOLOCH T80U", "ERA+STACKS"),
+                ],
+            },
+        ];
+
+        const ROW_CHIMERA: [GroupDef<'static>; 5] = [
+            GroupDef {
+                faction: FACTION_CHIMERA,
+                title: "AIR_RECON",
+                members: &[
+                    (65, "PARASITE DR", "4-DUCT+POD"),
+                    (75, "OWL WHISPER", "FWD-SWEPT"),
+                ],
+            },
+            GroupDef {
+                faction: FACTION_CHIMERA,
+                title: "ART_MLRS",
+                members: &[
+                    (84, "VENOM TOXIN", "3-BIO TANKS"),
+                    (85, "SHRIEK MLRS", "SPLAYED POD"),
+                ],
+            },
+            GroupDef {
+                faction: FACTION_CHIMERA,
+                title: "VEH_HOVER",
+                members: &[
+                    (74, "SHADE IFV",   "TROOP BAY"),
+                    (81, "SCORPION HT", "PINCER BOW"),
+                ],
+            },
+            GroupDef {
+                faction: FACTION_CHIMERA,
+                title: "INF_PHASE",
+                members: &[
+                    (68, "MANTIS MNT",  "TWIN BLADE"),
+                    (72, "MIRAGE MRG",  "HOLO HALO"),
+                    (78, "PHANTOM PHT", "PODS+RAIL"),
+                ],
+            },
+            GroupDef {
+                faction: FACTION_CHIMERA,
+                title: "MECH_SPIDER",
+                members: &[
+                    (63, "SOVEREIGN",   "SPIRE+HALO"),
+                    (77, "SPIDER-EYE",  "EYE-DOME"),
+                    (79, "STALKER TD",  "NEEDLE RAIL"),
+                    (82, "FLAYER SNC",  "SONIC DISH"),
+                ],
+            },
+        ];
+
+        let rows: [&[GroupDef<'static>]; 3] = [&ROW_AEGIS, &ROW_FERRUM, &ROW_CHIMERA];
+        let faction_color = |fac: u8| -> u32 {
+            match fac {
+                FACTION_FERRUM => 0xffff_6b1a,
+                FACTION_CHIMERA => 0xffe6_19d1,
+                _ => 0xff00_e5ff,
+            }
+        };
+
+        let margin_x = 8usize;
+        let group_gap = 6usize;
+        let row_y0 = 50usize;
+        let row_h = 216usize;
+        let row_gap = 7usize;
+
+        for (ri, groups) in rows.iter().enumerate() {
+            let y0 = row_y0 + ri * (row_h + row_gap);
+            let total_units: usize = groups.iter().map(|g| g.members.len()).sum();
+            let avail_w = w - 2 * margin_x - (groups.len() - 1) * group_gap;
+            let mut cur_x = margin_x;
+
+            for (gi, grp) in groups.iter().enumerate() {
+                let n = grp.members.len();
+                let card_w = if gi == groups.len() - 1 {
+                    (w - margin_x).saturating_sub(cur_x)
+                } else {
+                    (avail_w * n) / total_units
+                };
+                let fcol = faction_color(grp.faction);
+
+                // Card background, border & 2px top faction stripe
+                for py in y0..(y0 + row_h) {
+                    for px in cur_x..(cur_x + card_w) {
+                        let bdr = px == cur_x || px == cur_x + card_w - 1 || py == y0 + row_h - 1;
+                        buf[py * w + px] = if py < y0 + 2 {
+                            fcol
+                        } else if bdr {
+                            0xff25_354d
+                        } else if py < y0 + 20 {
+                            0xff15_1f30
+                        } else {
+                            0xff10_1724
+                        };
+                    }
+                }
+
+                // Compute minimum pairwise composite XOR diff inside this group at 3/4 SE heading 0
+                let mut min_xor = usize::MAX;
+                for i in 0..n {
+                    for j in (i + 1)..n {
+                        let xd = self.composite_silhouette_xor(grp.members[i].0, grp.members[j].0, 0);
+                        if xd < min_xor {
+                            min_xor = xd;
+                        }
+                    }
+                }
+
+                draw_text(&mut buf, w, h, (cur_x + 6) as i32, (y0 + 7) as i32, grp.title, fcol, 1);
+                let xor_lbl = format!("XOR>={}", min_xor);
+                let xor_x = (cur_x + card_w).saturating_sub(xor_lbl.len() * 6 + 6);
+                draw_text(&mut buf, w, h, xor_x as i32, (y0 + 7) as i32, &xor_lbl, 0xff4a_de80, 1);
+
+                let slot_w = card_w / n;
+                for (mi, &(ut, short_name, cue_tag)) in grp.members.iter().enumerate() {
+                    let sx0 = cur_x + mi * slot_w;
+                    let sw = if mi == n - 1 { (cur_x + card_w) - sx0 } else { slot_w };
+
+                    // Subtle vertical divider between units in the same group
+                    if mi > 0 {
+                        for py in (y0 + 24)..(y0 + row_h - 6) {
+                            buf[py * w + sx0] = 0xff1d_293c;
+                        }
+                    }
+
+                    let def = &UNIT_DEFS[ut as usize];
+                    let body = self.get_body(0, ut, 0, 0);
+                    let max_sp = body.w.max(body.h) as f32;
+                    let max_draw = (sw.saturating_sub(6) as f32).min(126.0);
+                    let zoom = if def.squad_size > 1 {
+                        (max_draw / max_sp).clamp(1.20, 1.72)
+                    } else {
+                        (max_draw / max_sp).clamp(0.68, 1.08)
+                    };
+                    let cx = (sx0 + sw / 2) as i32;
+                    let cy = (y0 + if def.is_air { 94 } else if def.squad_size > 1 { 128 } else { 118 }) as i32;
+
+                    blit_argb_zoom(&mut buf, w, h, body, cx, cy, zoom, false);
+                    if let Some(tur) = self.get_turret(0, ut, 248) {
+                        blit_argb_zoom(&mut buf, w, h, tur, cx, cy, zoom, false);
+                    }
+
+                    // Bottom crisp 3-line unit identification (zero overlap, centered!)
+                    let id_code = format!("[{}] {}", ut, def.code);
+                    let id_x = sx0 + sw.saturating_sub(id_code.len() * 6) / 2;
+                    draw_text(&mut buf, w, h, id_x as i32, (y0 + row_h - 38) as i32, &id_code, 0xfff8_fafc, 1);
+
+                    let nm_x = sx0 + sw.saturating_sub(short_name.len() * 6) / 2;
+                    draw_text(&mut buf, w, h, nm_x as i32, (y0 + row_h - 26) as i32, short_name, 0xffcb_d5e1, 1);
+
+                    let cue_x = sx0 + sw.saturating_sub(cue_tag.len() * 6) / 2;
+                    draw_text(&mut buf, w, h, cue_x as i32, (y0 + row_h - 14) as i32, cue_tag, fcol, 1);
+                }
+
+                cur_x += card_w + group_gap;
+            }
+        }
+
+        write_argb_png(path, w, h, &buf)
     }
 
     /// Render a full-window (`1280x720`) 3-Faction Dota 2 Silhouette Showcase PNG displaying:
