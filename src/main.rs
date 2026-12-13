@@ -667,7 +667,7 @@ fn run_dump_ui_shots(dir: &str) {
     renderer.fog_of_war = true;
     let blue_deck = ArmyDeck::starter_deck(FACTION_AEGIS);
     let red_deck = ArmyDeck::starter_deck(FACTION_FERRUM);
-    menu_s.init_custom_match(0x51a7_c0de, 2, 0, blue_deck, red_deck);
+    menu_s.init_custom_match_with_diff(0x51a7_c0de, 2, 0, blue_deck, red_deck, AI_DIFF_HARD);
     for _ in 0..85 {
         menu_s.step_live();
         renderer.ingest_events(&menu_s.sim, &menu_s.state);
@@ -1195,13 +1195,19 @@ impl App {
         self.renderer.reverse_move_mode = false;
         self.renderer.active_formation = FORM_PRESERVE;
         let map_id = if mode == 0 { 0 } else { self.renderer.selected_map_id };
+        let ai_diff = self.renderer.selected_ai_diff;
         let seed = if mode == 0 { 0x51a7_c0de } else { (self.last_frame.elapsed().subsec_nanos() ^ 0x51a7_c0de) | 1 };
         if mode == 0 {
             self.session.init_new_match_on_map(seed, mode, map_id);
+            self.session.ai_difficulty = ai_diff;
+            self.session.state.ai_difficulty = ai_diff as i32;
+            if let Some(kf0) = self.session.keyframes.get_mut(&0) {
+                kf0.ai_difficulty = ai_diff as i32;
+            }
         } else {
             let blue_deck = self.renderer.armory.launch_deck_for(0);
             let red_deck = self.renderer.armory.launch_deck_for(1);
-            self.session.init_custom_match(seed, mode, map_id, blue_deck, red_deck);
+            self.session.init_custom_match_with_diff(seed, mode, map_id, blue_deck, red_deck, ai_diff);
         }
         self.renderer.show_armory = false;
         self.renderer.active_deck_tab = TAB_INF;
@@ -1471,6 +1477,17 @@ impl App {
                 self.renderer.armory.cycle_launch_army(1, 1);
                 self.audio.play_ui(SfxId::UiSelect);
                 return true;
+            }
+            for (di, r) in lay.launch_diff_btns.iter().enumerate() {
+                if r.contains(fx, fy) {
+                    self.renderer.selected_ai_diff = di as u8;
+                    self.audio.play_ui(SfxId::UiSelect);
+                    self.renderer.toast(
+                        format!("AI DIFFICULTY: {} ({}) — ZERO MAPHACK", AI_DIFF_NAMES[di], AI_DIFF_SUBS[di]),
+                        130,
+                    );
+                    return true;
+                }
             }
             let modes = [0, 2, 1, 3];
             for (i, r) in lay.launch_modes.iter().enumerate() {

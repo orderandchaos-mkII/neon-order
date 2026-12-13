@@ -1086,13 +1086,9 @@ impl SimState {
         let c_sec = spec.sectors[4];
         let b_e = spec.blue_entry;
         let r_e = spec.red_entry;
-        let is_blue_default_aegis = self.team_faction_id(0) == FACTION_AEGIS
-            && self.deck_card_cnt[0] == 28
-            && self.deck_unit[0][0] == 8
-            && self.deck_unit[0][4] == 13
-            && self.deck_unit[0][15] == 7;
-
-        if is_blue_default_aegis {
+        if self.deck_card_cnt[0] > 0 {
+            self.spawn_deck_starting_force(0, mode);
+        } else {
             let blue = [
                 // Home & Center Core (Main Deploy Belt around Alpha & Entry Highways)
                 (UTYPE_COMMAND, a_sec.x_tiles, a_sec.y_tiles, 2),
@@ -1114,7 +1110,6 @@ impl SimState {
             for (ut, x, y, v) in blue {
                 self.spawn_unit(0, ut, x * t, y * t, v);
             }
-            // Dedicated Blue Stryker APC Troop Carriers (1 loaded with 2x Breachers + 1 ready in South lane!)
             let b_apc1 = self.spawn_unit(0, UTYPE_APC, (a_sec.x_tiles + 6) * t, (a_sec.y_tiles - 5) * t, 1);
             let b_pass1 = self.spawn_unit(0, UTYPE_BREACHER, (a_sec.x_tiles + 6) * t, (a_sec.y_tiles - 5) * t, 1);
             let b_pass2 = self.spawn_unit(0, UTYPE_BREACHER, (a_sec.x_tiles + 6) * t, (a_sec.y_tiles - 5) * t, 1);
@@ -1123,8 +1118,6 @@ impl SimState {
                 if b_pass2 >= 0 { self.embark_unit(b_pass2 as usize, b_apc1 as usize); }
             }
             self.spawn_unit(0, UTYPE_APC, 47 * t, (b_e[2].1 + 4) * t, 1);
-        } else {
-            self.spawn_deck_starting_force(0, mode);
         }
 
         if self.deck_card_cnt[1] > 0 {

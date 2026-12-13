@@ -486,13 +486,22 @@ fn build_influence_and_blackboard(
     };
 
     // Flank lane = outer lane (0=North or 2=South) with HIGHEST Vulnerability & LOWEST Enemy Threat!
+    // Respect asymmetric map geometry: prefer securing our own near flank first rather than marching
+    // blindly across the map into the enemy's home sector lane!
+    let (near_f, _far_f) = near_far_flanks(s, home_sec);
     let north_flank_score = lane_vuln[0] * 3 - lane_enemy_threat[0] * 2
-        + if s.sec_owner[1] != team_i { 900 } else { 0 }
+        + if s.sec_owner[1] != team_i { 900 + if near_f == 1 { 360 } else { 0 } } else { 0 }
         + if pinning_lane == 0 { -1200 } else { 0 };
     let south_flank_score = lane_vuln[2] * 3 - lane_enemy_threat[2] * 2
-        + if s.sec_owner[3] != team_i { 900 } else { 0 }
+        + if s.sec_owner[3] != team_i { 900 + if near_f == 3 { 360 } else { 0 } } else { 0 }
         + if pinning_lane == 2 { -1200 } else { 0 };
-    let flank_lane = if north_flank_score >= south_flank_score { 0 } else { 2 };
+    let flank_lane = if north_flank_score > south_flank_score
+        || (north_flank_score == south_flank_score && near_f == 1)
+    {
+        0
+    } else {
+        2
+    };
 
     // 6. Pick Top Dark Scout Targets per Lateral Lane from `ScoutMap`!
     let mut scout_targets = [
@@ -593,7 +602,7 @@ fn build_influence_and_blackboard(
 
 #[inline]
 fn is_flanker_role(def: &UnitDef) -> bool {
-    if def.is_command || def.is_supply || def.is_air || is_indirect_arty(def) {
+    if def.is_command || def.is_supply || def.is_air || is_indirect_arty(def) || is_apc_carrier(def) {
         return false;
     }
     def.special == SpecialKind::Jetpack
@@ -1550,6 +1559,16 @@ impl AiBudget {
 }
 
 /// Deterministic target sector chooser for idle combat squads (role-generalized for all 92 units).
+#[inline]
+fn near_far_flanks(s: &SimState, home_sec: usize) -> (usize, usize) {
+    let secs = s.map_spec().sectors;
+    let hx = secs[home_sec].x_tiles;
+    let hy = secs[home_sec].y_tiles;
+    let d1 = (secs[1].x_tiles - hx).pow(2) + (secs[1].y_tiles - hy).pow(2);
+    let d3 = (secs[3].x_tiles - hx).pow(2) + (secs[3].y_tiles - hy).pow(2);
+    if d1 <= d3 { (1, 3) } else { (3, 1) }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn pick_idle_combat_sector(
     s: &mut SimState,
@@ -1562,6 +1581,7 @@ fn pick_idle_combat_sector(
     mid_all_owned: bool,
     home_under_threat: bool,
 ) -> usize {
+    let (near_f, far_f) = near_far_flanks(s, home_sec);
     if home_under_threat {
         home_sec
     } else if mid_all_owned && s.sec_owner[enemy_home] != team_i {
@@ -1569,10 +1589,10 @@ fn pick_idle_combat_sector(
     } else if owned_cnt >= 3 && s.sec_owner[enemy_home] != team_i {
         let rem_flank = if s.sec_owner[2] != team_i {
             Some(2)
-        } else if s.sec_owner[1] != team_i {
-            Some(1)
-        } else if s.sec_owner[3] != team_i {
-            Some(3)
+        } else if s.sec_owner[near_f] != team_i {
+            Some(near_f)
+        } else if s.sec_owner[far_f] != team_i {
+            Some(far_f)
         } else {
             None
         };
@@ -1583,21 +1603,21 @@ fn pick_idle_combat_sector(
     } else {
         let def = &UNIT_DEFS[ut as usize];
         if is_recon_inf(def) || def.special == SpecialKind::Jetpack || def.terrain_affinity == AFFINITY_WOODS {
-            if s.sec_owner[1] != team_i { 1 }
-            else if s.sec_owner[3] != team_i { 3 }
+            if s.sec_owner[near_f] != team_i { near_f }
+            else if s.sec_owner[far_f] != team_i { far_f }
             else if s.sec_owner[2] != team_i { 2 }
             else { enemy_home }
         } else if def.tab == TAB_ARM || is_combat_ifv(def) {
             if s.sec_owner[2] != team_i && s.rand_int(3) < 2 { 2 }
-            else if s.sec_owner[3] != team_i { 3 }
-            else if s.sec_owner[1] != team_i { 1 }
+            else if s.sec_owner[near_f] != team_i { near_f }
+            else if s.sec_owner[far_f] != team_i { far_f }
             else { enemy_home }
         } else if s.sec_owner[2] != team_i && s.rand_int(2) == 0 {
             2
-        } else if s.sec_owner[1] != team_i && s.rand_int(2) == 0 {
-            1
-        } else if s.sec_owner[3] != team_i {
-            3
+        } else if s.sec_owner[near_f] != team_i && s.rand_int(2) == 0 {
+            near_f
+        } else if s.sec_owner[far_f] != team_i {
+            far_f
         } else if s.sec_owner[2] != team_i {
             2
         } else {
@@ -2130,8 +2150,12 @@ pub fn run_team_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
             if def.tab != TAB_REC { continue; }
             let ux = s.u_x[i] >> FP_SHIFT;
             let uy = s.u_y[i] >> FP_SHIFT;
-            // Don't pull a recon sniper out of a good overlook if enemies are already spotted nearby!
+            // Don't pull a recon sniper out of a good overlook if enemies are already spotted nearby
+            // OR if a tall overwatch spire right beside them is available for `ai_step_sniper`!
             if nearest_from_list(s, &idx.spotted_enemies, ux, uy, 340).is_some() { continue; }
+            if def.can_garrison && find_best_tactical_building(s, &idx.open_bldgs, ux, uy, 340, true).is_some() {
+                continue;
+            }
 
             let lane = (i + cycle) % 3;
             let (sx, sy) = bb.scout_targets[lane];
@@ -2156,9 +2180,12 @@ pub fn run_team_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
     }
 
     // Pass S2: Choke-Point Anchor Squad — claim strategic bridges/fords/gates in interlocking cover!
+    // Skip anchoring mid-map chokes when all mid sectors are owned (push enemy home!) or force is tiny.
     if profile.allow_choke_anchors
         && !budget.exhausted()
         && !home_under_threat
+        && !(mid_all_owned && s.sec_owner[enemy_home] != team_i)
+        && front_cnt >= 4
         && let Some(ci) = bb.primary_choke
     {
         let choke = bb.chokes[ci];
@@ -2259,7 +2286,12 @@ pub fn run_team_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
     }
 
     // Pass S4: Flank & Out-Maneuver Strike Squad — sweep wide around weakest `VulnerabilityMap` flank!
-    if profile.allow_flanking && !budget.exhausted() && !home_under_threat {
+    // Skip outer mid-flank maneuvers once all mid sectors are owned so all combat forces push enemy home!
+    if profile.allow_flanking
+        && !budget.exhausted()
+        && !home_under_threat
+        && !(mid_all_owned && s.sec_owner[enemy_home] != team_i)
+    {
         let mut flank_squad: Vec<u16> = Vec::with_capacity(4);
         let mut f_anchor = (front_cx, front_cy);
         let mut first_nav_mc = MOVE_WHEEL;
@@ -3500,7 +3532,8 @@ fn pick_command_sector(
     friendly_near_enemy_home: i32,
 ) -> Option<usize> {
     let can_push_enemy_home = mid_all_owned || friendly_near_enemy_home > 0;
-    let order = [home_sec, 2, 1, 3, enemy_home];
+    let (near_f, far_f) = near_far_flanks(s, home_sec);
+    let order = [home_sec, near_f, 2, far_f, enemy_home];
 
     for &k in &order {
         if k == enemy_home && !can_push_enemy_home { continue; }

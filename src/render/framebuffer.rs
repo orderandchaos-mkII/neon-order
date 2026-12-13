@@ -337,6 +337,7 @@ pub struct UiLayout {
     pub launch_red_army_prev: Rect,
     pub launch_red_army_next: Rect,
     pub launch_red_army_box: Rect,
+    pub launch_diff_btns: [Rect; NUM_AI_DIFFS],
 
     // Full-Screen WARNO 50-AP Armory Designer Layout
     pub armory: ArmoryLayout,
@@ -655,14 +656,14 @@ impl UiLayout {
         // Pre-game Deploy Launch button centered top of viewport
         let btn_launch_battle = Rect::new((w - 376).max(16) / 2, map_y0 + 10, 376.min(w - 16), 28);
 
-        // Launch Overlay centered dynamically inside viewport (with Faction/Army Selectors + Armory CTA!)
+        // Launch Overlay centered dynamically inside viewport (with Faction/Army Selectors + AI Difficulty + Armory CTA!)
         let lcw = 816.min(w - 24);
-        let lch = 488.min(view_h - 12);
+        let lch = 532.min(view_h - 10);
         let lcx = (w - lcw) / 2;
         let lcy = map_y0 + (view_h - lch) / 2;
         let launch_card = Rect::new(lcx, lcy, lcw, lch);
 
-        let l_compact = lch < 440;
+        let l_compact = lch < 490;
         let launch_btn_video  = Rect::new(lcx + lcw - 88, lcy + 12, 74, 22);
         let launch_btn_keys   = Rect::new(launch_btn_video.x - 74, lcy + 12, 68, 22);
         let launch_btn_armory = Rect::new(launch_btn_keys.x - 134, lcy + 12, 128, 22);
@@ -678,7 +679,7 @@ impl UiLayout {
 
         // Side-by-side Blue Force & Red Force Faction + Saved Army panels
         let fac_y = if l_compact { map_y + map_h + 6 } else { map_y + map_h + 18 };
-        let fac_h = if l_compact { 86 } else { 116 };
+        let fac_h = if l_compact { 84 } else { 112 };
         let panel_w = (lcw - 44) / 2;
         let launch_blue_panel = Rect::new(lcx + 16, fac_y, panel_w, fac_h);
         let launch_red_panel  = Rect::new(lcx + 28 + panel_w, fac_y, panel_w, fac_h);
@@ -704,10 +705,22 @@ impl UiLayout {
         let (launch_red_fac_btns, launch_red_army_prev, launch_red_army_next, launch_red_army_box) =
             make_fac_controls(launch_red_panel);
 
-        let mode_y0 = if l_compact { fac_y + fac_h + 6 } else { fac_y + fac_h + 18 };
+        // AI Commander Difficulty Selector Strip (4 tiers: EASY | MEDIUM | HARD | BRUTAL)
+        let diff_y = if l_compact { fac_y + fac_h + 6 } else { fac_y + fac_h + 16 };
+        let diff_h = if l_compact { 22 } else { 30 };
+        let diff_gap = 6;
+        let diff_w = (lcw - 32 - diff_gap * 3) / 4;
+        let launch_diff_btns = [
+            Rect::new(lcx + 16, diff_y, diff_w, diff_h),
+            Rect::new(lcx + 16 + (diff_w + diff_gap), diff_y, diff_w, diff_h),
+            Rect::new(lcx + 16 + (diff_w + diff_gap) * 2, diff_y, diff_w, diff_h),
+            Rect::new(lcx + 16 + (diff_w + diff_gap) * 3, diff_y, lcx + lcw - 16 - (lcx + 16 + (diff_w + diff_gap) * 3), diff_h),
+        ];
+
+        let mode_y0 = if l_compact { diff_y + diff_h + 6 } else { diff_y + diff_h + 16 };
         let mode_gap = if l_compact { 6 } else { 10 };
         let footer_reserve = if l_compact { 26 } else { 42 };
-        let mh = (((lcy + lch - footer_reserve - mode_y0) - mode_gap) / 2).clamp(52, 90);
+        let mh = (((lcy + lch - footer_reserve - mode_y0) - mode_gap) / 2).clamp(50, 84);
         let mw = panel_w;
         let launch_modes = [
             Rect::new(lcx + 16, mode_y0, mw, mh),
@@ -777,6 +790,7 @@ impl UiLayout {
             launch_blue_fac_btns, launch_red_fac_btns,
             launch_blue_army_prev, launch_blue_army_next, launch_blue_army_box,
             launch_red_army_prev, launch_red_army_next, launch_red_army_box,
+            launch_diff_btns,
             armory,
             video_card, video_res_btns, video_scale_btns, video_fit_btns,
             video_fullscreen_btn, video_edgepan_btn, video_close_btn,
@@ -1683,6 +1697,7 @@ pub struct PixelRenderer {
     cam_glide_target: Option<(f32, f32)>,
 
     pub selected_map_id: i32,
+    pub selected_ai_diff: u8,
     pub fog_of_war: bool,
     pub zone_fill_on: bool, // WARNO "Fill Command Zones with Colors" translucent tint + contested stripes!
     pub rain_fx: bool,
@@ -1794,6 +1809,7 @@ impl PixelRenderer {
             zoom_anchor_iso: None,
             cam_glide_target: None,
             selected_map_id: 0,
+            selected_ai_diff: AI_DIFF_MEDIUM,
             fog_of_war: true, // Authentic WARNO 3-state Fog of War ON by default (toggle w/ [F]!)
             zone_fill_on: true, // Authentic WARNO translucent Command Zone fill + diagonal contested stripes!
             rain_fx: true,    // Blade Runner diagonal acid-rain atmosphere pass
@@ -7251,6 +7267,21 @@ impl PixelRenderer {
             draw_text(&mut self.fb, fw, fh, cx + 2, 10, &eta_str, eta_col, 1);
             cx += (eta_str.len() as i32) * 6 + 2;
         }
+        // Compact AI Commander Difficulty pill in live Human-vs-AI Skirmish / Replay!
+        if fw >= 1120 && s.blue_ai == 0 {
+            let d_idx = (s.ai_difficulty.clamp(0, (NUM_AI_DIFFS - 1) as i32)) as usize;
+            let (d_lbl, d_col) = match d_idx as u8 {
+                AI_DIFF_EASY => ("AI:ESY", 0x4ade80),
+                AI_DIFF_MEDIUM => ("AI:MED", 0x38bdf8),
+                AI_DIFF_HARD => ("AI:HRD", 0xfacc15),
+                _ => ("AI:BRT", 0xf87171),
+            };
+            cx += 6;
+            self.fill_rect(cx, 6, 44, 16, 0x090d14);
+            self.stroke_rect(cx, 6, 44, 16, d_col);
+            draw_text_centered(&mut self.fb, fw, fh, cx + 22, 10, d_lbl, d_col, 1);
+            cx += 44;
+        }
         let left_end = cx + 8;
 
         // Cache 1 Hz SimState checksum so HUD never hashes 565 KB 60x/sec!
@@ -7733,7 +7764,7 @@ impl PixelRenderer {
         let fh = self.fb_h;
         self.fill_rect_alpha(0, lay.map_y0, fw as i32, lay.view_h, 0x05080e, 208);
         let card = lay.launch_card;
-        let compact = card.h < 440;
+        let compact = card.h < 490;
         self.fill_rect(card.x, card.y, card.w, card.h, 0x0c1321);
         self.stroke_rect(card.x, card.y, card.w, card.h, 0x22d3ee);
         self.stroke_rect(card.x + 2, card.y + 2, card.w - 4, card.h - 4, 0x164e63);
@@ -7810,18 +7841,95 @@ impl PixelRenderer {
             }
         }
 
-        // Section 3: Operation Modes (2x2)
+        // Section 3: AI Commander Difficulty (Throttled APM + Art-of-War Squad Playbook, Zero Cheats!)
         if !compact {
-            draw_text(&mut self.fb, fw, fh, card.x + 16, lay.launch_modes[0].y - 11, "3. LAUNCH OPERATION:", 0xfacc15, 1);
+            draw_text(
+                &mut self.fb,
+                fw,
+                fh,
+                card.x + 16,
+                lay.launch_diff_btns[0].y - 11,
+                "3. AI COMMANDER DIFFICULTY (ZERO MAPHACK — THROTTLED APM & SQUAD AI):",
+                0xfacc15,
+                1,
+            );
+        }
+        let diff_colors: [u32; NUM_AI_DIFFS] = [0x4ade80, 0x38bdf8, 0xfacc15, 0xf87171];
+        let diff_docs: [&str; NUM_AI_DIFFS] = ["BASIC LINE", "SQUADS+FLANK", "RAIDS+SMOKE", "ART OF WAR"];
+        for di in 0..NUM_AI_DIFFS {
+            let r = lay.launch_diff_btns[di];
+            let active = self.selected_ai_diff == di as u8;
+            let hover = r.contains(self.mouse_fb_x, self.mouse_fb_y);
+            let accent = diff_colors[di];
+            self.fill_rect(
+                r.x,
+                r.y,
+                r.w,
+                r.h,
+                if active { 0x13283c } else if hover { 0x162234 } else { 0x09101b },
+            );
+            self.stroke_rect(
+                r.x,
+                r.y,
+                r.w,
+                r.h,
+                if active { accent } else if hover { 0x94a3b8 } else { 0x26354d },
+            );
+            if active {
+                self.fill_rect(r.x + 1, r.y + 1, r.w - 2, 2, accent);
+            }
+            if r.h >= 28 {
+                draw_text_centered(
+                    &mut self.fb,
+                    fw,
+                    fh,
+                    r.x + r.w / 2,
+                    r.y + 6,
+                    AI_DIFF_NAMES[di],
+                    if active { accent } else { 0xe2e8f0 },
+                    1,
+                );
+                let sub = format!("{} | {}", AI_DIFF_SUBS[di], diff_docs[di]);
+                let max_sc = ((r.w - 10) / 6).max(10) as usize;
+                draw_text_centered(
+                    &mut self.fb,
+                    fw,
+                    fh,
+                    r.x + r.w / 2,
+                    r.y + 18,
+                    clip_str(&sub, max_sc),
+                    if active { 0xdce6f2 } else { 0x7c8ea6 },
+                    1,
+                );
+            } else {
+                let lbl = format!("{} ({})", AI_DIFF_NAMES[di], AI_DIFF_SUBS[di]);
+                let max_sc = ((r.w - 8) / 6).max(8) as usize;
+                draw_text_centered(
+                    &mut self.fb,
+                    fw,
+                    fh,
+                    r.x + r.w / 2,
+                    r.y + (r.h - 7) / 2,
+                    clip_str(&lbl, max_sc),
+                    if active { accent } else { 0xdce6f2 },
+                    1,
+                );
+            }
+        }
+
+        // Section 4: Operation Modes (2x2)
+        if !compact {
+            draw_text(&mut self.fb, fw, fh, card.x + 16, lay.launch_modes[0].y - 11, "4. LAUNCH OPERATION:", 0xfacc15, 1);
         }
         let b_code = FACTION_META[(blue_fac_id as usize) % NUM_LAUNCH_FACTIONS].code;
         let r_code = FACTION_META[(red_fac_id as usize) % NUM_LAUNCH_FACTIONS].code;
+        let d_name = AI_DIFF_NAMES[(self.selected_ai_diff as usize) % NUM_AI_DIFFS];
         let vs_desc = format!("{} VS {} ACROSS ALL 5 SECTORS!", b_code, r_code);
         let cards = [
-            ("GUIDED COMBINED-ARMS OP",    "1. OP FULDA SPRAWL",            "DRONE RECON, RIDGE VAULT [J],".to_string(),   "PHASE [P], APC/IFV DROPS, CAP +2".to_string()),
-            ("LIVE 3-LANE AI VS AI",       "2. AUTO-DEMO THEATER",          vs_desc,                                       "USES SELECTED BLUE & RED ARMIES!".to_string()),
-            ("PRE-BATTLE DEPLOY SETUP",    "3. CONQUEST SKIRMISH [DEPLOY]", format!("COMMAND {} VS {} AI!", b_code, r_code), "BELTS + DRAG FORMATIONS + 7-TAB HUD".to_string()),
-            ("WARNO-SCALE BENCHMARK",      "4. MEGA-BATTLE (300+)",         "300+ UNITS PUSHING ALL 3 LANES".to_string(),  "+ 64-VOICE LOCK-FREE SPATIAL AUDIO".to_string()),
+            ("GUIDED COMBINED-ARMS OP",    "1. OP FULDA SPRAWL",            "DRONE RECON, RIDGE VAULT [J],".to_string(),             "PHASE [P], APC/IFV DROPS, CAP +2".to_string()),
+            ("LIVE 3-LANE AI VS AI",       "2. AUTO-DEMO THEATER",          vs_desc,                                                 "USES SELECTED BLUE & RED ARMIES!".to_string()),
+            ("PRE-BATTLE DEPLOY SETUP",    "3. CONQUEST SKIRMISH [DEPLOY]", format!("COMMAND {} VS {} [{} AI]!", b_code, r_code, d_name), "BELTS + DRAG FORMATIONS + 7-TAB HUD".to_string()),
+            ("WARNO-SCALE BENCHMARK",      "4. MEGA-BATTLE (300+)",         "300+ UNITS PUSHING ALL 3 LANES".to_string(),            "+ 64-VOICE LOCK-FREE SPATIAL AUDIO".to_string()),
         ];
         for (i, (tag, title, d1, d2)) in cards.iter().enumerate() {
             let r = lay.launch_modes[i];

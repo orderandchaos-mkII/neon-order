@@ -2592,7 +2592,17 @@ fn test_22_sector_recapture_ai_final_zone_and_conquest_victory() {
         }
     }
     assert!(home_cv_left_alpha, "AI CV in already-owned sticky Alpha must leave to capture final unowned zone!");
-    assert!(mch_pushed_charlie, "AI assault Walker must push directly into enemy home zone Charlie (x={})!", ai_s.state.u_x[assault_mch] >> (FP_SHIFT + 4));
+    assert!(
+        mch_pushed_charlie,
+        "AI assault Walker must push directly into enemy home zone Charlie (tick={}, sec4={}, st={}, pos=({},{}), tgt=({},{}))!",
+        ai_s.state.tick,
+        ai_s.state.sec_owner[4],
+        ai_s.state.u_state[assault_mch],
+        ai_s.state.u_x[assault_mch] >> (FP_SHIFT + 4),
+        ai_s.state.u_y[assault_mch] >> (FP_SHIFT + 4),
+        ai_s.state.u_target_x[assault_mch] >> (FP_SHIFT + 4),
+        ai_s.state.u_target_y[assault_mch] >> (FP_SHIFT + 4),
+    );
     assert_eq!(ai_s.state.sec_owner[4], 0, "AI forward CV (x={}) must neutralize & capture final enemy home zone Charlie!", ai_s.state.u_x[fwd_cv] >> (FP_SHIFT + 4));
 
     // 4. Reaching `CONQUEST_WIN_VP` (2000) sets `winner != -1` AND cleanly freezes unit movement/combat in `step_tick`!
