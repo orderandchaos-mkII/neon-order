@@ -28,8 +28,13 @@ Native low-latency cyberpunk squad-tactics RTS inspired by **WARNO** operational
   3. **`BLACKOUT AIRFIELD // CANYON`** (`11 pts`: `A+1` · `N+2` · `B+4` · `S+3` · `C+1`) — Exposed diagonal NATO airfield runway & cross-taxiway centerpiece (`+4`), winding southern canyon river crossing (`+3`), perimeter expressways, and canyon terrace farmland.
   - Enforced **0-collision map geometry gate** in automated tests, plus authentic WARNO Conquest scoring (`2,000 VP`, Hunt-the-CV Command Zones, fixed `+30 REQ / 10s` income, paused Pre-Game Deploy belts).
 
-- **33 Dota-2-Silhouette SDF Archetypes × 3 Factions, Shadowcast FOW & Lock-Free Audio** ([src/render/](src/render/), [src/audio/](src/audio/)):
-  - All **92 units** baked via 33 unmistakable Dota 2 3D-to-pixel SDF chassis archetypes (`INF_OVERSEER`, `VEH_DRILL`, `MECH_QUAD`, `MECH_SPIDER`, `ART_MLRS`, `AA_RADAR`, `AA_SAM`, `AIR_SEAD`, `AIR_SWARM`, etc.) × 3 faction 70/20/10 material palettes (`72` unique sheets, parallel `NOA8_PAR` warm load `~190 ms`).
+- **Art-of-War Operational Squad AI & 4 Difficulty Tiers** ([src/engine/ai.rs](src/engine/ai.rs), [src/bin/balance_sim.rs](src/bin/balance_sim.rs)):
+  - **Studio-Grade Tactical Influence Maps & Shared Blackboard:** Deterministic integer 30×30 influence layers (`AllyPower`, `EnemyThreat`, `EnemyAA`, `VisionCov`, `LogisticsVal`, `StrategicVal` + derived `Tension`, `Vulnerability`, `ScoutMap`), live choke-point scanner (bridges, fords, sector gates), and 5 cohesive Squad Managers (**Recon Screen**, **Choke-Point Anchors**, **Logistics & Arty Raiders**, **Flank & Out-Maneuver Strike**, **Main Combined-Arms Assault Fist**) issuing grouped `CMD_MOVE_FORM` formations — **100% Fog-of-War honest with zero resource cheats**.
+  - **4 Throttled Difficulty Levels (`EASY` · `MEDIUM` · `HARD` · `BRUTAL`):** Selectable on the Launch Menu and embedded in `NOR4` binary replays, scaling both APM command budgets (`2 cmd / 3.0s` up to `6 cmd / 1.0s`) and unlocked tactical playbook depth.
+  - **Empirical Role-Purity Balance Telemetry (`balance_sim`):** Automated 32-check Role-Fitness Counter Matrix + 18-match 3-faction × 3-map tournament verifying asymmetric strengths without homogenizing fragile utility/scout roles.
+
+- **92 100%-Bespoke Unit Sprite Sheets (Zero Reuse), Shadowcast FOW & Lock-Free Audio** ([src/render/](src/render/), [src/audio/](src/audio/)):
+  - Every single one of the **92 units (`0..92`)** bakes its own bespoke 3D-to-pixel isometric SDF sprite sheet (`11` core + `81` extra = **`92` unique sheets, zero reuse**, parallel `NOA9_PAR` warm cache), combining 33 Dota-2-silhouette base archetypes with distinct per-unit weapons, radar dishes, crowns, dozer blades, bio-tanks, halo emitters, and 3 faction 70/20/10 material palettes.
   - Continuous Catmull-Rom roads, volumetric smoke & explosion lighting, zero-petal 8-octant shadowcast Fog of War (`~2.6–3.6 ms` @ 720p software rendering), and lock-free SPSC `cpal` audio engine (`64` spatial voices + reactive 118 BPM synthwave soundtrack).
 
 ## Build & Run
@@ -37,8 +42,10 @@ Native low-latency cyberpunk squad-tactics RTS inspired by **WARNO** operational
 ```bash
 cargo run --release                                            # Launch NEON ORDER
 cargo test --release --lib                                     # Run 11 library & WARNO RPS unit tests
-cargo test --release --test determinism -- --test-threads=1    # Run full 28-test determinism, RPS, Armory & silhouette suite
+cargo test --release --test determinism -- --test-threads=1    # Run full 30-test determinism, AI, balance & 92-sprite suite
+cargo run --release --bin balance_sim                          # Run 32-check Role-Fitness matrix + 18-match 3-faction tournament
 cargo run --release --bin audit_maps [out_dir]                 # Audit all 3 maps & export overview/closeup PNGs
+cargo run --release --bin bake_sprites -- --bespoke out.png    # Export all 15 previously-shared unit groups (92 bespoke sheets)
 cargo run --release --bin bake_sprites -- --showcase out.png   # Export 3-faction 33-chassis Dota 2 silhouette showcase
 cargo run --release -- --dump-ui-shots [out_dir]               # Headlessly render Launch, Armory, Picker & 7-Tab HUD PNGs
 cargo run --release --bin profile_perf                         # Run headless render + simulation latency benchmark
@@ -46,7 +53,7 @@ cargo run --release --bin profile_perf                         # Run headless re
 
 ## Controls
 
-- **Launch Menu & Armory:** Pick a theater (`FULDA SPRAWL` · `BLACK FOREST` · `BLACKOUT AIRFIELD`), select Blue & Red Rogue-AI factions and saved battlegroups, open **`[A] ARMORY`** to build/save 50-AP decks, or launch (`1` Operation · `2` Auto-Demo · `3` Conquest Skirmish w/ Deploy · `4` Mega-Battle 300+).
+- **Launch Menu & Armory:** Pick a theater (`FULDA SPRAWL` · `BLACK FOREST` · `BLACKOUT AIRFIELD`), select Blue & Red Rogue-AI factions and saved battlegroups, choose AI Commander Difficulty (`EASY` · `MEDIUM` · `HARD` · `BRUTAL`), open **`[A] ARMORY`** to build/save 50-AP decks, or launch any mode with your selected map & armies (`1` Conquest Skirmish w/ Deploy · `2` Instant Battle Live · `3` Auto-Demo Theater AI vs AI · `4` Mega-Battle 300+).
 - **Selection & Formations:** `LMB` / Drag-box select (double-click selects same class) · `1–0` Select control group (`Ctrl+1–0` assign) · `RMB` Move / Attack / Garrison / Board / Demolish (`RMB-Drag` oriented formation; `T` cycle formation shape) · `Q` Attack-Move · `Z` Reverse Move · `Alt+RMB` Fire Position / Force Demolish.
 - **Tactical Actions & 7-Tab Reinforcements:** `F1–F7` Open call-in tabs (`LOG`, `INF`, `REC`, `ARM`, `ART`, `AA/EW`, `VTL`) · `Alt+1–8` / Click unit cards to deploy from live availability pools · `R` Toggle Radar AA (SEAD evasion) · `B` / `Shift+B` Indirect Artillery HE / Smoke Fire Position · `J` Jetpack Leap · `P` Phase Blink / Mole Burrow · `G` Smoke · `U` Unload · `Y` Unload-at-Point · `L` Board · `E` Evacuate Building · `K` Keybind Reference.
 - **Camera, Video & Replay:** `Wheel` / `+` / `-` Smooth cursor-anchored zoom · `WASD` / Arrows / `MMB` Drag pan · `Home` Recenter · `C` LOS Preview · `F` Fog of War · `V` Video & Resolution settings · `F11` Borderless fullscreen · `M` Music · `Space` Pause / Launch Battle.

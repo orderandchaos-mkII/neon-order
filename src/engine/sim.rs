@@ -1700,18 +1700,39 @@ impl Simulation {
                 let per_side = if cmd.count > 0 { cmd.count as usize } else { 145 };
                 s.stress_mode = 1;
                 s.phase = PHASE_BATTLE;
-                let types: [u8; 14] = [0, 0, 0, 1, 2, 3, 4, 5, 6, 6, 7, 8, 9, 10];
+                let legacy_types: [u8; 14] = [0, 0, 0, 1, 2, 3, 4, 5, 6, 6, 7, 8, 9, 10];
                 let sectors = s.map_spec().sectors;
                 for side in 0..2u8 {
+                    let t_idx = side as usize;
+                    let card_cnt = (s.deck_card_cnt[t_idx].max(0) as usize).min(MAX_DECK_CARDS);
                     for _ in 0..per_side {
-                        let ut = types[s.rand_int(types.len() as i32) as usize];
+                        let (ut, vet) = if card_cnt > 0 {
+                            let slot = s.rand_int(card_cnt as i32) as usize;
+                            let base_ut = s.deck_unit[t_idx][slot];
+                            let trn = s.deck_trn[t_idx][slot];
+                            let pick_ut = if trn != NO_TRANSPORT
+                                && (trn as usize) < NUM_UNIT_TYPES
+                                && s.rand_int(4) == 0
+                            {
+                                trn
+                            } else if (base_ut as usize) < NUM_UNIT_TYPES {
+                                base_ut
+                            } else {
+                                legacy_types[0]
+                            };
+                            (pick_ut, s.deck_vet[t_idx][slot].min(3))
+                        } else {
+                            (
+                                legacy_types[s.rand_int(legacy_types.len() as i32) as usize],
+                                s.rand_int(3) as u8,
+                            )
+                        };
                         let tx = if side == 0 { 6 + s.rand_int(26) } else { (MAP_W as i32) - 32 + s.rand_int(26) } as usize;
                         let ty = (6 + s.rand_int((MAP_H as i32) - 12)) as usize;
                         let tt = s.tile_type[ty * MAP_W + tx];
                         if TERRAIN_PROPS[tt as usize].blocks_veh && UNIT_DEFS[ut as usize].move_class != MOVE_AIR_DRONE {
                             continue;
                         }
-                        let vet = s.rand_int(3) as u8;
                         let uid = s.spawn_unit(side, ut, ((tx as i32) * TILE_PX + 8) << FP_SHIFT, ((ty as i32) * TILE_PX + 8) << FP_SHIFT, vet);
                         if uid >= 0 {
                             let u = uid as usize;

@@ -1194,21 +1194,14 @@ impl App {
         self.renderer.show_keys_overlay = false;
         self.renderer.reverse_move_mode = false;
         self.renderer.active_formation = FORM_PRESERVE;
-        let map_id = if mode == 0 { 0 } else { self.renderer.selected_map_id };
+        let map_id = self.renderer.selected_map_id;
         let ai_diff = self.renderer.selected_ai_diff;
-        let seed = if mode == 0 { 0x51a7_c0de } else { (self.last_frame.elapsed().subsec_nanos() ^ 0x51a7_c0de) | 1 };
-        if mode == 0 {
-            self.session.init_new_match_on_map(seed, mode, map_id);
-            self.session.ai_difficulty = ai_diff;
-            self.session.state.ai_difficulty = ai_diff as i32;
-            if let Some(kf0) = self.session.keyframes.get_mut(&0) {
-                kf0.ai_difficulty = ai_diff as i32;
-            }
-        } else {
-            let blue_deck = self.renderer.armory.launch_deck_for(0);
-            let red_deck = self.renderer.armory.launch_deck_for(1);
-            self.session.init_custom_match_with_diff(seed, mode, map_id, blue_deck, red_deck, ai_diff);
-        }
+        let seed = (self.last_frame.elapsed().subsec_nanos() ^ 0x51a7_c0de) | 1;
+        let blue_deck = self.renderer.armory.launch_deck_for(0);
+        let red_deck = self.renderer.armory.launch_deck_for(1);
+        let b_name = blue_deck.name.clone();
+        let r_name = red_deck.name.clone();
+        self.session.init_custom_match_with_diff(seed, mode, map_id, blue_deck, red_deck, ai_diff);
         self.renderer.show_armory = false;
         self.renderer.active_deck_tab = TAB_INF;
         self.speed = 1.0;
@@ -1219,13 +1212,9 @@ impl App {
             self.renderer.set_zoom_instant(fit);
             self.renderer.center_camera_on_world(WORLD_W_PX / 2, WORLD_H_PX / 2);
             self.renderer.fog_of_war = false;
-        } else if mode == 1 {
+        } else if mode == 1 || mode == 4 {
             self.renderer.set_zoom_instant(0.56);
             self.renderer.center_camera_on_world(68 * TILE_PX, 118 * TILE_PX);
-            self.renderer.fog_of_war = true;
-        } else if mode == 0 {
-            self.renderer.set_zoom_instant(0.95);
-            self.renderer.center_camera_on_world(92 * TILE_PX, 120 * TILE_PX);
             self.renderer.fog_of_war = true;
         } else {
             self.renderer.set_zoom_instant(0.58);
@@ -1236,19 +1225,15 @@ impl App {
         self.paused = false;
         self.renderer.show_launch_menu = false;
         self.renderer.show_video_menu = false;
-        self.renderer.show_objectives = mode == 0;
+        self.renderer.show_objectives = false;
         self.audio.play_ui(SfxId::UiSpawn);
 
         let mname = MAPS[(map_id as usize) % NUM_MAPS].code;
-        if mode == 0 {
-            let init_sel = [4usize, 5, 7, 9, 11, 12];
-            for id in init_sel { self.selected.insert(id); }
-            self.control_groups[0] = init_sel.to_vec();
-            self.renderer.toast("OP FULDA SPRAWL // CTRL+1-0:GROUPS | RMB-DRAG:FORM | K:KEYS", 220);
-        } else if mode == 2 {
-            self.renderer.toast(format!("{mname} // AUTO-DEMO AI VS AI ACROSS 3 LANES & 5 SECTORS"), 220);
+        let dname = AI_DIFF_NAMES[(ai_diff as usize) % NUM_AI_DIFFS];
+        if mode == 2 {
+            self.renderer.toast(format!("{mname} // AUTO-DEMO: {b_name} VS {r_name}"), 220);
         } else if mode == 3 {
-            self.renderer.toast(format!("{mname} // 300+ UNITS + SMOOTH ZOOM + 64-VOICE SPATIAL AUDIO"), 220);
+            self.renderer.toast(format!("{mname} // MEGA-BATTLE 300+: {b_name} VS {r_name}"), 220);
         } else {
             // Auto-assign Group 1 (Main Spearhead incl. Loaded APC!) & Group 2 (Forward Recon/Infiltrators)!
             let mut g1 = Vec::new();
@@ -1266,7 +1251,11 @@ impl App {
             }
             self.control_groups[0] = g1;
             self.control_groups[1] = g2;
-            self.renderer.toast(format!("{mname} // DEPLOY PHASE: RMB-DRAG FORM, SHIFT+RMB QUEUE, Y:DROP-AT, SPACE:GO!"), 260);
+            if mode == 4 {
+                self.renderer.toast(format!("{mname} // LIVE CONQUEST: {b_name} VS {r_name} [{dname} AI]!"), 240);
+            } else {
+                self.renderer.toast(format!("{mname} // DEPLOY PHASE [{dname} AI]: RMB-DRAG FORM, SPACE:LAUNCH!"), 260);
+            }
         }
         self.sync_renderer_groups();
     }
@@ -1489,7 +1478,7 @@ impl App {
                     return true;
                 }
             }
-            let modes = [0, 2, 1, 3];
+            let modes = [1, 4, 2, 3];
             for (i, r) in lay.launch_modes.iter().enumerate() {
                 if r.contains(fx, fy) {
                     self.start_mode(modes[i]);
@@ -2258,9 +2247,9 @@ impl ApplicationHandler for App {
                                     self.renderer.show_launch_menu = false;
                                     self.audio.play_ui(SfxId::UiSelect);
                                 }
-                                KeyCode::Digit1 => self.start_mode(0),
-                                KeyCode::Digit2 => self.start_mode(2),
-                                KeyCode::Digit3 => self.start_mode(1),
+                                KeyCode::Digit1 => self.start_mode(1),
+                                KeyCode::Digit2 => self.start_mode(4),
+                                KeyCode::Digit3 => self.start_mode(2),
                                 KeyCode::Digit4 => self.start_mode(3),
                                 KeyCode::Escape => event_loop.exit(),
                                 _ => {}

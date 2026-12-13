@@ -7849,7 +7849,7 @@ impl PixelRenderer {
                 fh,
                 card.x + 16,
                 lay.launch_diff_btns[0].y - 11,
-                "3. AI COMMANDER DIFFICULTY (ZERO MAPHACK — THROTTLED APM & SQUAD AI):",
+                "3. AI COMMANDER DIFFICULTY (ZERO MAPHACK - THROTTLED APM & SQUAD AI):",
                 0xfacc15,
                 1,
             );
@@ -7917,28 +7917,50 @@ impl PixelRenderer {
             }
         }
 
-        // Section 4: Operation Modes (2x2)
+        // Section 4: Operation Modes (2x2) — ALL 4 modes use selected Map, Blue Army, Red Army & AI Difficulty!
         if !compact {
-            draw_text(&mut self.fb, fw, fh, card.x + 16, lay.launch_modes[0].y - 11, "4. LAUNCH OPERATION:", 0xfacc15, 1);
+            draw_text(&mut self.fb, fw, fh, card.x + 16, lay.launch_modes[0].y - 11, "4. LAUNCH OPERATION (USES SELECTED MAP, ARMIES & AI DIFFICULTY):", 0xfacc15, 1);
         }
         let b_code = FACTION_META[(blue_fac_id as usize) % NUM_LAUNCH_FACTIONS].code;
         let r_code = FACTION_META[(red_fac_id as usize) % NUM_LAUNCH_FACTIONS].code;
         let d_name = AI_DIFF_NAMES[(self.selected_ai_diff as usize) % NUM_AI_DIFFS];
-        let vs_desc = format!("{} VS {} ACROSS ALL 5 SECTORS!", b_code, r_code);
+        let m_code = MAPS[(self.selected_map_id as usize) % NUM_MAPS].code;
+        let b_deck_short = clip_str(&blue_deck.name, 16);
+        let r_deck_short = clip_str(&red_deck.name, 16);
         let cards = [
-            ("GUIDED COMBINED-ARMS OP",    "1. OP FULDA SPRAWL",            "DRONE RECON, RIDGE VAULT [J],".to_string(),             "PHASE [P], APC/IFV DROPS, CAP +2".to_string()),
-            ("LIVE 3-LANE AI VS AI",       "2. AUTO-DEMO THEATER",          vs_desc,                                                 "USES SELECTED BLUE & RED ARMIES!".to_string()),
-            ("PRE-BATTLE DEPLOY SETUP",    "3. CONQUEST SKIRMISH [DEPLOY]", format!("COMMAND {} VS {} [{} AI]!", b_code, r_code, d_name), "BELTS + DRAG FORMATIONS + 7-TAB HUD".to_string()),
-            ("WARNO-SCALE BENCHMARK",      "4. MEGA-BATTLE (300+)",         "300+ UNITS PUSHING ALL 3 LANES".to_string(),            "+ 64-VOICE LOCK-FREE SPATIAL AUDIO".to_string()),
+            (
+                "WARNO PRE-BATTLE DEPLOY",
+                "1. CONQUEST SKIRMISH [DEPLOY]",
+                format!("COMMAND {} VS {} [{} AI]", b_deck_short, r_deck_short, d_name),
+                format!("PAUSED 650 REQ DEPLOY BELTS + FORMATIONS ON {}", m_code),
+            ),
+            (
+                "IMMEDIATE LIVE CONQUEST",
+                "2. INSTANT BATTLE (LIVE)",
+                format!("COMMAND {} VS {} [{} AI]", b_deck_short, r_deck_short, d_name),
+                format!("SKIP DEPLOY PHASE - JUMP STRAIGHT INTO {}", m_code),
+            ),
+            (
+                "LIVE 3-LANE AI VS AI SPECTATOR",
+                "3. AUTO-DEMO THEATER",
+                format!("{} VS {} ON {}", b_deck_short, r_deck_short, m_code),
+                "ART-OF-WAR SQUAD AI COMMANDS BOTH SELECTED ARMIES".to_string(),
+            ),
+            (
+                "300+ UNIT MASS THEATER CLASH",
+                "4. MEGA-BATTLE (300+)",
+                format!("MASS {} VS {} WAVES FROM SELECTED DECKS", b_code, r_code),
+                format!("300+ UNITS ON {} + 64-VOICE SPATIAL AUDIO", m_code),
+            ),
         ];
         for (i, (tag, title, d1, d2)) in cards.iter().enumerate() {
             let r = lay.launch_modes[i];
             let hover = r.contains(self.mouse_fb_x, self.mouse_fb_y);
-            let is_deploy_card = i == 2;
-            self.fill_rect(r.x, r.y, r.w, r.h, if hover { 0x132638 } else if is_deploy_card { 0x091915 } else { 0x0a101b });
-            self.stroke_rect(r.x, r.y, r.w, r.h, if hover { 0x22d3ee } else if is_deploy_card { 0x4ade80 } else { 0x26354d });
+            let is_primary_card = i == 0;
+            self.fill_rect(r.x, r.y, r.w, r.h, if hover { 0x132638 } else if is_primary_card { 0x091915 } else { 0x0a101b });
+            self.stroke_rect(r.x, r.y, r.w, r.h, if hover { 0x22d3ee } else if is_primary_card { 0x4ade80 } else { 0x26354d });
             let max_mc = ((r.w - 20) / 6).max(16) as usize;
-            draw_text(&mut self.fb, fw, fh, r.x + 10, r.y + 8, clip_str(tag, max_mc), if is_deploy_card { 0x4ade80 } else { 0xfacc15 }, 1);
+            draw_text(&mut self.fb, fw, fh, r.x + 10, r.y + 8, clip_str(tag, max_mc), if is_primary_card { 0x4ade80 } else { 0xfacc15 }, 1);
             draw_text_shadow(&mut self.fb, fw, fh, r.x + 10, r.y + 22, clip_str(title, max_mc), 0xffffff, 1);
             if r.h >= 68 {
                 draw_text(&mut self.fb, fw, fh, r.x + 10, r.y + 40, clip_str(d1, max_mc), 0x94a3b8, 1);
@@ -9395,13 +9417,30 @@ impl PixelRenderer {
         self.draw_stat_bar(tx, y, tw, "DMG / SUP", (def.damage as f32) / 120.0, 0xf87171, &dmg_txt, 0xfca5a5);
         y += 12;
 
-        // Range (including Min Range for indirect artillery)
+        // Range & Live Veterancy-Adjusted Accuracy (including Min Range for indirect artillery)
+        let vet_i = (display_vet as usize).min(3);
+        let eff_acc = if def.base_acc > 0 {
+            (def.base_acc + VET_ACC_ADD[vet_i]).min(99)
+        } else {
+            0
+        };
         let rng_txt = if def.min_range_px > 0 {
             format!("{}-{}PX", def.min_range_px, def.range_px)
+        } else if vet_i > 0 && def.base_acc > 0 {
+            format!("{}PX ACC:{}%(+{})", def.range_px, eff_acc, VET_ACC_ADD[vet_i])
         } else {
-            format!("{}PX ACC:{}%", def.range_px, def.base_acc)
+            format!("{}PX ACC:{}%", def.range_px, eff_acc)
         };
-        self.draw_stat_bar(tx, y, tw, "RANGE", (def.range_px as f32) / 1600.0, 0x22d3ee, &rng_txt, 0x67e8f9);
+        self.draw_stat_bar(
+            tx,
+            y,
+            tw,
+            "RANGE",
+            (def.range_px as f32) / 1600.0,
+            0x22d3ee,
+            &rng_txt,
+            if vet_i > 0 && def.base_acc > 0 && def.min_range_px == 0 { 0xfacc15 } else { 0x67e8f9 },
+        );
         y += 12;
 
         // Optics & Stealth (optics calibrated to WARNO 1500..5000m scale!)
@@ -9461,49 +9500,81 @@ impl PixelRenderer {
         let max_cp_lines = ((cp_h - 15) / 10).clamp(2, 3) as usize;
         self.draw_wrapped_text(cp_r.x + 6, cp_r.y + 15, cp_r.w - 12, 10, max_cp_lines, def.counterplay, 0xfde68a);
 
-        // Combat Specs & Special Ability sub-box (cleanly fills gap above card editor!)
+        // Combat Specs, Live Veterancy Modifiers & Special Ability sub-box (cleanly fills gap above card editor!)
         let sp_y = cp_r.y + cp_r.h + 5;
         let sp_h = ed_top - sp_y - 5;
         if sp_h >= 28 {
             self.fill_rect(tx, sp_y, tw, sp_h, 0x0b1220);
-            self.stroke_rect(tx, sp_y, tw, sp_h, 0x1e2c42);
-            let rld_ds = ((def.reload_ticks as i32 * 10) / (TICK_RATE as i32)).max(1);
+            self.stroke_rect(tx, sp_y, tw, sp_h, if vet_i > 0 { 0x334155 } else { 0x1e2c42 });
+            let eff_rld_ticks = if def.reload_ticks > 0 {
+                ((def.reload_ticks as i32 * VET_RELOAD_PCT[vet_i]) / 100).max(1)
+            } else {
+                0
+            };
+            let rld_ds = if eff_rld_ticks > 0 {
+                ((eff_rld_ticks * 10 + (TICK_RATE as i32 / 2)) / (TICK_RATE as i32)).max(1)
+            } else {
+                0
+            };
             let wpn_line = if def.splash_px > 0 {
                 format!("WPN:{} | RLD:{}.{}S | SPL:{}PX", dmg_family_label(def.dmg_family), rld_ds / 10, rld_ds % 10, def.splash_px)
             } else {
-                format!("WPN:{} | ACC:{}% | RLD:{}.{}S", dmg_family_label(def.dmg_family), def.base_acc, rld_ds / 10, rld_ds % 10)
+                format!("WPN:{} | ACC:{}% | RLD:{}.{}S", dmg_family_label(def.dmg_family), eff_acc, rld_ds / 10, rld_ds % 10)
             };
             let max_sc = ((tw - 10) / 6).max(16) as usize;
             draw_text(&mut self.fb, fw, fh, tx + 5, sp_y + 5, clip_str(&wpn_line, max_sc), 0x93c5fd, 1);
-            let spec_txt = if def.is_command {
-                "SPECIAL: SECTOR CAPTURE + LEADER AURA (+15%)"
-            } else if def.transport_cap > 0 {
-                if (def.traits & TRAIT_SUBTERRANEAN) != 0 {
-                    "SPECIAL: SUBTERRANEAN BURROW + INF TRANSPORT"
-                } else {
-                    "SPECIAL: ARMORED INFANTRY CARRIER [U/Y/L]"
-                }
-            } else if (def.traits & TRAIT_RADAR_AA) != 0 {
-                "SPECIAL: TOGGLEABLE RADAR AA [R] (SEAD TARGET)"
-            } else if (def.traits & TRAIT_INDIRECT_ARTY) != 0 {
-                "SPECIAL: INDIRECT BARRAGE [B] / SMOKE [SH+B]"
-            } else if def.is_supply {
-                "SPECIAL: REPAIRS HP & RESUPPLIES AMMO/ERA"
-            } else if def.is_jammer {
-                "SPECIAL: EW RADAR/OPTICS JAMMING BUBBLE"
+
+            let vet_line = if vet_i > 0 {
+                let rld_cut = 100 - VET_RELOAD_PCT[vet_i];
+                let sup_cut = 100 - VET_SUPP_TAKEN_PCT[vet_i];
+                let rec10 = (VET_REGEN_PER_TICK[vet_i] as i32 * 10) / 2;
+                format!(
+                    "VET {}{}: ACC+{}% RLD-{}% SUP-{}% REC {}.{}X",
+                    vet_i,
+                    vet_stars(vet_i as u8),
+                    VET_ACC_ADD[vet_i],
+                    rld_cut,
+                    sup_cut,
+                    rec10 / 10,
+                    rec10 % 10
+                )
             } else {
-                match def.special {
-                    SpecialKind::Jetpack => "SPECIAL: JETPACK RIDGE VAULT [J]",
-                    SpecialKind::Phase => "SPECIAL: PHASE-BLINK FLANK [P]",
-                    SpecialKind::Smoke => "SPECIAL: TACTICAL SMOKE LAUNCHER [G]",
-                    SpecialKind::Shock => "SPECIAL: CQB SHOCK BREACH (+SUPPRESSION)",
-                    SpecialKind::Sniper => "SPECIAL: RECON OVERWATCH & CORRECTED SHOT",
-                    SpecialKind::ReconAir => "SPECIAL: HIGH-ALTITUDE AIRBORNE RECON",
-                    SpecialKind::Strider => "SPECIAL: HEAVY BIPEDAL RIVER-WADING STRIDER",
-                    _ => "SPECIAL: COMBINED-ARMS LINE ELEMENT",
-                }
+                "ROOKIE V0: BASE COMBAT STATS (MAX CARD AVAIL)".to_string()
             };
-            draw_text(&mut self.fb, fw, fh, tx + 5, sp_y + 17, clip_str(spec_txt, max_sc), 0x67e8f9, 1);
+            let vet_col = if vet_i > 0 { 0xfacc15 } else { 0x94a3b8 };
+            draw_text(&mut self.fb, fw, fh, tx + 5, sp_y + 17, clip_str(&vet_line, max_sc), vet_col, 1);
+
+            if sp_h >= 40 {
+                let spec_txt = if def.is_command {
+                    "SPECIAL: SECTOR CAPTURE + LEADER AURA (+15%)"
+                } else if def.transport_cap > 0 {
+                    if (def.traits & TRAIT_SUBTERRANEAN) != 0 {
+                        "SPECIAL: SUBTERRANEAN BURROW + INF TRANSPORT"
+                    } else {
+                        "SPECIAL: ARMORED INFANTRY CARRIER [U/Y/L]"
+                    }
+                } else if (def.traits & TRAIT_RADAR_AA) != 0 {
+                    "SPECIAL: TOGGLEABLE RADAR AA [R] (SEAD TARGET)"
+                } else if (def.traits & TRAIT_INDIRECT_ARTY) != 0 {
+                    "SPECIAL: INDIRECT BARRAGE [B] / SMOKE [SH+B]"
+                } else if def.is_supply {
+                    "SPECIAL: REPAIRS HP & RESUPPLIES AMMO/ERA"
+                } else if def.is_jammer {
+                    "SPECIAL: EW RADAR/OPTICS JAMMING BUBBLE"
+                } else {
+                    match def.special {
+                        SpecialKind::Jetpack => "SPECIAL: JETPACK RIDGE VAULT [J]",
+                        SpecialKind::Phase => "SPECIAL: PHASE-BLINK FLANK [P]",
+                        SpecialKind::Smoke => "SPECIAL: TACTICAL SMOKE LAUNCHER [G]",
+                        SpecialKind::Shock => "SPECIAL: CQB SHOCK BREACH (+SUPPRESSION)",
+                        SpecialKind::Sniper => "SPECIAL: RECON OVERWATCH & CORRECTED SHOT",
+                        SpecialKind::ReconAir => "SPECIAL: HIGH-ALTITUDE AIRBORNE RECON",
+                        SpecialKind::Strider => "SPECIAL: HEAVY BIPEDAL RIVER-WADING STRIDER",
+                        _ => "SPECIAL: COMBINED-ARMS LINE ELEMENT",
+                    }
+                };
+                draw_text(&mut self.fb, fw, fh, tx + 5, sp_y + 29, clip_str(spec_txt, max_sc), 0x67e8f9, 1);
+            }
         }
 
         // F. Bottom Card Config Editor (when a deck card is selected and Picker is closed!)

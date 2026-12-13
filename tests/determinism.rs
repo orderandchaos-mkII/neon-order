@@ -3501,9 +3501,23 @@ fn test_28_ninety_two_units_dota2_silhouettes_and_armory_ui() {
         assert!((def.tab as usize) < NUM_TABS, "Invalid tab for {}", def.code);
     }
 
-    // 2. Verify all 92 units bake cleanly via atlas.unit_sheet(ut) with valid scale ratios & distinct Dota 2 silhouettes!
+    // 2. Verify all 92 units bake 92 100%-BESPOKE unique sprite sheets (ZERO sprite reuse!) with valid scale ratios & distinct Dota 2 silhouettes!
     let mut renderer = PixelRenderer::with_size(1280, 720);
+    assert_eq!(
+        renderer.atlas.total_unit_sheets(),
+        NUM_UNIT_TYPES,
+        "All 92 units MUST have bespoke unique sprite sheets (expected {}, got {})!",
+        NUM_UNIT_TYPES,
+        renderer.atlas.total_unit_sheets()
+    );
     for ut in 0..NUM_UNIT_TYPES as u8 {
+        assert_eq!(
+            renderer.atlas.unit_sheet_map[ut as usize],
+            ut as u16,
+            "Unit {} ({}) must map 1:1 to its own bespoke sheet!",
+            ut,
+            UNIT_DEFS[ut as usize].code
+        );
         let def = &UNIT_DEFS[ut as usize];
         let sheet = renderer.atlas.unit_sheet(ut);
         let sp = renderer.atlas.get_body(0, ut, 32, 0);
@@ -3527,24 +3541,44 @@ fn test_28_ninety_two_units_dota2_silhouettes_and_armory_ui() {
         }
     }
 
+    // Check genuine composite (body+turret) silhouette separation across all 15 previously-shared unit groups!
+    let bespoke_pairs: [(u8, u8, usize); 20] = [
+        (23, 25, 100), // MRT vs SMK
+        (24, 26, 100), // SPH vs CBR
+        (13, 18, 45),  // PKP vs REC
+        (0, 16, 45),   // BRC vs PAC
+        (7, 11, 100),  // MCH vs CMDH
+        (7, 21, 100),  // MCH vs SGM
+        (11, 21, 100), // CMDH vs SGM
+        (56, 57, 100), // MLRS vs TOS
+        (38, 39, 45),  // FRN vs HMR
+        (35, 41, 45),  // HSK vs SAP
+        (48, 60, 100), // HND vs JAM
+        (32, 49, 100), // TCMD vs T72
+        (49, 50, 100), // T72 vs T80
+        (65, 75, 100), // PDR vs OWL
+        (84, 85, 100), // VNM vs SHK
+        (74, 81, 100), // SHD vs SCR
+        (68, 72, 45),  // MNT vs MRG
+        (68, 78, 45),  // MNT vs PHT
+        (63, 77, 100), // SCMD vs TACH
+        (79, 82, 100), // STK vs FLY
+    ];
+    for &(ua, ub, min_xor) in &bespoke_pairs {
+        let xor_px = renderer.atlas.composite_silhouette_xor(ua, ub, 32);
+        assert!(
+            xor_px >= min_xor,
+            "Previously-shared pair {} vs {} silhouettes too similar (xor={xor_px} < {min_xor})!",
+            UNIT_DEFS[ua as usize].code,
+            UNIT_DEFS[ub as usize].code
+        );
+    }
+
     // Check genuine silhouette pixel separation across iconic Dota-2 archetypes (MBT vs MLRS vs Quad vs Spider vs Drill vs Radar-AA vs Crane)
     let iconic: [u8; 7] = [19, 56, 51, 79, 44, 27, 34];
     for i in 0..iconic.len() {
         for j in (i + 1)..iconic.len() {
-            let a = renderer.atlas.get_body(0, iconic[i], 32, 0);
-            let b = renderer.atlas.get_body(0, iconic[j], 32, 0);
-            let mut xor_diff = 0usize;
-            let mw = a.w.min(b.w);
-            let mh = a.h.min(b.h);
-            for y in 0..mh {
-                for x in 0..mw {
-                    let oa = (a.pixels[y * a.w + x] & OPAQUE_FLAG) != 0;
-                    let ob = (b.pixels[y * b.w + x] & OPAQUE_FLAG) != 0;
-                    if oa != ob {
-                        xor_diff += 1;
-                    }
-                }
-            }
+            let xor_diff = renderer.atlas.composite_silhouette_xor(iconic[i], iconic[j], 32);
             assert!(
                 xor_diff >= 120,
                 "Chassis {} and {} silhouettes too similar (xor_diff={xor_diff})!",
@@ -3554,7 +3588,7 @@ fn test_28_ninety_two_units_dota2_silhouettes_and_armory_ui() {
         }
     }
 
-    // 3. Headless render smoke test of Launch Menu, Armory Grid, Armory Picker & 7-Tab Battle HUD!
+    // 3. Headless render smoke test of Launch Menu (incl. 4 AI Difficulty buttons), Armory Grid, Armory Picker & 7-Tab Battle HUD!
     let sess = GameSession::new_on_map(0x2888, 1, 0);
     let disp = DisplaySettings { win_w: 1280, win_h: 720, ..DisplaySettings::default() };
     let sel = BTreeSet::new();
@@ -3564,6 +3598,19 @@ fn test_28_ninety_two_units_dota2_silhouettes_and_armory_ui() {
     renderer.show_armory = false;
     renderer.render(&sess, &sel, false, 1.0, AudioHudState::default(), &disp);
     assert!(count_nonzero(&renderer.fb) > 200_000, "Launch menu frame blank!");
+    let lc = renderer.layout.launch_card;
+    for di in 0..NUM_AI_DIFFS {
+        let b = renderer.layout.launch_diff_btns[di];
+        assert!(
+            b.w >= 120 && b.h >= 22 && b.x >= lc.x && b.x + b.w <= lc.x + lc.w && b.y >= lc.y && b.y + b.h <= lc.y + lc.h,
+            "Launch AI Difficulty button {di} out of card bounds: {:?}",
+            b
+        );
+        if di > 0 {
+            let prev = renderer.layout.launch_diff_btns[di - 1];
+            assert!(b.x > prev.x + prev.w, "Launch AI Difficulty buttons must not overlap!");
+        }
+    }
 
     renderer.show_launch_menu = false;
     renderer.show_armory = true;
@@ -3581,6 +3628,245 @@ fn test_28_ninety_two_units_dota2_silhouettes_and_armory_ui() {
     assert!(count_nonzero(&renderer.fb) > 200_000, "7-tab battle HUD frame blank!");
 
     println!(
-        "[PASS] Test 28: All 92 units (31 AEGIS / 31 FERRUM-9 / 30 CHIMERA), 33 Dota 2 silhouette separation, and Launch/Armory/Picker/7-Tab HUD renders verified!"
+        "[PASS] Test 28: All 92 bespoke unique unit sheets (0 reuse, all 15 previously-shared groups separated), AI Difficulty UI, and Launch/Armory/Picker/7-Tab HUD renders verified!"
     );
+}
+
+#[test]
+fn test_29_art_of_war_squad_ai_and_difficulty_throttling() {
+    use neon_order::engine::ai::ai_difficulty_profile_caps;
+    use neon_order::engine::deck::ArmyDeck;
+    use neon_order::engine::factions::{FACTION_AEGIS, FACTION_FERRUM};
+
+    let mut totals = [0u32; NUM_AI_DIFFS];
+    let mut max_per_cycle = [0u16; NUM_AI_DIFFS];
+    let mut lane_spread_hard = 0usize;
+
+    for diff in 0..NUM_AI_DIFFS as u8 {
+        let (_cycle_t, cap) = ai_difficulty_profile_caps(diff);
+        let mut skirm = GameSession::new_on_map(0x2900_0001, 1, 0);
+        skirm.init_custom_match_with_diff(
+            0x2900_0001,
+            1,
+            0,
+            ArmyDeck::starter_deck(FACTION_AEGIS),
+            ArmyDeck::starter_deck(FACTION_FERRUM),
+            diff,
+        );
+        skirm.sim.emit_visual_events = false;
+        assert_eq!(skirm.state.ai_difficulty, diff as i32);
+        assert_eq!(skirm.state.blue_ai, 0, "Skirmish must keep Blue manual so Red uses difficulty-throttled Human-vs-AI budget");
+
+        // Let Deploy AI finish, then launch battle and push Blue forces across all 3 lanes!
+        skirm.step_live();
+        skirm.step_live();
+        let specs = skirm.state.map_spec().sectors;
+        let mut b_all = Vec::new();
+        for u in 0..MAX_UNITS {
+            if skirm.state.u_active[u] != 0
+                && skirm.state.u_team[u] == 0
+                && skirm.state.u_state[u] != STATE_EMBARKED
+                && !UNIT_DEFS[skirm.state.u_type[u] as usize].is_command
+                && !UNIT_DEFS[skirm.state.u_type[u] as usize].is_supply
+            {
+                b_all.push(u as u16);
+            }
+        }
+        skirm.enqueue_command(Command::launch_battle());
+        skirm.enqueue_command(Command::move_units(
+            0,
+            b_all,
+            (specs[2].x_tiles * TILE_PX) << FP_SHIFT,
+            (specs[2].y_tiles * TILE_PX) << FP_SHIFT,
+            1,
+        ));
+
+        let before = skirm.sim.total_ai_cmds_issued[1];
+        for _ in 0..360 {
+            skirm.step_live();
+            let c = skirm.sim.last_ai_cmds_issued[1];
+            max_per_cycle[diff as usize] = max_per_cycle[diff as usize].max(c);
+            assert!(
+                c <= cap as u16,
+                "Difficulty {} exceeded per-cycle cap {} on tick {}: issued {}!",
+                AI_DIFF_NAMES[diff as usize],
+                cap,
+                skirm.state.tick,
+                c
+            );
+        }
+        totals[diff as usize] = skirm.sim.total_ai_cmds_issued[1] - before;
+        assert!(totals[diff as usize] > 0, "Difficulty {} must actively issue commands!", AI_DIFF_NAMES[diff as usize]);
+
+        if diff == AI_DIFF_HARD {
+            // Check Art-of-War multi-lane spatial usage: active Red units occupy >= 2 distinct lateral lanes!
+            let mut lanes = [false; 3];
+            for u in 0..MAX_UNITS {
+                if skirm.state.u_active[u] != 0 && skirm.state.u_team[u] == 1 && skirm.state.u_state[u] != STATE_EMBARKED {
+                    let y_t = skirm.state.u_y[u] >> (FP_SHIFT + 4);
+                    let lane = if y_t < 82 { 0 } else if y_t < 158 { 1 } else { 2 };
+                    lanes[lane] = true;
+                }
+            }
+            lane_spread_hard = lanes.iter().filter(|&&b| b).count();
+            assert!(lane_spread_hard >= 2, "HARD Art-of-War AI must utilize multiple lateral lanes (got {lane_spread_hard})!");
+
+            // Verify NOR4 binary replay preserves `ai_difficulty` and matches bit-for-bit!
+            let h_orig = skirm.state.checksum();
+            let bin = skirm.export_binary_replay();
+            let mut dec = GameSession::new_on_map(1, 0, 0);
+            let (et, _, h_dec, _) = dec.load_binary_replay(&bin).expect("decode NOR4 HARD AI replay");
+            assert_eq!(et, skirm.state.tick);
+            assert_eq!(dec.ai_difficulty, AI_DIFF_HARD);
+            assert_eq!(dec.state.ai_difficulty, AI_DIFF_HARD as i32);
+            assert_eq!(h_dec, h_orig, "NOR4 replay with HARD Art-of-War AI must match bit-for-bit!");
+            assert!(skirm.verify_determinism().ok, "HARD Art-of-War AI verify_determinism() failed!");
+        }
+    }
+
+    // Strictly monotonic difficulty scaling: EASY < MEDIUM < HARD < BRUTAL!
+    assert!(
+        totals[0] < totals[1] && totals[1] < totals[2] && totals[2] < totals[3],
+        "AI command throughput must strictly scale EASY < MEDIUM < HARD < BRUTAL (got {:?})!",
+        totals
+    );
+
+    println!(
+        "[PASS] Test 29: Art-of-War Squad AI & 4-Tier Difficulty Throttling verified! Totals(360t): EASY={} (max {}/2), MED={} (max {}/3), HARD={} (max {}/4, {} lanes), BRUTAL={} (max {}/6), NOR4 bit-exact!",
+        totals[0], max_per_cycle[0], totals[1], max_per_cycle[1],
+        totals[2], max_per_cycle[2], lane_spread_hard,
+        totals[3], max_per_cycle[3]
+    );
+}
+
+#[test]
+fn test_30_faction_role_fitness_and_asymmetric_balance() {
+    use neon_order::engine::sim::Simulation;
+    use neon_order::engine::state::SimState;
+
+    let setup_arena = |seed: u32, woods_west: bool| -> (Simulation, Box<SimState>) {
+        let mut sim = Simulation::new();
+        sim.emit_visual_events = false;
+        sim.enable_red_ai = false;
+        let mut s = SimState::new_boxed();
+        s.reset(seed, 0);
+        s.phase = PHASE_BATTLE;
+        s.blue_ai = 0;
+        s.tile_type.fill(TERRAIN_OPEN);
+        s.tile_elev.fill(1);
+        s.tile_bldg.fill(BLDG_NONE);
+        s.bldg_count = 0;
+        s.b_active.fill(0);
+        if woods_west {
+            for ty in 105..=135 {
+                for tx in 70..=85 {
+                    s.tile_type[ty * MAP_W + tx] = TERRAIN_DENSE_COVER;
+                }
+            }
+        }
+        s.terrain_ver += 1;
+        (sim, s)
+    };
+
+    // 1. Role Purity (Zero Homogenization): Scouts from ALL 3 factions remain fragile yet gain >= +120px unseen vision advantage!
+    for &(scout_ut, foe_ut) in &[(4u8, 49u8), (3, 49), (45, 19), (46, 19), (75, 19), (76, 19)] {
+        let def = &UNIT_DEFS[scout_ut as usize];
+        assert!(def.hp <= 75, "Scout {} must remain fragile (hp={}) — never homogenize scouts into tanks!", def.code, def.hp);
+        let (mut sim, mut s) = setup_arena(0x3001 + scout_ut as u32, false);
+        let su = s.spawn_unit(0, scout_ut, 82 * TILE_FP, 120 * TILE_FP, 1) as usize;
+        let eu = s.spawn_unit(1, foe_ut, 124 * TILE_FP, 120 * TILE_FP, 1) as usize;
+        s.u_ammo[su] = 0;
+        s.u_ammo[eu] = 0;
+        let mv = [Command::move_units(1, vec![eu as u16], 82 * TILE_FP, 120 * TILE_FP, 0)];
+        let mut spot_foe = 0i32;
+        let mut spot_scout = 0i32;
+        for t in 0..340 {
+            sim.step_tick(&mut s, if t == 0 { &mv } else { &[] });
+            let d = ((s.u_x[eu] - s.u_x[su]) >> FP_SHIFT).abs();
+            if spot_foe == 0 && (s.u_spotted[eu] & 1) != 0 { spot_foe = d; }
+            if spot_scout == 0 && (s.u_spotted[su] & 2) != 0 { spot_scout = d; }
+            if d < 32 { break; }
+        }
+        let adv = spot_foe - spot_scout;
+        assert!(adv >= 120, "Scout {} must spot enemy {} >= 120px before being spotted (adv={adv}px)!", def.code, UNIT_DEFS[foe_ut as usize].code);
+    }
+
+    // 2. ATGM Woods Ambush vs Advancing MBT across ALL 3 factions (2x ATGM defeats 1x MBT)
+    for &(atgm_ut, mbt_ut) in &[(14u8, 49u8), (39, 19), (70, 50)] {
+        let (mut sim, mut s) = setup_arena(0x3020 + atgm_ut as u32, true);
+        s.team_faction = [UNIT_DEFS[atgm_ut as usize].faction as i32, UNIT_DEFS[mbt_ut as usize].faction as i32];
+        let _a1 = s.spawn_unit(0, atgm_ut, 85 * TILE_FP, 117 * TILE_FP, 1);
+        let _a2 = s.spawn_unit(0, atgm_ut, 85 * TILE_FP, 123 * TILE_FP, 1);
+        let mbt = s.spawn_unit(1, mbt_ut, 111 * TILE_FP, 120 * TILE_FP, 1) as usize;
+        let mv = [Command::move_units(1, vec![mbt as u16], 87 * TILE_FP, 120 * TILE_FP, 1)];
+        for t in 0..480 {
+            sim.step_tick(&mut s, if t == 0 { &mv } else { &[] });
+            if s.u_active[mbt] == 0 { break; }
+        }
+        assert_eq!(s.u_active[mbt], 0, "2x {} woods ambush must defeat advancing {}!", UNIT_DEFS[atgm_ut as usize].code, UNIT_DEFS[mbt_ut as usize].code);
+    }
+
+    // 3. Heavy Armor vs IFV in Open Ground across ALL 3 factions
+    for &(mbt_ut, ifv_ut) in &[(19u8, 42u8), (50, 6), (81, 42)] {
+        let (mut sim, mut s) = setup_arena(0x3040 + mbt_ut as u32, false);
+        s.team_faction = [UNIT_DEFS[mbt_ut as usize].faction as i32, UNIT_DEFS[ifv_ut as usize].faction as i32];
+        let arm = s.spawn_unit(0, mbt_ut, 90 * TILE_FP, 120 * TILE_FP, 1) as usize;
+        let ifv = s.spawn_unit(1, ifv_ut, 108 * TILE_FP, 120 * TILE_FP, 1) as usize;
+        let c0 = [Command::move_units(0, vec![arm as u16], 106 * TILE_FP, 120 * TILE_FP, 1), Command::move_units(1, vec![ifv as u16], 92 * TILE_FP, 120 * TILE_FP, 1)];
+        for t in 0..320 {
+            sim.step_tick(&mut s, if t == 0 { &c0 } else { &[] });
+            if s.u_active[arm] == 0 || s.u_active[ifv] == 0 { break; }
+        }
+        assert!(s.u_active[arm] != 0 && s.u_active[ifv] == 0, "Armor {} must defeat IFV {} in open field!", UNIT_DEFS[mbt_ut as usize].code, UNIT_DEFS[ifv_ut as usize].code);
+    }
+
+    // 4. Anti-Air vs Attack VTOLs across ALL 3 factions
+    for &(aa_ut, vtl_ut) in &[(27u8, 61u8), (59, 29), (86, 29)] {
+        let (mut sim, mut s) = setup_arena(0x3060 + aa_ut as u32, false);
+        s.team_faction = [UNIT_DEFS[aa_ut as usize].faction as i32, UNIT_DEFS[vtl_ut as usize].faction as i32];
+        let aa = s.spawn_unit(0, aa_ut, 90 * TILE_FP, 120 * TILE_FP, 1) as usize;
+        let vtl = s.spawn_unit(1, vtl_ut, 118 * TILE_FP, 120 * TILE_FP, 1) as usize;
+        let c0 = [Command::move_units(1, vec![vtl as u16], 92 * TILE_FP, 120 * TILE_FP, 1)];
+        for t in 0..360 {
+            sim.step_tick(&mut s, if t == 0 { &c0 } else { &[] });
+            if s.u_active[aa] == 0 || s.u_active[vtl] == 0 { break; }
+        }
+        assert!(s.u_active[aa] != 0 && s.u_active[vtl] == 0, "AA {} must shoot down VTOL {}!", UNIT_DEFS[aa_ut as usize].code, UNIT_DEFS[vtl_ut as usize].code);
+    }
+
+    // 5. SEAD vs Active Radar AA & Optical SAM Counter-SEAD Triangle
+    for &(a_ut, b_ut) in &[(30u8, 59u8), (91, 27), (28, 91)] {
+        let (mut sim, mut s) = setup_arena(0x3080 + a_ut as u32, false);
+        s.team_faction = [UNIT_DEFS[a_ut as usize].faction as i32, UNIT_DEFS[b_ut as usize].faction as i32];
+        let ua = s.spawn_unit(0, a_ut, 82 * TILE_FP, 120 * TILE_FP, 1) as usize;
+        let ub = s.spawn_unit(1, b_ut, 114 * TILE_FP, 120 * TILE_FP, 1) as usize;
+        let c0 = [Command::move_units(0, vec![ua as u16], 112 * TILE_FP, 120 * TILE_FP, 1), Command::move_units(1, vec![ub as u16], 84 * TILE_FP, 120 * TILE_FP, 1)];
+        for t in 0..360 {
+            sim.step_tick(&mut s, if t == 0 { &c0 } else { &[] });
+            if s.u_active[ua] == 0 || s.u_active[ub] == 0 { break; }
+        }
+        assert!(s.u_active[ua] != 0 && s.u_active[ub] == 0, "Counter {} must defeat {}!", UNIT_DEFS[a_ut as usize].code, UNIT_DEFS[b_ut as usize].code);
+    }
+
+    // 6. Overseer + Expendable Synergy (2x HSK + OVR wins decisively against 2x PKP!)
+    {
+        let (mut sim, mut s) = setup_arena(0x3099, false);
+        s.team_faction = [FACTION_FERRUM as i32, FACTION_AEGIS as i32];
+        let h1 = s.spawn_unit(0, 35, 92 * TILE_FP, 118 * TILE_FP, 0) as usize;
+        let h2 = s.spawn_unit(0, 35, 92 * TILE_FP, 122 * TILE_FP, 0) as usize;
+        let ov = s.spawn_unit(0, 36, 90 * TILE_FP, 120 * TILE_FP, 1) as usize;
+        let p1 = s.spawn_unit(1, 13, 102 * TILE_FP, 118 * TILE_FP, 1) as usize;
+        let p2 = s.spawn_unit(1, 13, 102 * TILE_FP, 122 * TILE_FP, 1) as usize;
+        let c0 = [
+            Command::move_units(0, vec![h1 as u16, h2 as u16, ov as u16], 101 * TILE_FP, 120 * TILE_FP, 1),
+            Command::move_units(1, vec![p1 as u16, p2 as u16], 93 * TILE_FP, 120 * TILE_FP, 1),
+        ];
+        for t in 0..380 {
+            sim.step_tick(&mut s, if t == 0 { &c0 } else { &[] });
+            if s.u_active[p1] == 0 && s.u_active[p2] == 0 { break; }
+        }
+        assert!(s.u_active[p1] == 0 && s.u_active[p2] == 0, "2x RIVET-HUSK + OVERSEER must overwhelm 2x PEACEKEEPERS!");
+    }
+
+    println!("[PASS] Test 30: Asymmetric 3-faction role fitness verified (6/6 Scouts +120px unseen, 3/3 ATGM ambushes, 3/3 MBT>IFV, 3/3 AA>VTOL, 3/3 SEAD/OSAM triangle, Overseer synergy)!");
 }

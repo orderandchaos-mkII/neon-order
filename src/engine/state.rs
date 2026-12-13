@@ -1273,7 +1273,7 @@ impl SimState {
             let cap = UNIT_DEFS[trn as usize].transport_cap.min(2);
             for _ in 0..cap {
                 let pid = self.spawn_unit(team, ut, tx, ty, vet);
-                if tid >= 0 && pid >= 0 && (mode == 1 || mode == 2) {
+                if tid >= 0 && pid >= 0 && (mode == 1 || mode == 2 || mode == 4) {
                     self.embark_unit(pid as usize, tid as usize);
                 }
             }
@@ -1296,7 +1296,7 @@ impl SimState {
             let ty = entries[0].1 * t;
             let tid = self.spawn_unit(team, trn, tx, ty, vet);
             let pid = self.spawn_unit(team, ut, tx, ty, vet);
-            if tid >= 0 && pid >= 0 && (mode == 1 || mode == 2) {
+            if tid >= 0 && pid >= 0 && (mode == 1 || mode == 2 || mode == 4) {
                 self.embark_unit(pid as usize, tid as usize);
             }
         }
