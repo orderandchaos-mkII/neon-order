@@ -597,31 +597,35 @@ pub fn map_road_splines(map_id: i32) -> Vec<RoadSpline> {
                 hwy(&[
                     (108.0, 46.0), (118.0, 78.0), (126.0, 111.0), (126.0, 141.0), (134.0, 168.0), (144.0, 194.0),
                 ], 13.0, true),
-                // 7. Country Dirt Track -> NORTH PERPENDICULAR ROCKY RIVER FORD (y~70!)
+                // 6. Country Dirt Track -> NORTH PERPENDICULAR ROCKY RIVER FORD (y~70, West Connector #3 -> East Edge!)
                 dirt(&[
-                    (64.0, 74.0), (96.0, 74.0), f_north[0], f_north[1], f_north[2],
-                    (168.0, 74.0), (198.0, 82.0),
+                    (31.0, 74.0), (64.0, 74.0), (96.0, 74.0), f_north[0], f_north[1], f_north[2],
+                    (168.0, 74.0), (198.0, 82.0), (239.0, 82.0),
                 ], 9.5, true),
-                // 8. Country Dirt Track -> MID PERPENDICULAR ROCKY RIVER FORD (y~100, flanking Bravo North!)
+                // 7. Country Dirt Track -> MID PERPENDICULAR ROCKY RIVER FORD (y~100, West Connector #3 -> East Ring #4!)
                 dirt(&[
-                    (58.0, 102.0), (84.0, 96.0), f_mid[0], f_mid[1], f_mid[2],
-                    (126.0, 102.0), (150.0, 94.0),
+                    (37.5, 100.0), (58.0, 100.0), (84.0, 96.0), f_mid[0], f_mid[1], f_mid[2],
+                    (126.0, 102.0), (150.0, 94.0), (166.0, 92.0),
                 ], 9.5, true),
-                // 9. Country Farm Track -> SOUTH PERPENDICULAR ROCKY RIVER FORD (y~158, single clean crossing!)
+                // 8. Country Farm Track -> SOUTH PERPENDICULAR ROCKY RIVER FORD (y~158, #3 -> #5 -> East Ring #4!)
                 dirt(&[
                     (48.0, 166.0), (80.0, 158.0), f_south[0], f_south[1], f_south[2],
-                    (136.0, 162.0), (148.0, 174.0),
+                    (134.0, 166.0), (150.0, 164.0), (166.0, 158.0),
                 ], 9.5, true),
-                // 10. Asymmetric Forest Logging Lanes (SE Blackwood) & NW Farmland Tracks
-                dirt(&[(144.0, 194.0), (168.0, 214.0), (202.0, 222.0), (226.0, 208.0)], 8.5, false),
-                dirt(&[(14.0, 18.0), (48.0, 22.0), (82.0, 18.0), (118.0, 24.0)], 8.5, false),
-                dirt(&[(188.0, 140.0), (212.0, 148.0), (228.0, 166.0)], 8.5, false),
-                // 11. Inner-City Boulevards cleanly starting on the East bank (NEVER hitting river or squares!)
-                hwy(&[(126.0, 103.5), (147.0, 103.5), (162.0, 106.0)], 10.0, false), // Bravo North Side-Street
-                hwy(&[(126.0, 141.0), (147.0, 140.0), (164.0, 134.0)], 10.0, false), // Bravo South Car-Park Ave
-                hwy(&[(147.0, 103.5), (147.0, 120.0), (147.0, 140.0)], 10.0, false), // Bravo East Square Boulevard
-                hwy(&[(26.0, 126.0), (42.0, 126.0), (54.0, 128.0)], 10.0, false),    // Alpha Depot Collector Street
-                hwy(&[(186.0, 100.0), (204.0, 102.0), (218.0, 104.0)], 10.0, false), // Charlie Rail Collector Street
+                // 9-11. Forest Logging Lanes & NW Farm Track (all cleanly terminated at roads/edges, cutting through woods!)
+                dirt(&[(144.0, 194.0), (168.0, 214.0), (202.0, 222.0), (224.0, 208.0), (239.0, 192.0)], 8.5, false),
+                dirt(&[(0.0, 20.0), (48.0, 22.0), (82.0, 18.0), (102.0, 28.0), (108.0, 46.0)], 8.5, false),
+                dirt(&[(166.0, 142.0), (188.0, 140.0), (212.0, 148.0), (228.0, 166.0), (239.0, 174.0)], 8.5, false),
+                // 12-16. Inner-City Boulevards & Collectors (every end cleanly joined to bounding highways!)
+                hwy(&[(126.0, 103.5), (147.0, 103.5), (165.0, 105.0)], 10.0, false), // Bravo North Side-Street (#5 -> #4)
+                hwy(&[(126.0, 141.0), (147.0, 140.0), (165.0, 134.0)], 10.0, false), // Bravo South Ave (#5 -> #4)
+                hwy(&[(147.0, 103.5), (147.0, 120.0), (147.0, 140.0)], 10.0, false), // Bravo East Square Blvd (#12 -> #13)
+                hwy(&[(22.0, 134.0), (26.0, 126.0), (41.0, 126.0), (56.0, 130.0)], 10.0, false),    // Alpha Collector (#0 -> #3 -> #0)
+                hwy(&[(166.0, 97.0), (186.0, 100.0), (204.0, 102.0), (222.0, 107.0)], 10.0, false), // Charlie Collector (#4 -> #0)
+                // 17-19. Narrow Paved CarPark Access Driveways (connecting every CarPark directly to its street!)
+                hwy(&[(94.0, 122.2), (94.0, 127.9)], 9.0, false),   // West-Bank CarPark (#0 -> CarPark N entrance)
+                hwy(&[(29.5, 126.0), (29.5, 122.8)], 9.0, false),   // Alpha CarPark (#15 -> CarPark S entrance)
+                hwy(&[(201.5, 101.8), (201.5, 97.8)], 9.0, false),  // Charlie CarPark (#16 -> CarPark S entrance)
             ]
         }
         1 => {
@@ -629,52 +633,54 @@ pub fn map_road_splines(map_id: i32) -> Vec<RoadSpline> {
             let f_inlet   = perp_ford_ns(map1_north_inlet_x, 22.0, 9.0);
             let f_outflow = perp_ford_ns(map1_south_outflow_x, 220.0, 9.0);
             vec![
-                // 1. Grand SW -> NE Diagonal Timber Highway: skirts SOUTH of Darkwood Square (y=120) & NORTH of Car Park!
+                // 0. Grand SW -> NE Diagonal Timber Highway: skirts SOUTH of Darkwood Square (y=120) & NORTH of Car Park!
                 hwy(&[
                     (0.0, 176.0), (24.0, 168.0), (42.0, 166.0), (74.0, 150.0), (102.0, 134.0),
                     (124.0, 120.0), (152.0, 108.0), (176.0, 92.0), (198.0, 76.0), (239.0, 68.0),
                 ], 16.5, true),
-                // 2. North Shore Timber Dam Highway
+                // 1. North Shore Timber Dam Highway
                 hwy(&[
                     (0.0, 48.0), (32.0, 40.0), (66.0, 34.0), (104.0, 38.0), (136.0, 38.0),
                     (168.0, 44.0), (198.0, 56.0), (239.0, 48.0),
                 ], 14.5, true),
-                // 3. South Shore Quarry & Sawmill Highway
+                // 2. South Shore Quarry & Sawmill Highway
                 hwy(&[
                     (0.0, 206.0), (34.0, 198.0), (72.0, 196.0), (108.0, 198.0), (144.0, 204.0),
                     (180.0, 206.0), (212.0, 194.0), (239.0, 190.0),
                 ], 14.5, true),
-                // 4. West Forest Logging Arterial (cleanly west of Alpha Main Square x=41!)
+                // 3. West Forest Logging Arterial (cleanly west of Alpha Main Square x=41!)
                 hwy(&[
                     (32.0, 40.0), (36.0, 84.0), (36.0, 126.0), (36.0, 166.0), (44.0, 198.0),
                 ], 13.5, false),
-                // 5. East Pine Outpost Highway (cleanly east of Charlie Square x=191..201!)
+                // 4. East Pine Outpost Highway (#1 -> #2, cleanly east of Charlie Square x=191..201!)
                 hwy(&[
-                    (205.0, 52.0), (205.0, 76.0), (206.0, 118.0), (202.0, 158.0), (196.0, 198.0),
+                    (205.0, 54.5), (205.0, 76.0), (206.0, 118.0), (202.0, 158.0), (196.0, 200.0),
                 ], 13.5, false),
-                // 6. Central Timber Causeway (cleanly skirts WEST of Darkwood Square x=127..137, y=104..112!)
+                // 5. Central Timber Causeway (#1 -> #2, cleanly skirts WEST of Darkwood Square!)
                 hwy(&[
                     (136.0, 38.0), (138.0, 66.0), (121.0, 96.0), (121.0, 120.0), (106.0, 160.0), (108.0, 198.0),
                 ], 13.0, true),
-                // 7. Far-North Forest Track -> PERPENDICULAR INLET ROCKY FORD (y~22, skirts north of Timber Dam Yard!)
+                // 6. Far-North Forest Track -> PERPENDICULAR INLET ROCKY FORD (#1 -> NE woods -> #1!)
                 dirt(&[
-                    (58.0, 16.0), (80.0, 18.0), f_inlet[0], f_inlet[1], f_inlet[2],
-                    (138.0, 16.0), (170.0, 22.0),
+                    (66.0, 34.0), (78.0, 19.0), f_inlet[0], f_inlet[1], f_inlet[2],
+                    (138.0, 16.0), (170.0, 22.0), (182.0, 49.0),
                 ], 9.5, true),
-                // 8. Far-South Quarry Smuggler Track -> PERPENDICULAR OUTFLOW ROCKY FORD (y~220!)
+                // 7. Far-South Quarry Smuggler Track -> PERPENDICULAR OUTFLOW ROCKY FORD (#2 -> S woods -> #2!)
                 dirt(&[
-                    (78.0, 222.0), (108.0, 220.0), f_outflow[0], f_outflow[1], f_outflow[2],
-                    (172.0, 222.0), (204.0, 214.0),
+                    (72.0, 196.0), (80.0, 222.0), (108.0, 220.0), f_outflow[0], f_outflow[1], f_outflow[2],
+                    (172.0, 222.0), (204.0, 214.0), (212.0, 194.0),
                 ], 9.5, true),
-                // 9. Winding Deep-Forest Logging & Flanking Tracks (joins Hwy #0 cleanly west of Darkwood Hub!)
+                // 8-11. Deep-Forest Logging Corridors (cutting cleanly through old-growth woods, edge/road terminated!)
                 dirt(&[(0.0, 116.0), (26.0, 118.0), (54.0, 112.0), (86.0, 118.0), (102.0, 134.0)], 9.0, false),
                 dirt(&[(152.0, 108.0), (176.0, 120.0), (206.0, 118.0), (239.0, 126.0)], 9.0, false),
-                dirt(&[(14.0, 82.0), (46.0, 82.0), (56.0, 112.0)], 8.5, false),
-                dirt(&[(168.0, 146.0), (192.0, 158.0), (226.0, 164.0)], 8.5, false),
-                // 10. Clean Village Side-Streets (ZERO roads cutting across squares or car parks!)
-                hwy(&[(36.0, 147.0), (54.0, 147.0), (68.0, 152.0)], 10.0, false),
-                hwy(&[(104.0, 140.0), (124.0, 140.0), (144.0, 134.0)], 10.0, false),
-                hwy(&[(184.0, 56.0), (205.0, 56.0), (218.0, 60.0)], 10.0, false),
+                dirt(&[(0.0, 82.0), (36.0, 82.0), (48.0, 82.0), (56.0, 112.0)], 8.5, false),
+                dirt(&[(176.0, 120.0), (172.0, 146.0), (202.0, 158.0), (239.0, 164.0)], 8.5, false),
+                // 12-14. Clean Village Side-Streets (every end cleanly joined to bounding highways!)
+                hwy(&[(36.0, 147.0), (54.0, 147.0), (72.0, 151.0)], 10.0, false),
+                hwy(&[(102.0, 134.0), (112.0, 140.0), (130.0, 140.0), (146.0, 126.0), (152.0, 108.0)], 10.0, false),
+                hwy(&[(184.0, 51.0), (194.0, 56.0), (205.0, 56.0), (224.0, 71.0)], 10.0, false),
+                // 15. Darkwood CarPark Access Driveway (#13 -> CarPark S entrance!)
+                hwy(&[(130.5, 139.6), (130.5, 131.8)], 9.0, false),
             ]
         }
         _ => {
@@ -720,7 +726,7 @@ pub fn map_road_splines(map_id: i32) -> Vec<RoadSpline> {
                 ], 12.5, false),
                 // 8-10. Three Dead-Perpendicular Rocky Canyon River Fords (W ~76, Mid ~138, E ~180!)
                 dirt(&[
-                    (78.0, 156.0), f_west[0], f_west[1], f_west[2], (76.0, 212.0),
+                    (82.0, 151.5), f_west[0], f_west[1], f_west[2], (76.0, 212.0),
                 ], 9.5, true),
                 dirt(&[
                     (138.0, 156.0), f_mid[0], f_mid[1], f_mid[2], (140.0, 213.0),
@@ -728,12 +734,15 @@ pub fn map_road_splines(map_id: i32) -> Vec<RoadSpline> {
                 dirt(&[
                     (180.0, 156.0), f_east[0], f_east[1], f_east[2], (182.0, 215.0),
                 ], 9.5, true),
-                // 11-12. NE Forest Logging Track & Far-SW Farm Lane
-                dirt(&[(174.0, 50.0), (194.0, 26.0), (224.0, 32.0)], 8.5, false),
-                dirt(&[(8.0, 232.0), (54.0, 230.0), (96.0, 232.0)], 8.5, false),
-                // 13-14. Clean Base Collector Streets (never touching squares, car parks, or runway!)
-                hwy(&[(24.0, 124.0), (44.0, 124.0), (52.0, 130.0)], 10.0, false),
-                hwy(&[(200.0, 130.0), (218.0, 134.0)], 10.0, false),
+                // 11-12. NE Forest Logging Track (cuts RIGHT THROUGH NE Pine Forest to East edge!) & SW Farm Lane
+                dirt(&[(174.0, 50.0), (194.0, 26.0), (222.0, 30.0), (239.0, 34.0)], 8.5, false),
+                dirt(&[(0.0, 226.0), (36.0, 228.0), (76.0, 228.0), (106.0, 224.0), (126.0, 212.0)], 8.5, false),
+                // 13-14. Clean Base Collector Streets (both ends cleanly joined to bounding highways!)
+                hwy(&[(25.0, 124.0), (42.0, 124.0), (55.0, 130.5)], 10.0, false),
+                hwy(&[(201.0, 130.0), (216.0, 133.0), (226.0, 144.8)], 10.0, false),
+                // 15-16. Narrow Paved CarPark Access Driveways (connecting BOTH CarParks directly to Hwy #0!)
+                hwy(&[(100.5, 154.0), (100.5, 146.8)], 9.0, false), // Airbase Terminal CarPark (#0 -> CarPark S entrance)
+                hwy(&[(215.5, 143.6), (215.5, 150.9)], 9.0, false), // East Radar CarPark (#0 -> CarPark N entrance)
             ]
         }
     }
@@ -1130,7 +1139,7 @@ impl<'a> MapWriter<'a> {
             if x < 1 || x >= MAP_W as i32 - 1 || y < 1 || y >= MAP_H as i32 - 1 { continue; }
             let idx = (y as usize) * MAP_W + (x as usize);
             let cur = self.s.tile_type[idx];
-            if matches!(cur, TERRAIN_OPEN | TERRAIN_HYDRO_FARM) {
+            if matches!(cur, TERRAIN_OPEN | TERRAIN_HYDRO_FARM) && self.road_mask[idx] == 0 {
                 let is_dense = dense_core && (det_hash(x, y, 41) % 100) < 40;
                 self.s.tile_type[idx] = if is_dense { TERRAIN_DENSE_COVER } else { TERRAIN_LIGHT_COVER };
             }
@@ -1179,7 +1188,9 @@ impl<'a> MapWriter<'a> {
                     continue;
                 }
                 let idx = (y as usize) * MAP_W + (x as usize);
-                if !matches!(self.s.tile_type[idx], TERRAIN_OPEN | TERRAIN_HYDRO_FARM) {
+                if !matches!(self.s.tile_type[idx], TERRAIN_OPEN | TERRAIN_HYDRO_FARM)
+                    || self.road_mask[idx] != 0
+                {
                     continue;
                 }
                 if self.overlaps_urban_feature(self.s.map_id, x, y, 1, 1) {
@@ -1335,6 +1346,7 @@ impl<'a> MapWriter<'a> {
                 if x < 3 || x >= MAP_W as i32 - 3 { continue; }
                 let idx = (y as usize) * MAP_W + (x as usize);
                 if matches!(self.s.tile_type[idx], TERRAIN_OPEN | TERRAIN_HYDRO_FARM)
+                    && self.road_mask[idx] == 0
                     && !self.overlaps_urban_feature(self.s.map_id, x, y, 1, 1)
                 {
                     self.s.tile_type[idx] = if ((h >> 3) % 100) < 38 { TERRAIN_DENSE_COVER } else { TERRAIN_LIGHT_COVER };
@@ -1355,6 +1367,7 @@ impl<'a> MapWriter<'a> {
                 if y < 3 || y >= MAP_H as i32 - 3 { continue; }
                 let idx = (y as usize) * MAP_W + (x as usize);
                 if matches!(self.s.tile_type[idx], TERRAIN_OPEN | TERRAIN_HYDRO_FARM)
+                    && self.road_mask[idx] == 0
                     && !self.overlaps_urban_feature(self.s.map_id, x, y, 1, 1)
                 {
                     self.s.tile_type[idx] = if ((h >> 3) % 100) < 42 { TERRAIN_DENSE_COVER } else { TERRAIN_LIGHT_COVER };
@@ -1377,6 +1390,7 @@ impl<'a> MapWriter<'a> {
                 if norm <= 86 {
                     let idx = (y as usize) * MAP_W + (x as usize);
                     if matches!(self.s.tile_type[idx], TERRAIN_OPEN | TERRAIN_HYDRO_FARM)
+                        && self.road_mask[idx] == 0
                         && !self.overlaps_urban_feature(self.s.map_id, x, y, 1, 1)
                     {
                         self.s.tile_type[idx] = if norm <= 42 && (h & 3) != 0 {
@@ -1763,6 +1777,7 @@ impl<'a> MapWriter<'a> {
             if dtx >= 3 && dtx < MAP_W as i32 - 3 && dty >= 3 && dty < MAP_H as i32 - 3 {
                 let di = (dty as usize) * MAP_W + (dtx as usize);
                 if matches!(self.s.tile_type[di], TERRAIN_OPEN | TERRAIN_HYDRO_FARM)
+                    && self.road_mask[di] == 0
                     && self.s.tile_elev[di] == 1
                     && !self.overlaps_urban_feature(self.s.map_id, dtx, dty, 1, 1)
                 {
@@ -1780,6 +1795,7 @@ impl<'a> MapWriter<'a> {
             if btx >= 3 && btx < MAP_W as i32 - 3 && bty >= 3 && bty < MAP_H as i32 - 3 {
                 let bi = (bty as usize) * MAP_W + (btx as usize);
                 if matches!(self.s.tile_type[bi], TERRAIN_OPEN | TERRAIN_HYDRO_FARM)
+                    && self.road_mask[bi] == 0
                     && !self.overlaps_urban_feature(self.s.map_id, btx, bty, 1, 1)
                 {
                     self.s.tile_type[bi] = if ((h >> 6) % 5) == 0 {

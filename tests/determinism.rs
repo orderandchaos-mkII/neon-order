@@ -1024,6 +1024,51 @@ fn test_13_hires_unit_scale_building_fade_and_lived_in_biomes() {
             }
         }
 
+        // 6. ZERO loose dead-end roads, ZERO forest trees overgrowing dirt tracks, and EVERY CarPark connected!
+        for (si, sp) in splines.iter().enumerate() {
+            for &(label, (ex, ey)) in &[("start", sp.pts[0]), ("end", *sp.pts.last().unwrap())] {
+                let at_edge = ex <= 24.0 || ey <= 24.0 || ex >= (WORLD_W_PX as f32 - 24.0) || ey >= (WORLD_H_PX as f32 - 24.0);
+                if at_edge { continue; }
+                let joins_road = splines.iter().enumerate().any(|(sj, o)| {
+                    sj != si && o.pts.iter().any(|&(ox, oy)| (ex - ox).hypot(ey - oy) <= 36.0)
+                });
+                let joins_feat = feats.iter().any(|f| {
+                    let cx = ex.clamp((f.x0 * TILE_PX) as f32, ((f.x0 + f.w) * TILE_PX) as f32);
+                    let cy = ey.clamp((f.y0 * TILE_PX) as f32, ((f.y0 + f.h) * TILE_PX) as f32);
+                    (ex - cx).hypot(ey - cy) <= 28.0
+                });
+                assert!(
+                    joins_road || joins_feat,
+                    "Map {} road spline #{si} {label} dead-ends loosely at ({},{})!",
+                    map_id, (ex / 16.0) as i32, (ey / 16.0) as i32
+                );
+            }
+            if sp.is_dirt {
+                for &(px, py) in &sp.pts {
+                    let tx = (px / 16.0).floor() as i32;
+                    let ty = (py / 16.0).floor() as i32;
+                    if tx < 0 || ty < 0 || tx >= MAP_W as i32 || ty >= MAP_H as i32 { continue; }
+                    let t = s.tile_type[(ty as usize) * MAP_W + (tx as usize)];
+                    assert!(
+                        t != TERRAIN_DENSE_COVER && t != TERRAIN_LIGHT_COVER,
+                        "Map {} dirt track #{si} is overgrown by forest trees at ({tx},{ty})!",
+                        map_id
+                    );
+                }
+            }
+        }
+        for (fi, f) in feats.iter().enumerate() {
+            if f.kind != neon_order::engine::maps::FeatureKind::CarPark { continue; }
+            let has_access = splines.iter().filter(|sp| !sp.is_dirt).any(|sp| {
+                sp.pts.iter().any(|&(px, py)| {
+                    let cx = px.clamp((f.x0 * TILE_PX) as f32, ((f.x0 + f.w) * TILE_PX) as f32);
+                    let cy = py.clamp((f.y0 * TILE_PX) as f32, ((f.y0 + f.h) * TILE_PX) as f32);
+                    (px - cx).hypot(py - cy) <= 24.0
+                })
+            });
+            assert!(has_access, "Map {} CarPark #{fi} at ({},{}) must have paved road access!", map_id, f.x0, f.y0);
+        }
+
         // Measure genuine West-vs-East battlefield asymmetry across non-open features & elevation!
         let mut feat_pairs = 0usize;
         let mut asym_pairs = 0usize;

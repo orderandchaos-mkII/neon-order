@@ -420,6 +420,127 @@ fn audit_map(map_id: i32) -> (GameSession, Vec<Issue>) {
         }
     }
 
+    // 6. Check EVERY road spline endpoint: must terminate at map edge, another road, OR an UrbanFeature entrance!
+    //    AND check that ZERO trees (`TERRAIN_DENSE_COVER`/`TERRAIN_LIGHT_COVER`) grow over dirt tracks!
+    for (si, sp) in splines.iter().enumerate() {
+        if sp.pts.len() < 2 { continue; }
+        for &(label, (ex, ey)) in &[("start", sp.pts[0]), ("end", *sp.pts.last().unwrap())] {
+            let at_edge = ex <= 24.0 || ey <= 24.0 || ex >= (WORLD_W_PX as f32 - 24.0) || ey >= (WORLD_H_PX as f32 - 24.0);
+            if at_edge { continue; }
+            let mut connected = false;
+            for (sj, other) in splines.iter().enumerate() {
+                if sj == si { continue; }
+                for &(ox, oy) in &other.pts {
+                    if (ex - ox).hypot(ey - oy) <= 36.0 {
+                        connected = true;
+                        break;
+                    }
+                }
+                if connected { break; }
+            }
+            if !connected {
+                for f in feats {
+                    let fx0 = (f.x0 * TILE_PX) as f32;
+                    let fy0 = (f.y0 * TILE_PX) as f32;
+                    let fx1 = ((f.x0 + f.w) * TILE_PX) as f32;
+                    let fy1 = ((f.y0 + f.h) * TILE_PX) as f32;
+                    let cx = ex.clamp(fx0, fx1);
+                    let cy = ey.clamp(fy0, fy1);
+                    if (ex - cx).hypot(ey - cy) <= 28.0 {
+                        connected = true;
+                        break;
+                    }
+                }
+            }
+            if !connected {
+                issues.push(Issue {
+                    id: next_id,
+                    category: "LOOSE ROAD END",
+                    wx: ex as i32,
+                    wy: ey as i32,
+                    w_px: 120,
+                    h_px: 120,
+                    desc: format!(
+                        "Road spline #{si} ({}) {label} dead-ends in open ground at ({},{})!",
+                        if sp.is_dirt { "dirt" } else { "hwy" },
+                        (ex / 16.0) as i32,
+                        (ey / 16.0) as i32
+                    ),
+                    col: 0xf472b6,
+                });
+                next_id += 1;
+            }
+        }
+
+        // Check that forest trees do NOT cover dirt tracks!
+        if sp.is_dirt {
+            let mut tree_hits = 0usize;
+            let mut sample_pt = (0.0f32, 0.0f32);
+            for &(px, py) in &sp.pts {
+                let tx = (px / 16.0).floor() as i32;
+                let ty = (py / 16.0).floor() as i32;
+                if tx < 0 || ty < 0 || tx >= MAP_W as i32 || ty >= MAP_H as i32 { continue; }
+                let t = s.tile_type[(ty as usize) * MAP_W + tx as usize];
+                if t == TERRAIN_DENSE_COVER || t == TERRAIN_LIGHT_COVER {
+                    if tree_hits == 0 { sample_pt = (px, py); }
+                    tree_hits += 1;
+                }
+            }
+            if tree_hits > 0 {
+                issues.push(Issue {
+                    id: next_id,
+                    category: "TREES ON TRACK",
+                    wx: sample_pt.0 as i32,
+                    wy: sample_pt.1 as i32,
+                    w_px: 140,
+                    h_px: 140,
+                    desc: format!(
+                        "Forest trees overgrow dirt track #{si} ({tree_hits} pts) near ({},{})!",
+                        (sample_pt.0 / 16.0) as i32,
+                        (sample_pt.1 / 16.0) as i32
+                    ),
+                    col: 0x4ade80,
+                });
+                next_id += 1;
+            }
+        }
+    }
+
+    // 7. Check EVERY CarPark has a connecting paved access road within 24px of its perimeter!
+    for (fi, f) in feats.iter().enumerate() {
+        if f.kind != FeatureKind::CarPark { continue; }
+        let fx0 = (f.x0 * TILE_PX) as f32;
+        let fy0 = (f.y0 * TILE_PX) as f32;
+        let fx1 = ((f.x0 + f.w) * TILE_PX) as f32;
+        let fy1 = ((f.y0 + f.h) * TILE_PX) as f32;
+        let mut has_access = false;
+        for sp in &splines {
+            if sp.is_dirt { continue; }
+            for &(px, py) in &sp.pts {
+                let cx = px.clamp(fx0, fx1);
+                let cy = py.clamp(fy0, fy1);
+                if (px - cx).hypot(py - cy) <= 24.0 {
+                    has_access = true;
+                    break;
+                }
+            }
+            if has_access { break; }
+        }
+        if !has_access {
+            issues.push(Issue {
+                id: next_id,
+                category: "ISOLATED CARPARK",
+                wx: (f.x0 + f.w / 2) * TILE_PX,
+                wy: (f.y0 + f.h / 2) * TILE_PX,
+                w_px: f.w * TILE_PX + 24,
+                h_px: f.h * TILE_PX + 24,
+                desc: format!("CarPark #{fi} at ({},{}) has NO connecting road access!", f.x0, f.y0),
+                col: 0x38bdf8,
+            });
+            next_id += 1;
+        }
+    }
+
     let _ = next_id;
     (sess, issues)
 }

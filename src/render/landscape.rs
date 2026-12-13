@@ -1112,32 +1112,47 @@ pub fn render_continuous_iso_terrain(
                                 match feat.kind {
                                     FeatureKind::CarPark => {
                                         let (ar, ag, ab, abump) = tex.sample(TEX_ASPHALT, u2, v2);
-                                        let mut cc = (ar * 0.86, ag * 0.88, ab * 0.94);
+                                        let mut cc = (ar * 0.86, ag * 0.88, ab * 0.92);
                                         bump = abump;
                                         let (u_ax, v_ax, u_len, v_len) = if feat.along_x {
                                             (lx, ly, fw_px, fh_px)
                                         } else {
                                             (ly, lx, fh_px, fw_px)
                                         };
+                                        let mid_u = u_len * 0.5;
                                         let mid_v = v_len * 0.5;
-                                        let in_aisle = (v_ax - mid_v).abs() < 18.0;
-                                        let on_curb_edge = u_ax < 3.2 || v_ax < 3.2 || u_ax > u_len - 3.2 || v_ax > v_len - 3.2;
+                                        // Narrow realistic parking-lot aisle (~23 px, narrower than streets/highways, ZERO road dashes!)
+                                        let in_aisle = (v_ax - mid_v).abs() < 11.5;
+                                        // Centered 19px driveway entry gate through curb & stall apron so access driveways enter cleanly!
+                                        let in_gate = (u_ax - mid_u).abs() < 9.5;
+                                        let on_curb_edge = u_ax < 3.0
+                                            || u_ax > u_len - 3.0
+                                            || (!in_gate && (v_ax < 3.0 || v_ax > v_len - 3.0));
                                         if on_curb_edge {
                                             cc = (0.34, 0.39, 0.46);
-                                        } else if in_aisle {
-                                            if (v_ax - mid_v).abs() < 1.1 && (((u_ax as i32) / 14) & 1) == 0 {
-                                                cc = lerp_rgb(cc, (0.76, 0.56, 0.20), 0.72);
+                                        } else if in_aisle || in_gate {
+                                            // Subtle worn tire-track tone inside narrow car-park aisle (NO yellow highway markings!)
+                                            let aisle_edge = !in_gate
+                                                && ((v_ax - (mid_v - 11.2)).abs() < 1.0
+                                                    || (v_ax - (mid_v + 11.2)).abs() < 1.0)
+                                                && u_ax > 8.0
+                                                && u_ax < u_len - 8.0;
+                                            if aisle_edge {
+                                                cc = lerp_rgb(cc, (0.58, 0.64, 0.70), 0.52);
+                                            } else {
+                                                cc = (cc.0 * 0.92, cc.1 * 0.94, cc.2 * 0.96);
                                             }
-                                        } else if u_ax > 8.0 && u_ax < u_len - 8.0 {
-                                            let stall_rem = (u_ax - 8.0) % 18.0;
-                                            let stall_back = (v_ax - (mid_v - 18.0)).abs() < 1.2
-                                                || (v_ax - (mid_v + 18.0)).abs() < 1.2
-                                                || (v_ax - 6.0).abs() < 1.2
-                                                || (v_ax - (v_len - 6.0)).abs() < 1.2;
-                                            if stall_rem < 1.25 || stall_back {
-                                                cc = lerp_rgb(cc, (0.72, 0.78, 0.84), 0.74);
-                                            } else if macro_b > 0.66 && (stall_rem - 9.0).abs() < 3.5 {
-                                                cc = (cc.0 * 0.62, cc.1 * 0.64, cc.2 * 0.68);
+                                        } else if u_ax > 7.0 && u_ax < u_len - 7.0 {
+                                            let stall_rem = (u_ax - 7.0) % 14.0;
+                                            let stall_back = (v_ax - (mid_v - 11.5)).abs() < 1.1
+                                                || (v_ax - (mid_v + 11.5)).abs() < 1.1
+                                                || (v_ax - 5.5).abs() < 1.1
+                                                || (v_ax - (v_len - 5.5)).abs() < 1.1;
+                                            if stall_rem < 1.15 || stall_back {
+                                                cc = lerp_rgb(cc, (0.68, 0.74, 0.80), 0.68);
+                                            } else if macro_b > 0.68 && (stall_rem - 7.0).abs() < 3.0 {
+                                                // Subtle oil-stain blotch inside empty parking bay
+                                                cc = (cc.0 * 0.64, cc.1 * 0.66, cc.2 * 0.70);
                                             }
                                         }
                                         rgb = cc;
@@ -1444,20 +1459,28 @@ pub fn render_continuous_iso_terrain(
                                                     };
                                                 }
                                             } else {
-                                                let (tr, tg, tb, tbump) = tex.sample(TEX_TARMAC, u2, v2);
-                                                let joint = ((best_paved_s as i32) % 24) == 0;
-                                                let dash = best_paved_d < 1.15 && (((best_paved_s as i32) / 14) & 1) == 0;
-                                                let edge_l = (best_paved_w - best_paved_d - 2.0).abs() < 0.75;
-                                                rgb = if dash {
-                                                    (0.90, 0.60, 0.18)
-                                                } else if edge_l {
-                                                    (0.58, 0.66, 0.74)
-                                                } else if joint {
-                                                    (0.05, 0.07, 0.11)
-                                                } else {
-                                                    let m = 0.88 + tbump * 0.24;
-                                                    (tr * 1.16 * m, tg * 1.18 * m, tb * 1.24 * m)
-                                                };
+                                                // Bridge deck seamlessly matches connected road asphalt, tire ruts & lane markings!
+                                                let (ar, ag, ab, abump) = tex.sample(TEX_ASPHALT, u2, v2);
+                                                let dn = best_paved_d / best_paved_w;
+                                                let tire_rut = (dn - 0.45).abs() < 0.16;
+                                                let double_center = best_paved_w >= 15.5 && (best_paved_d - 1.1).abs() < 0.55;
+                                                let center_dash = best_paved_w < 15.5 && best_paved_d < 1.15 && (((best_paved_s as i32) / 14) & 1) == 0;
+                                                let shoulder_line = best_paved_w >= 13.5 && (best_paved_w - best_paved_d - 2.0).abs() < 0.75;
+                                                let joint = ((best_paved_s as i32).rem_euclid(36)) == 0;
+
+                                                let bm = 0.85 + abump * 0.30;
+                                                let mut ac = (ar * 0.88 * bm, ag * 0.90 * bm, ab * 0.94 * bm);
+                                                if tire_rut {
+                                                    ac = (ac.0 * 0.76, ac.1 * 0.78, ac.2 * 0.85);
+                                                }
+                                                if joint {
+                                                    ac = (ac.0 * 0.58, ac.1 * 0.60, ac.2 * 0.65);
+                                                } else if double_center || center_dash {
+                                                    ac = lerp_rgb(ac, (0.90, 0.58, 0.18), 0.92);
+                                                } else if shoulder_line {
+                                                    ac = lerp_rgb(ac, (0.56, 0.64, 0.72), 0.74);
+                                                }
+                                                rgb = ac;
                                             }
                                         } else if best_paved_d < best_paved_w {
                                             let (ar, ag, ab, abump) = tex.sample(TEX_ASPHALT, u2, v2);
