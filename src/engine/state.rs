@@ -236,8 +236,8 @@ impl SimState {
         let mut h2: u64 = 0x243f_6a88_85a3_08d3;
         let mut h3: u64 = 0x1319_8a2e_0370_7344;
 
-        let mut chunks = bytes.chunks_exact(64);
-        for c in &mut chunks {
+        let (chunks64, rem64) = bytes.as_chunks::<64>();
+        for c in chunks64 {
             let w0 = u64::from_le_bytes([c[0],  c[1],  c[2],  c[3],  c[4],  c[5],  c[6],  c[7]]);
             let w1 = u64::from_le_bytes([c[8],  c[9],  c[10], c[11], c[12], c[13], c[14], c[15]]);
             let w2 = u64::from_le_bytes([c[16], c[17], c[18], c[19], c[20], c[21], c[22], c[23]]);
@@ -253,12 +253,11 @@ impl SimState {
             h3 = (h3 ^ w3).wrapping_mul(P3) ^ w7.rotate_left(41);
         }
 
-        let mut tail = chunks.remainder().chunks_exact(8);
-        for t in &mut tail {
-            let w = u64::from_le_bytes([t[0], t[1], t[2], t[3], t[4], t[5], t[6], t[7]]);
+        let (tail8, rem) = rem64.as_chunks::<8>();
+        for t in tail8 {
+            let w = u64::from_le_bytes(*t);
             h0 = (h0 ^ w).wrapping_mul(P0);
         }
-        let rem = tail.remainder();
         if !rem.is_empty() {
             let mut last = [0u8; 8];
             last[..rem.len()].copy_from_slice(rem);
@@ -361,6 +360,7 @@ impl SimState {
 
     /// Register a multi-tile destructible building.
     /// Size-dependent garrison cap: 2x2 (area<=4) -> 2 squads, 3x2/2x3/4x2 (area>=6) -> 3 squads!
+    #[allow(clippy::too_many_arguments)]
     pub fn register_building(
         &mut self,
         x: i32,
@@ -713,13 +713,12 @@ impl SimState {
             self.u_vx[p] = 0;
             self.u_vy[p] = 0;
 
-            if let Some(b) = b_opt {
-                if UNIT_DEFS[self.u_type[p] as usize].can_garrison
-                    && self.garrison_unit_into_building(p, b)
-                {
-                    count += 1;
-                    continue;
-                }
+            if let Some(b) = b_opt
+                && UNIT_DEFS[self.u_type[p] as usize].can_garrison
+                && self.garrison_unit_into_building(p, b)
+            {
+                count += 1;
+                continue;
             }
 
             let candidates: &[(i32, i32)] = if total_pass == 1 {
@@ -891,7 +890,7 @@ impl SimState {
         let fac_idx = self.team_faction_id(team) as usize;
         let fac = &FACTIONS[fac_idx.min(FACTIONS.len() - 1)];
         let eff_vet = if (def.traits & TRAIT_SPECIAL_FORCES) != 0 {
-            vet.max(2).min(3)
+            vet.clamp(2, 3)
         } else {
             vet.min(3)
         };
@@ -907,6 +906,7 @@ impl SimState {
             y_fp.clamp(TILE_FP, WORLD_H_FP - TILE_FP),
         );
         if !def.is_air {
+            let nav_mc = crate::engine::pathfinding::unit_nav_move_class(unit_type);
             let tx = ((sx_fp >> (FP_SHIFT + 4)).clamp(0, MAP_W as i32 - 1)) as usize;
             let ty = ((sy_fp >> (FP_SHIFT + 4)).clamp(0, MAP_H as i32 - 1)) as usize;
             let b = self.tile_bldg[ty * MAP_W + tx];
@@ -915,14 +915,10 @@ impl SimState {
                 sx_fp = px;
                 sy_fp = py;
             }
-            let tx2 = ((sx_fp >> (FP_SHIFT + 4)).clamp(0, MAP_W as i32 - 1)) as i32;
-            let ty2 = ((sy_fp >> (FP_SHIFT + 4)).clamp(0, MAP_H as i32 - 1)) as i32;
-            let tp = &TERRAIN_PROPS[self.tile_type[(ty2 as usize) * MAP_W + (tx2 as usize)] as usize];
-            let blocked = match def.move_class {
-                MOVE_INFANTRY => tp.blocks_inf,
-                MOVE_WALKER => tp.blocks_walker,
-                _ => tp.blocks_veh,
-            };
+            let tx2 = (sx_fp >> (FP_SHIFT + 4)).clamp(0, MAP_W as i32 - 1);
+            let ty2 = (sy_fp >> (FP_SHIFT + 4)).clamp(0, MAP_H as i32 - 1);
+            let tt2 = self.tile_type[(ty2 as usize) * MAP_W + (tx2 as usize)];
+            let blocked = !crate::engine::pathfinding::is_tile_passable(nav_mc, tt2);
             if blocked {
                 'find_dry: for r in 1..=14i32 {
                     for dy in -r..=r {
@@ -930,13 +926,8 @@ impl SimState {
                             if dx.abs() != r && dy.abs() != r { continue; }
                             let nx = (tx2 + dx).clamp(2, MAP_W as i32 - 3) as usize;
                             let ny = (ty2 + dy).clamp(2, MAP_H as i32 - 3) as usize;
-                            let ntp = &TERRAIN_PROPS[self.tile_type[ny * MAP_W + nx] as usize];
-                            let ok = match def.move_class {
-                                MOVE_INFANTRY => !ntp.blocks_inf,
-                                MOVE_WALKER => !ntp.blocks_walker,
-                                _ => !ntp.blocks_veh,
-                            };
-                            if ok {
+                            let ntt = self.tile_type[ny * MAP_W + nx];
+                            if crate::engine::pathfinding::is_tile_passable(nav_mc, ntt) {
                                 sx_fp = ((nx as i32) * TILE_PX + 8) << FP_SHIFT;
                                 sy_fp = ((ny as i32) * TILE_PX + 8) << FP_SHIFT;
                                 break 'find_dry;
@@ -1093,66 +1084,258 @@ impl SimState {
         let c_sec = spec.sectors[4];
         let b_e = spec.blue_entry;
         let r_e = spec.red_entry;
-        let blue = [
-            // Home & Center Core (Main Deploy Belt around Alpha & Entry Highways)
-            (UTYPE_COMMAND, a_sec.x_tiles, a_sec.y_tiles, 2),
-            (UTYPE_COMMAND, a_sec.x_tiles + 6, a_sec.y_tiles + 4, 1),
-            (UTYPE_SUPPLY,  a_sec.x_tiles - 5, a_sec.y_tiles - 2, 1),
-            (UTYPE_WALKER,  a_sec.x_tiles + 8, a_sec.y_tiles, 2),
-            (UTYPE_WALKER,  46, b_e[2].1, 1),
-            (UTYPE_IFV,     48, b_e[0].1, 1),
-            (UTYPE_IFV,     48, b_e[2].1 - 3, 1),
-            (UTYPE_BREACHER, a_sec.x_tiles + 7, a_sec.y_tiles + 5, 1),
-            (UTYPE_BREACHER, 50, b_e[2].1 + 2, 1),
-            (UTYPE_JAMMER,   a_sec.x_tiles + 9, a_sec.y_tiles + 1, 1),
-            // Recon Forward Belt (~36% depth = x~82) & Deep Infiltration Belt (~43% depth = x~98)
-            (UTYPE_DRONE,   82, b_e[1].1, 1),
-            (UTYPE_SNIPER,  82, b_e[0].1 + 4, 2),
-            (UTYPE_JETPACK, 96, b_e[0].1 + 8, 2),
-            (UTYPE_PHASE,   96, b_e[1].1 + 8, 2),
-        ];
-        for (ut, x, y, v) in blue {
-            self.spawn_unit(0, ut, x * t, y * t, v);
-        }
-        // Dedicated Blue Stryker APC Troop Carriers (1 loaded with 2x Breachers + 1 ready in South lane!)
-        let b_apc1 = self.spawn_unit(0, UTYPE_APC, (a_sec.x_tiles + 6) * t, (a_sec.y_tiles - 5) * t, 1);
-        let b_pass1 = self.spawn_unit(0, UTYPE_BREACHER, (a_sec.x_tiles + 6) * t, (a_sec.y_tiles - 5) * t, 1);
-        let b_pass2 = self.spawn_unit(0, UTYPE_BREACHER, (a_sec.x_tiles + 6) * t, (a_sec.y_tiles - 5) * t, 1);
-        if b_apc1 >= 0 && (mode == 1 || mode == 2) {
-            if b_pass1 >= 0 { self.embark_unit(b_pass1 as usize, b_apc1 as usize); }
-            if b_pass2 >= 0 { self.embark_unit(b_pass2 as usize, b_apc1 as usize); }
-        }
-        self.spawn_unit(0, UTYPE_APC, 47 * t, (b_e[2].1 + 4) * t, 1);
+        let is_blue_default_aegis = self.team_faction_id(0) == FACTION_AEGIS
+            && self.deck_card_cnt[0] == 28
+            && self.deck_unit[0][0] == 8
+            && self.deck_unit[0][4] == 13
+            && self.deck_unit[0][15] == 7;
 
-        let red = [
-            (UTYPE_COMMAND, c_sec.x_tiles, c_sec.y_tiles, 2),
-            (UTYPE_COMMAND, c_sec.x_tiles - 6, c_sec.y_tiles - 4, 1),
-            (UTYPE_SUPPLY,  c_sec.x_tiles + 5, c_sec.y_tiles + 2, 1),
-            (UTYPE_WALKER,  c_sec.x_tiles - 8, c_sec.y_tiles, 2),
-            (UTYPE_WALKER,  192, r_e[2].1, 1),
-            (UTYPE_IFV,     190, r_e[0].1, 1),
-            (UTYPE_IFV,     190, r_e[2].1 + 3, 1),
-            (UTYPE_BREACHER, c_sec.x_tiles - 7, c_sec.y_tiles + 5, 1),
-            (UTYPE_BREACHER, 188, r_e[2].1 - 2, 1),
-            (UTYPE_JAMMER,   c_sec.x_tiles - 9, c_sec.y_tiles - 1, 1),
-            // Red Forward Deployed Recon & Infiltrators
-            (UTYPE_DRONE,   156, r_e[1].1, 1),
-            (UTYPE_SNIPER,  156, r_e[0].1 + 4, 2),
-            (UTYPE_JETPACK, 142, r_e[0].1 + 8, 2),
-            (UTYPE_PHASE,   142, r_e[1].1 + 8, 2),
-        ];
-        for (ut, x, y, v) in red {
-            self.spawn_unit(1, ut, x * t, y * t, v);
+        if is_blue_default_aegis {
+            let blue = [
+                // Home & Center Core (Main Deploy Belt around Alpha & Entry Highways)
+                (UTYPE_COMMAND, a_sec.x_tiles, a_sec.y_tiles, 2),
+                (UTYPE_COMMAND, a_sec.x_tiles + 6, a_sec.y_tiles + 4, 1),
+                (UTYPE_SUPPLY,  a_sec.x_tiles - 5, a_sec.y_tiles - 2, 1),
+                (UTYPE_WALKER,  a_sec.x_tiles + 8, a_sec.y_tiles, 2),
+                (UTYPE_WALKER,  46, b_e[2].1, 1),
+                (UTYPE_IFV,     48, b_e[0].1, 1),
+                (UTYPE_IFV,     48, b_e[2].1 - 3, 1),
+                (UTYPE_BREACHER, a_sec.x_tiles + 7, a_sec.y_tiles + 5, 1),
+                (UTYPE_BREACHER, 50, b_e[2].1 + 2, 1),
+                (UTYPE_JAMMER,   a_sec.x_tiles + 9, a_sec.y_tiles + 1, 1),
+                // Recon Forward Belt (~36% depth = x~82) & Deep Infiltration Belt (~43% depth = x~98)
+                (UTYPE_DRONE,   82, b_e[1].1, 1),
+                (UTYPE_SNIPER,  82, b_e[0].1 + 4, 2),
+                (UTYPE_JETPACK, 96, b_e[0].1 + 8, 2),
+                (UTYPE_PHASE,   96, b_e[1].1 + 8, 2),
+            ];
+            for (ut, x, y, v) in blue {
+                self.spawn_unit(0, ut, x * t, y * t, v);
+            }
+            // Dedicated Blue Stryker APC Troop Carriers (1 loaded with 2x Breachers + 1 ready in South lane!)
+            let b_apc1 = self.spawn_unit(0, UTYPE_APC, (a_sec.x_tiles + 6) * t, (a_sec.y_tiles - 5) * t, 1);
+            let b_pass1 = self.spawn_unit(0, UTYPE_BREACHER, (a_sec.x_tiles + 6) * t, (a_sec.y_tiles - 5) * t, 1);
+            let b_pass2 = self.spawn_unit(0, UTYPE_BREACHER, (a_sec.x_tiles + 6) * t, (a_sec.y_tiles - 5) * t, 1);
+            if b_apc1 >= 0 && (mode == 1 || mode == 2) {
+                if b_pass1 >= 0 { self.embark_unit(b_pass1 as usize, b_apc1 as usize); }
+                if b_pass2 >= 0 { self.embark_unit(b_pass2 as usize, b_apc1 as usize); }
+            }
+            self.spawn_unit(0, UTYPE_APC, 47 * t, (b_e[2].1 + 4) * t, 1);
+        } else {
+            self.spawn_deck_starting_force(0, mode);
         }
-        // Dedicated Red Stryker APC Troop Carriers (1 loaded with 2x Breachers + 1 ready for deploy AI!)
-        let r_apc1 = self.spawn_unit(1, UTYPE_APC, (c_sec.x_tiles - 6) * t, (c_sec.y_tiles - 5) * t, 1);
-        let r_pass1 = self.spawn_unit(1, UTYPE_BREACHER, (c_sec.x_tiles - 6) * t, (c_sec.y_tiles - 5) * t, 1);
-        let r_pass2 = self.spawn_unit(1, UTYPE_BREACHER, (c_sec.x_tiles - 6) * t, (c_sec.y_tiles - 5) * t, 1);
-        if r_apc1 >= 0 && (mode == 1 || mode == 2) {
-            if r_pass1 >= 0 { self.embark_unit(r_pass1 as usize, r_apc1 as usize); }
-            if r_pass2 >= 0 { self.embark_unit(r_pass2 as usize, r_apc1 as usize); }
+
+        if self.deck_card_cnt[1] > 0 {
+            self.spawn_deck_starting_force(1, mode);
+        } else {
+            let red = [
+                (UTYPE_COMMAND, c_sec.x_tiles, c_sec.y_tiles, 2),
+                (UTYPE_COMMAND, c_sec.x_tiles - 6, c_sec.y_tiles - 4, 1),
+                (UTYPE_SUPPLY,  c_sec.x_tiles + 5, c_sec.y_tiles + 2, 1),
+                (UTYPE_WALKER,  c_sec.x_tiles - 8, c_sec.y_tiles, 2),
+                (UTYPE_WALKER,  192, r_e[2].1, 1),
+                (UTYPE_IFV,     190, r_e[0].1, 1),
+                (UTYPE_IFV,     190, r_e[2].1 + 3, 1),
+                (UTYPE_BREACHER, c_sec.x_tiles - 7, c_sec.y_tiles + 5, 1),
+                (UTYPE_BREACHER, 188, r_e[2].1 - 2, 1),
+                (UTYPE_JAMMER,   c_sec.x_tiles - 9, c_sec.y_tiles - 1, 1),
+                // Red Forward Deployed Recon & Infiltrators
+                (UTYPE_DRONE,   156, r_e[1].1, 1),
+                (UTYPE_SNIPER,  156, r_e[0].1 + 4, 2),
+                (UTYPE_JETPACK, 142, r_e[0].1 + 8, 2),
+                (UTYPE_PHASE,   142, r_e[1].1 + 8, 2),
+            ];
+            for (ut, x, y, v) in red {
+                self.spawn_unit(1, ut, x * t, y * t, v);
+            }
+            let r_apc1 = self.spawn_unit(1, UTYPE_APC, (c_sec.x_tiles - 6) * t, (c_sec.y_tiles - 5) * t, 1);
+            let r_pass1 = self.spawn_unit(1, UTYPE_BREACHER, (c_sec.x_tiles - 6) * t, (c_sec.y_tiles - 5) * t, 1);
+            let r_pass2 = self.spawn_unit(1, UTYPE_BREACHER, (c_sec.x_tiles - 6) * t, (c_sec.y_tiles - 5) * t, 1);
+            if r_apc1 >= 0 && (mode == 1 || mode == 2) {
+                if r_pass1 >= 0 { self.embark_unit(r_pass1 as usize, r_apc1 as usize); }
+                if r_pass2 >= 0 { self.embark_unit(r_pass2 as usize, r_apc1 as usize); }
+            }
+            self.spawn_unit(1, UTYPE_APC, 191 * t, (r_e[2].1 - 4) * t, 1);
         }
-        self.spawn_unit(1, UTYPE_APC, 191 * t, (r_e[2].1 - 4) * t, 1);
+    }
+
+    /// Spawn a balanced ~17-19 unit faction-authentic starting battlegroup directly from `team`'s loaded deck!
+    fn spawn_deck_starting_force(&mut self, team: u8, mode: i32) {
+        let t_idx = (team as usize) & 1;
+        let card_cnt = (self.deck_card_cnt[t_idx].max(0) as usize).min(MAX_DECK_CARDS);
+        if card_cnt == 0 {
+            return;
+        }
+        let spec = self.map_spec();
+        let home_sec = if team == 0 { spec.sectors[0] } else { spec.sectors[4] };
+        let entries = if team == 0 { spec.blue_entry } else { spec.red_entry };
+        let dir: i32 = if team == 0 { 1 } else { -1 };
+        let front_tx: i32 = if team == 0 { 47 } else { 191 };
+        let recon_tx: i32 = if team == 0 { 82 } else { 156 };
+        let infil_tx: i32 = if team == 0 { 96 } else { 142 };
+        let t = TILE_FP;
+
+        let find_slot = |st: &SimState, skip_ut: Option<u8>, pred: &dyn Fn(&UnitDef, u8) -> bool| -> Option<usize> {
+            for slot in 0..card_cnt {
+                let ut = st.deck_unit[t_idx][slot];
+                if (ut as usize) >= NUM_UNIT_TYPES { continue; }
+                if skip_ut == Some(ut) { continue; }
+                let trn = st.deck_trn[t_idx][slot];
+                if pred(&UNIT_DEFS[ut as usize], trn) {
+                    return Some(slot);
+                }
+            }
+            None
+        };
+
+        // 1. Two Command Units (Home CV right inside Home sector + Forward Assault CV!)
+        let cmd1_slot = find_slot(self, None, &|d, _| d.is_command);
+        let cmd1_ut = cmd1_slot.map(|s| self.deck_unit[t_idx][s]).unwrap_or(UTYPE_COMMAND);
+        let cmd1_vet = cmd1_slot.map(|s| self.deck_vet[t_idx][s].max(1)).unwrap_or(2);
+        self.spawn_unit(team, cmd1_ut, home_sec.x_tiles * t, home_sec.y_tiles * t, cmd1_vet);
+
+        let cmd2_slot = find_slot(self, Some(cmd1_ut), &|d, _| d.is_command).or(cmd1_slot);
+        let cmd2_ut = cmd2_slot.map(|s| self.deck_unit[t_idx][s]).unwrap_or(cmd1_ut);
+        let cmd2_vet = cmd2_slot.map(|s| self.deck_vet[t_idx][s]).unwrap_or(1);
+        self.spawn_unit(team, cmd2_ut, (home_sec.x_tiles + dir * 6) * t, (home_sec.y_tiles - 4) * t, cmd2_vet);
+
+        // 2. Logistics: 1 Supply Rig (+ 1 Salvage Crane if faction deck carries `TRAIT_SALVAGE`!)
+        let sup_slot = find_slot(self, None, &|d, _| d.is_supply && (d.traits & TRAIT_SALVAGE) == 0)
+            .or_else(|| find_slot(self, None, &|d, _| d.is_supply));
+        if let Some(s) = sup_slot {
+            self.spawn_unit(team, self.deck_unit[t_idx][s], (home_sec.x_tiles - dir * 5) * t, (home_sec.y_tiles + 2) * t, self.deck_vet[t_idx][s]);
+        }
+        if let Some(s) = find_slot(self, sup_slot.map(|x| self.deck_unit[t_idx][x]), &|d, _| (d.traits & TRAIT_SALVAGE) != 0) {
+            self.spawn_unit(team, self.deck_unit[t_idx][s], (home_sec.x_tiles - dir * 3) * t, (home_sec.y_tiles + 6) * t, self.deck_vet[t_idx][s]);
+        }
+
+        // 3. Heavy Armor (2 distinct armor units across Center & South lanes)
+        let arm1 = find_slot(self, None, &|d, _| d.tab == TAB_ARM);
+        if let Some(s) = arm1 {
+            let ut1 = self.deck_unit[t_idx][s];
+            self.spawn_unit(team, ut1, (home_sec.x_tiles + dir * 8) * t, home_sec.y_tiles * t, self.deck_vet[t_idx][s].max(1));
+            let arm2 = find_slot(self, Some(ut1), &|d, _| d.tab == TAB_ARM).or(arm1);
+            if let Some(s2) = arm2 {
+                self.spawn_unit(team, self.deck_unit[t_idx][s2], front_tx * t, entries[2].1 * t, self.deck_vet[t_idx][s2]);
+            }
+        }
+
+        // 4. AA / EW Umbrella + Indirect Artillery
+        if let Some(s) = find_slot(self, None, &|d, _| d.tab == TAB_AA && !d.is_jammer)
+            .or_else(|| find_slot(self, None, &|d, _| d.tab == TAB_AA))
+        {
+            self.spawn_unit(team, self.deck_unit[t_idx][s], (home_sec.x_tiles + dir * 9) * t, (home_sec.y_tiles - 1) * t, self.deck_vet[t_idx][s]);
+        }
+        if let Some(s) = find_slot(self, None, &|d, _| d.is_jammer && !d.is_air) {
+            self.spawn_unit(team, self.deck_unit[t_idx][s], (home_sec.x_tiles + dir * 7) * t, (home_sec.y_tiles + 4) * t, self.deck_vet[t_idx][s]);
+        }
+        if let Some(s) = find_slot(self, None, &|d, _| (d.traits & TRAIT_INDIRECT_ARTY) != 0 && (d.traits & TRAIT_SMOKE_ARTY) == 0)
+            .or_else(|| find_slot(self, None, &|d, _| d.tab == TAB_ART))
+        {
+            self.spawn_unit(team, self.deck_unit[t_idx][s], (home_sec.x_tiles - dir * 7) * t, (home_sec.y_tiles - 5) * t, self.deck_vet[t_idx][s]);
+        }
+
+        // 5. Foot Infantry Core (Overseer first if present, plus 2 line/assault squads!)
+        let mut inf1_ut: Option<u8> = None;
+        if let Some(s) = find_slot(self, None, &|d, _| (d.traits & TRAIT_OVERSEER) != 0 && !d.is_command)
+            .or_else(|| find_slot(self, None, &|d, _| d.tab == TAB_INF && d.can_garrison))
+        {
+            let ut = self.deck_unit[t_idx][s];
+            inf1_ut = Some(ut);
+            self.spawn_unit(team, ut, (home_sec.x_tiles + dir * 7) * t, (home_sec.y_tiles + 5) * t, self.deck_vet[t_idx][s]);
+        }
+        if let Some(s) = find_slot(self, inf1_ut, &|d, _| d.tab == TAB_INF && d.can_garrison)
+            .or_else(|| find_slot(self, None, &|d, _| d.tab == TAB_INF && d.can_garrison))
+        {
+            self.spawn_unit(team, self.deck_unit[t_idx][s], (front_tx - dir * 3) * t, (entries[2].1 - 2) * t, self.deck_vet[t_idx][s]);
+        }
+
+        // 6. Paired Loaded Transports (Center APC/Transport loaded to capacity + North/South IFV/Transport!)
+        let trn1_slot = find_slot(self, None, &|d, trn| {
+            d.can_garrison
+                && trn != NO_TRANSPORT
+                && (trn as usize) < NUM_UNIT_TYPES
+                && UNIT_DEFS[trn as usize].transport_cap >= 2
+        })
+        .or_else(|| {
+            find_slot(self, None, &|d, trn| {
+                d.can_garrison
+                    && trn != NO_TRANSPORT
+                    && (trn as usize) < NUM_UNIT_TYPES
+                    && UNIT_DEFS[trn as usize].transport_cap > 0
+            })
+        });
+
+        let mut trn1_type: Option<u8> = None;
+        if let Some(s) = trn1_slot {
+            let ut = self.deck_unit[t_idx][s];
+            let trn = self.deck_trn[t_idx][s];
+            let vet = self.deck_vet[t_idx][s];
+            trn1_type = Some(trn);
+            let tx = (home_sec.x_tiles + dir * 6) * t;
+            let ty = (home_sec.y_tiles - 5) * t;
+            let tid = self.spawn_unit(team, trn, tx, ty, vet);
+            let cap = UNIT_DEFS[trn as usize].transport_cap.min(2);
+            for _ in 0..cap {
+                let pid = self.spawn_unit(team, ut, tx, ty, vet);
+                if tid >= 0 && pid >= 0 && (mode == 1 || mode == 2) {
+                    self.embark_unit(pid as usize, tid as usize);
+                }
+            }
+            // Extra empty/reserve carrier on South lane ready for deploy AI!
+            self.spawn_unit(team, trn, front_tx * t, (entries[2].1 + 4) * t, vet);
+        }
+
+        let trn2_slot = find_slot(self, None, &|d, trn| {
+            d.can_garrison
+                && trn != NO_TRANSPORT
+                && (trn as usize) < NUM_UNIT_TYPES
+                && Some(trn) != trn1_type
+                && UNIT_DEFS[trn as usize].transport_cap > 0
+        });
+        if let Some(s) = trn2_slot {
+            let ut = self.deck_unit[t_idx][s];
+            let trn = self.deck_trn[t_idx][s];
+            let vet = self.deck_vet[t_idx][s];
+            let tx = (front_tx - dir) * t;
+            let ty = entries[0].1 * t;
+            let tid = self.spawn_unit(team, trn, tx, ty, vet);
+            let pid = self.spawn_unit(team, ut, tx, ty, vet);
+            if tid >= 0 && pid >= 0 && (mode == 1 || mode == 2) {
+                self.embark_unit(pid as usize, tid as usize);
+            }
+        }
+
+        // 7. Forward-Deployed Recon (36% Belt) & Deep Infiltrators (43% Belt)!
+        let uav_slot = find_slot(self, None, &|d, _| d.tab == TAB_REC && d.is_air);
+        if let Some(s) = uav_slot {
+            self.spawn_unit(team, self.deck_unit[t_idx][s], recon_tx * t, entries[1].1 * t, self.deck_vet[t_idx][s]);
+        }
+
+        let rec1_slot = find_slot(self, None, &|d, _| d.tab == TAB_REC && !d.is_air && d.can_garrison)
+            .or_else(|| find_slot(self, None, &|d, _| d.tab == TAB_REC && !d.is_air));
+        let rec1_ut = rec1_slot.map(|s| self.deck_unit[t_idx][s]);
+        if let Some(s) = rec1_slot {
+            self.spawn_unit(team, self.deck_unit[t_idx][s], recon_tx * t, (entries[0].1 + 4) * t, self.deck_vet[t_idx][s].max(1));
+        }
+
+        let rec2_slot = find_slot(self, rec1_ut, &|d, _| d.tab == TAB_REC && !d.is_air)
+            .or_else(|| find_slot(self, rec1_ut, &|d, _| d.deploy_tier == DEPLOY_RECON && !d.is_air && !d.is_command));
+        let rec2_ut = rec2_slot.map(|s| self.deck_unit[t_idx][s]);
+        if let Some(s) = rec2_slot {
+            self.spawn_unit(team, self.deck_unit[t_idx][s], (recon_tx + dir * 2) * t, (entries[2].1 - 4) * t, self.deck_vet[t_idx][s]);
+        }
+
+        let inf_fwd1 = find_slot(self, None, &|d, _| d.deploy_tier == DEPLOY_INFILTRATE && !d.is_air);
+        if let Some(s) = inf_fwd1 {
+            let u1 = self.deck_unit[t_idx][s];
+            self.spawn_unit(team, u1, infil_tx * t, (entries[0].1 + 8) * t, self.deck_vet[t_idx][s].max(1));
+            if let Some(s2) = find_slot(self, Some(u1), &|d, _| d.deploy_tier == DEPLOY_INFILTRATE && !d.is_air) {
+                self.spawn_unit(team, self.deck_unit[t_idx][s2], infil_tx * t, (entries[1].1 + 8) * t, self.deck_vet[t_idx][s2].max(1));
+            }
+        } else if let Some(s) = find_slot(self, rec2_ut, &|d, _| d.deploy_tier == DEPLOY_RECON && !d.is_air && !d.is_command) {
+            self.spawn_unit(team, self.deck_unit[t_idx][s], recon_tx * t, (entries[1].1 + 8) * t, self.deck_vet[t_idx][s]);
+        }
     }
 }
 

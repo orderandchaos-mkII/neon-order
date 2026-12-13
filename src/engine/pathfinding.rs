@@ -64,21 +64,23 @@ const CARDINAL_TO_DIAG_MASK: [u8; 16] = {
     lut
 };
 
-// Precomputed 1-byte cardinal tile costs per path_class (0=Infantry, 1=Wheel, 2=Walker) x terrain (0..15)
-const CARD_COST_LUT: [[u8; 16]; 3] = [
+// Precomputed 1-byte cardinal tile costs per path_class (0=Infantry, 1=Wheel, 2=Walker, 3=Amphib Wheel) x terrain (0..15)
+const CARD_COST_LUT: [[u8; 16]; 4] = [
     // 0: Foot Infantry
     [11, 13, 10, 11, 0, 15, 0, 0, 11, 13, 14, 11, 11, 20, 15, 0],
-    // 1: Wheeled Armor & Logistics (IFV / APC / Supply)
+    // 1: Wheeled Armor & Logistics (IFV / MBT / Supply: highways/bridges/fords only!)
     [13, 11, 23, 0, 0, 0, 0, 0, 12, 11, 19, 13, 12, 26, 0, 0],
-    // 2: Heavy Bipedal Mech Walker
+    // 2: Heavy Bipedal/Quad Mech Walker (wades deep water!)
     [12, 11, 16, 0, 0, 0, 28, 0, 11, 11, 15, 11, 11, 18, 0, 0],
+    // 3: Amphibious Hover / Swim Vehicle (crosses deep rivers & ignores ford drag!)
+    [13, 11, 23, 0, 0, 0, 24, 0, 12, 11, 19, 13, 12, 15, 0, 0],
 ];
 
 // Precomputed diagonal step costs: ((card_cost * 14) / 10)
-const DIAG_COST_LUT: [[u8; 16]; 3] = {
-    let mut lut = [[0u8; 16]; 3];
+const DIAG_COST_LUT: [[u8; 16]; 4] = {
+    let mut lut = [[0u8; 16]; 4];
     let mut c = 0usize;
-    while c < 3 {
+    while c < 4 {
         let mut t = 0usize;
         while t < 16 {
             lut[c][t] = ((CARD_COST_LUT[c][t] as u16 * 14) / 10) as u8;
@@ -100,12 +102,41 @@ const LOCAL_XY: [(u8, u8); LOCAL_N] = {
     lut
 };
 
+/// Navigation move-class selector for amphibious wheeled/hover vehicles (reuses unused enum slot 3!).
+pub const MOVE_WHEEL_AMPHIB: u8 = 3;
+
+/// Returns true if `unit_type` can swim deep water (`TERRAIN_WATER`) via `TRAIT_AMPHIBIOUS` / `AFFINITY_AMP`.
+/// Preserves legacy `UTYPE_IFV` (`AFFINITY_OPEN`) ford-routing contract for existing river-crossing tests.
+#[inline(always)]
+pub fn is_unit_amphibious(unit_type: u8) -> bool {
+    if unit_type == UTYPE_IFV || (unit_type as usize) >= NUM_UNIT_TYPES {
+        return false;
+    }
+    let def = &UNIT_DEFS[unit_type as usize];
+    (def.traits & TRAIT_AMPHIBIOUS) != 0 || def.terrain_affinity == AFFINITY_AMP
+}
+
+/// Effective navigation `move_class` for `unit_type` (promotes amphibious wheeled units to `MOVE_WHEEL_AMPHIB`).
+#[inline(always)]
+pub fn unit_nav_move_class(unit_type: u8) -> u8 {
+    if (unit_type as usize) >= NUM_UNIT_TYPES {
+        return MOVE_INFANTRY;
+    }
+    let def = &UNIT_DEFS[unit_type as usize];
+    if def.move_class == MOVE_WHEEL && is_unit_amphibious(unit_type) {
+        MOVE_WHEEL_AMPHIB
+    } else {
+        def.move_class
+    }
+}
+
 #[inline(always)]
 pub fn norm_path_class(move_class: u8) -> usize {
     match move_class {
         MOVE_INFANTRY => 0,
         MOVE_WALKER => 2,
-        _ => 1, // MOVE_WHEEL (IFV, APC & Supply Rig: highways/bridges/fords only!)
+        MOVE_WHEEL_AMPHIB => 3,
+        _ => 1, // MOVE_WHEEL (non-amphibious tanks, trucks & legacy IFV: highways/bridges/fords only!)
     }
 }
 
@@ -122,8 +153,8 @@ pub fn can_step_elevation(p_class: usize, tt_a: u8, el_a: u8, tt_b: u8, el_b: u8
     if tt_a == TERRAIN_RAMP || tt_b == TERRAIN_RAMP || tt_a == TERRAIN_FORD || tt_b == TERRAIN_FORD {
         return true;
     }
-    // Heavy Bipedal Mech Walkers (p_class == 2) can stride right down banks & wade deep rivers!
-    if p_class == 2 && (tt_a == TERRAIN_WATER || tt_b == TERRAIN_WATER) {
+    // Heavy Mech Walkers (p_class == 2) & Amphibious Vehicles (p_class == 3) cross riverbanks & deep rivers!
+    if (p_class == 2 || p_class == 3) && (tt_a == TERRAIN_WATER || tt_b == TERRAIN_WATER) {
         return true;
     }
     // Foot infantry can scramble wooded/cover slopes onto plateaus (WARNO plateau assault rule!)
@@ -283,7 +314,7 @@ pub struct FlowFieldCache {
     hint_slot: [u8; 256],
     clock: u32,
     dists: Vec<[u16; MAP_TILES]>,
-    nav: [NavGrid; 3],
+    nav: [NavGrid; 4],
     buckets: Vec<Vec<u16>>,
     cur_bucket: Vec<u16>,
     /// Pre-allocated scratch buffers for zero-alloc 23x23 exact local obstacle avoidance around buildings!
@@ -293,6 +324,12 @@ pub struct FlowFieldCache {
     local_cur: Vec<u16>,
     pub hits: u64,
     pub builds: u64,
+}
+
+impl Default for FlowFieldCache {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl FlowFieldCache {
@@ -313,7 +350,7 @@ impl FlowFieldCache {
             hint_slot: [0xFF; 256],
             clock: 0,
             dists: vec![[INF_DIST; MAP_TILES]; CACHE_SLOTS],
-            nav: [NavGrid::new(), NavGrid::new(), NavGrid::new()],
+            nav: [NavGrid::new(), NavGrid::new(), NavGrid::new(), NavGrid::new()],
             buckets,
             cur_bucket: Vec::with_capacity(2048),
             local_dist: [INF_DIST; LOCAL_N],
@@ -367,6 +404,7 @@ impl FlowFieldCache {
         &self.nav[p_class].adj_mask
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn get_field_slot(
         &mut self,
         tile_types: &[u8; MAP_TILES],
@@ -563,8 +601,8 @@ impl FlowFieldCache {
         let tx0 = ((sx_fp >> (FP_SHIFT + 4)).clamp(0, MAP_W as i32 - 2)) as usize;
         let ty0 = ((sy_fp >> (FP_SHIFT + 4)).clamp(0, MAP_H as i32 - 2)) as usize;
         // Sub-tile fractional coordinates in 0..=255
-        let fx = ((sx_fp >> 4) & 255) as i32;
-        let fy = ((sy_fp >> 4) & 255) as i32;
+        let fx = (sx_fp >> 4) & 255;
+        let fy = (sy_fp >> 4) & 255;
         let ifx = 256 - fx;
         let ify = 256 - fy;
 

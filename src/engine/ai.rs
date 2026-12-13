@@ -1,36 +1,37 @@
 // ============================================================================
-// NEON ORDER (Rust) — Deterministic Role-Based Combined-Arms Tactical AI
+// NEON ORDER (Rust) — Deterministic Multi-Faction Deck-Driven Tactical AI
 //
 // Zero floats, O(N) pre-indexed census (microseconds even at 350+ units!),
 // 100% deterministic integer math (GGPO Rollback & Replay Safe!).
-// Authentic WARNO doctrine for all 11 archetypes + Pre-Battle Deploy Setup:
+// Supports ALL 3 Launch Factions (AEGIS, FERRUM-9, CHIMERA) & ALL 92 Units
+// via trait/tab/property-based doctrine + Deck-Driven `CMD_SPAWN_CARD`:
 //   - Pre-Battle Deploy AI (`run_deploy_phase_ai`):
-//       * Spends up to ~65% of starting deploy REQ on a map-tailored combined-
-//         arms battlegroup (APC + Breacher, Recon Sniper/Drone, Heavy Walker).
-//       * Forward-deploys Recon Snipers into highest-story (3F/2F) buildings /
-//         elevated overlooks inside the 36% Recon belt, and places UAVs &
-//         JMP/PHS infiltrators along asymmetric flanking seams (up to 43%!).
-//       * Boards infantry into APC/IFV transports and queues opening
-//         `CMD_UNLOAD_AT` highway rushes to contested sector towns/buildings!
-//       * Arranges Walkers, CVs, ECM & SUP into staggered 3-lane main screens.
+//       * Spends up to ~65% of starting deploy REQ via `CMD_SPAWN_CARD`
+//         respecting `deck_rem` & combined unit+transport costs!
+//       * Forward-deploys Recon Snipers/Spotters/GSR/UAVs into the 36% Recon
+//         belt and Deep Infiltrators (Jetpack/Phase/Stealth) into the 43% belt.
+//       * Stages APC/IFV/Mole transports, embarks foot infantry, and queues
+//         opening `CMD_UNLOAD_AT` highway rushes to contested sector towns!
+//       * Stages Artillery in rear fire-support corridors, CVs on Home & push
+//         lanes, and combined-arms screens across all 3 asymmetric lanes.
 //   - Live Battle AI (`run_team_ai`):
-//       * SUP : Active frontline logistics — repairs/rearms allies, restocks!
-//       * CMD : Captures & holds Home + Bravo (+2) + flanks from cover!
-//       * UAV : High-optics air recon screening; kites enemy ECM AA flak!
-//       * SNP : Hunts tallest 3F/2F overwatch towers; kites & auto-evacuates!
-//       * MCH : Heavy spearhead — demolishes enemy buildings, reverse retreats!
-//       * IFV : Mechanized fire-support carrier — dismounts & pops smoke!
-//       * APC : Dedicated 2-squad troop carrier — delivers Breachers to towns,
-//               unloads on contact, retreats from heavy Striders & shuttles!
-//       * BRC : Urban assault — garrisons contested buildings, pushes mid!
-//       * JMP : Vertical shock flanker — vaults walls/cliffs or roof-drops!
-//       * PHS : Stealth armor assassin — blinks behind heavy rear armor (R3)!
-//       * ECM : Mobile AA & Jamming umbrella escorting ~75px behind front!
+//       * LOG/SUP  : Frontline repair/rearm, Home restock, `TRAIT_SALVAGE` wreck reclaim!
+//       * CMD      : Sticky WARNO capture of Home + Bravo + Flanks + Enemy Home!
+//       * REC/UAV  : High-optics scouting, 3F spire overlooks, AA-kiting!
+//       * RADAR AA : Dynamic `[R]` Radar Toggle OFF vs spotted enemy SEAD, ON when clear!
+//       * SEAD     : Standoff hunter of active enemy Radar AA; kites Optical/Laser SAMs!
+//       * VTL      : Attack gunship kiting AA and striking isolated armor/artillery!
+//       * ART      : Indirect `CMD_FIRE_POS` on CB pings / enemy garrisons / clusters,
+//                    Smoke barrages (`TRAIT_SMOKE_ARTY`), min-range safety & shoot-and-scoot!
+//       * OVERSEER : Escorts friendly `TRAIT_EXPENDABLE` squads to maintain `FLAG_OVERSEER_BUFF`!
+//       * THERMO/TX: Flushes & incinerates enemy garrisoned buildings (`CMD_ATTACK_BLDG`)!
+//       * ARM/IFV/APC/MOLE/PHS/JMP/ECM: Full WARNO combined-arms micro!
 // ============================================================================
 
 use crate::engine::formation::find_clear_deploy_slot;
 use crate::engine::maps::deploy_max_x;
 use crate::engine::math::*;
+use crate::engine::pathfinding::{is_tile_passable, unit_nav_move_class};
 use crate::engine::sim::Simulation;
 use crate::engine::state::SimState;
 use crate::engine::types::*;
@@ -39,11 +40,131 @@ struct AiIndex {
     spotted_enemies: Vec<usize>,
     spotted_heavy_armor: Vec<usize>,
     spotted_aa: Vec<usize>,
+    spotted_nonradar_aa: Vec<usize>,
+    spotted_active_radar: Vec<usize>,
+    spotted_enemy_sead: Vec<usize>,
+    spotted_cb_arty: Vec<usize>,
     friendly_sup: Vec<usize>,
+    friendly_expendables: Vec<usize>,
     needy_allies: Vec<(usize, i32)>, // (unit_idx, raw_need_score)
-    threatened_hvts: Vec<usize>,     // friendly Walkers/CVs needing smoke cover
+    threatened_hvts: Vec<usize>,     // friendly Heavy Armor/CVs needing smoke cover
     spotted_enemy_bldgs: Vec<usize>,
     open_bldgs: Vec<usize>,          // healthy unoccupied or friendly-owned non-full buildings
+}
+
+// ============================================================================
+// Role Predicates (Generalizes across ALL 92 Units & 3 Launch Factions!)
+// ============================================================================
+
+#[inline]
+fn is_recon_uav(def: &UnitDef) -> bool {
+    def.is_air && def.tab == TAB_REC
+}
+
+#[inline]
+fn is_sead_unit(def: &UnitDef) -> bool {
+    (def.traits & TRAIT_SEAD) != 0 || def.target_domain == TARGET_SEAD
+}
+
+#[inline]
+fn is_attack_vtol(def: &UnitDef) -> bool {
+    def.is_air && def.tab == TAB_VTL && !is_sead_unit(def)
+}
+
+#[inline]
+fn is_indirect_arty(def: &UnitDef) -> bool {
+    (def.traits & TRAIT_INDIRECT_ARTY) != 0
+}
+
+#[inline]
+fn is_radar_aa(def: &UnitDef) -> bool {
+    (def.traits & TRAIT_RADAR_AA) != 0
+}
+
+#[inline]
+fn is_jammer_role(def: &UnitDef) -> bool {
+    def.is_jammer && !is_sead_unit(def)
+}
+
+#[inline]
+fn is_apc_carrier(def: &UnitDef) -> bool {
+    def.transport_cap >= 2
+        || (def.transport_cap == 1 && def.front_armor <= 4 && def.special != SpecialKind::Subterranean)
+}
+
+#[inline]
+fn is_combat_ifv(def: &UnitDef) -> bool {
+    def.transport_cap > 0 && !is_apc_carrier(def)
+}
+
+#[inline]
+fn is_heavy_armor(def: &UnitDef) -> bool {
+    def.tab == TAB_ARM
+}
+
+#[inline]
+fn is_recon_inf(def: &UnitDef) -> bool {
+    (def.traits & TRAIT_SNIPER) != 0 || (def.tab == TAB_REC && def.can_garrison)
+}
+
+#[inline]
+fn is_overseer_role(def: &UnitDef) -> bool {
+    (def.traits & TRAIT_OVERSEER) != 0 && !def.is_command
+}
+
+#[inline]
+fn is_anti_garrison_role(def: &UnitDef) -> bool {
+    (def.traits & (TRAIT_THERMOBARIC | TRAIT_NEURO_TOXIN)) != 0 && !is_indirect_arty(def)
+}
+
+#[inline]
+fn is_burrowable_soil(tt: u8) -> bool {
+    matches!(tt, TERRAIN_OPEN | TERRAIN_LIGHT_COVER | TERRAIN_HYDRO_FARM)
+}
+
+/// Deterministic Deck Card Selector: returns `(card_slot, total_cost, lead_ut)` for highest-scoring
+/// available card (`deck_rem > 0`, `cost <= max_cost`, `score > 0`).
+fn pick_deck_card(
+    s: &SimState,
+    team: u8,
+    max_cost: i32,
+    score_fn: impl Fn(&UnitDef, Option<&UnitDef>) -> i32,
+) -> Option<(usize, i32, u8)> {
+    let t_idx = (team as usize) & 1;
+    let card_cnt = (s.deck_card_cnt[t_idx].max(0) as usize).min(MAX_DECK_CARDS);
+    let mut best: Option<(usize, i32, u8, i32)> = None;
+    for slot in 0..card_cnt {
+        if s.deck_rem[t_idx][slot] == 0 {
+            continue;
+        }
+        let ut = s.deck_unit[t_idx][slot];
+        if (ut as usize) >= NUM_UNIT_TYPES {
+            continue;
+        }
+        let def = &UNIT_DEFS[ut as usize];
+        let trn = s.deck_trn[t_idx][slot];
+        let trn_def = if trn != NO_TRANSPORT
+            && (trn as usize) < NUM_UNIT_TYPES
+            && UNIT_DEFS[trn as usize].transport_cap > 0
+        {
+            Some(&UNIT_DEFS[trn as usize])
+        } else {
+            None
+        };
+        let total_cost = def.cost + trn_def.map_or(0, |td| td.cost);
+        if total_cost > max_cost {
+            continue;
+        }
+        let sc = score_fn(def, trn_def);
+        if sc <= 0 {
+            continue;
+        }
+        if best.is_none_or(|(_, _, _, bs)| sc > bs) {
+            let lead_ut = trn_def.map_or(ut, |td| td.id);
+            best = Some((slot, total_cost, lead_ut, sc));
+        }
+    }
+    best.map(|(slot, cost, lead_ut, _)| (slot, cost, lead_ut))
 }
 
 /// Deterministic asymmetric WARNO pre-battle deployment & opening-order planner.
@@ -76,65 +197,168 @@ pub fn run_deploy_phase_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
     let infil_front_tx = if team == 0 { infil_max_tx - 3 } else { infil_min_tx + 3 };
 
     // ------------------------------------------------------------------------
-    // 1. Spend up to ~65% of starting deploy REQ on a map-tailored force mix!
+    // 1. Spend up to ~65% of starting deploy REQ via Deck Cards (`CMD_SPAWN_CARD`)!
     // ------------------------------------------------------------------------
     let start_req = s.req[t_idx];
     let min_reserve = (start_req * 35) / 100;
-    let shopping_list: [u8; 7] = match (s.map_id as usize) % NUM_MAPS {
-        // Map 0 (Fulda Sprawl): Urban riverbend + ridge + Blackwood timber
-        0 => [UTYPE_APC, UTYPE_BREACHER, UTYPE_BREACHER, UTYPE_SNIPER, UTYPE_WALKER, UTYPE_DRONE, UTYPE_JAMMER],
-        // Map 1 (Twin Arcologies): Two lakes + high ridge + diagonal autobahn
-        1 => [UTYPE_APC, UTYPE_BREACHER, UTYPE_SNIPER, UTYPE_DRONE, UTYPE_WALKER, UTYPE_JETPACK, UTYPE_BREACHER],
-        // Map 2 (Blackout Airfield): Long-range tarmac duel + canyon flank
-        _ => [UTYPE_APC, UTYPE_BREACHER, UTYPE_SNIPER, UTYPE_WALKER, UTYPE_PHASE, UTYPE_DRONE, UTYPE_JAMMER],
-    };
+    let map_mod = (s.map_id as usize) % NUM_MAPS;
 
-    let fac = &FACTIONS[t_idx];
-    for (k, &pick) in shopping_list.iter().enumerate() {
-        if s.unit_alive >= (MAX_UNITS as i32) - 8 {
-            break;
-        }
-        let def = &UNIT_DEFS[pick as usize];
-        let cost = if def.move_class == MOVE_INFANTRY {
-            (def.cost * fac.inf_cost_pct) / 100
-        } else {
-            def.cost
+    if s.deck_card_cnt[t_idx] > 0 {
+        // 7 tactical role slots tailored to map biome & active faction deck!
+        let role_order: [u8; 7] = match map_mod {
+            0 => [0, 1, 2, 3, 4, 5, 6], // Transport Inf, Recon Inf, Armor, Foot Inf, UAV, AA/EW, Arty/Infil
+            1 => [0, 1, 4, 2, 6, 3, 5], // Heavy Recon + Infiltrator bias on Twin Arcologies
+            _ => [0, 2, 1, 5, 4, 6, 3], // Armor + AA + Recon bias on Blackout Airfield
         };
-        if s.req[t_idx] - cost < min_reserve || s.req[t_idx] < cost {
-            continue;
+        for (k, &role_id) in role_order.iter().enumerate() {
+            if s.unit_alive >= (MAX_UNITS as i32) - 8 {
+                break;
+            }
+            let max_spend = s.req[t_idx] - min_reserve;
+            if max_spend < 25 {
+                break;
+            }
+            let pick = pick_deck_card(s, team, max_spend, |d, trn| match role_id {
+                0 => {
+                    // Mechanized Infantry + Transport (prefer 2-cap APC or IFV)
+                    if d.tab == TAB_INF && trn.is_some() {
+                        100 + trn.map_or(0, |td| td.transport_cap as i32 * 25)
+                    } else {
+                        0
+                    }
+                }
+                1 => {
+                    // Ground Recon (Snipers, Spotters, GSR, Recon Commandos)
+                    if d.tab == TAB_REC && !d.is_air {
+                        100 + if (d.traits & TRAIT_SNIPER) != 0 { 40 } else if (d.traits & TRAIT_GSR) != 0 { 30 } else { 10 }
+                    } else {
+                        0
+                    }
+                }
+                2 => {
+                    // Heavy Armor
+                    if d.tab == TAB_ARM { 100 + d.front_armor as i32 * 4 } else { 0 }
+                }
+                3 => {
+                    // Foot Infantry (Overseer / Shock / Thermobaric / Line)
+                    if d.tab == TAB_INF && d.can_garrison && trn.is_none() {
+                        100 + if (d.traits & TRAIT_OVERSEER) != 0 { 50 } else if (d.traits & (TRAIT_SHOCK | TRAIT_THERMOBARIC)) != 0 { 30 } else { 10 }
+                    } else if d.tab == TAB_INF && d.can_garrison {
+                        60
+                    } else {
+                        0
+                    }
+                }
+                4 => {
+                    // Recon UAV Drone
+                    if d.tab == TAB_REC && d.is_air { 120 } else { 0 }
+                }
+                5 => {
+                    // AA / Radar Flak / EW Jammer
+                    if d.tab == TAB_AA {
+                        100 + if (d.traits & TRAIT_RADAR_AA) != 0 { 25 } else if d.is_jammer { 15 } else { 20 }
+                    } else {
+                        0
+                    }
+                }
+                _ => {
+                    // Deep Infiltrator or Mortar/Artillery
+                    if d.deploy_tier == DEPLOY_INFILTRATE {
+                        130
+                    } else if (d.traits & TRAIT_INDIRECT_ARTY) != 0 && (d.traits & TRAIT_SMOKE_ARTY) == 0 {
+                        100
+                    } else {
+                        0
+                    }
+                }
+            });
+
+            if let Some((slot, _cost, lead_ut)) = pick {
+                let ut = s.deck_unit[t_idx][slot];
+                let trn = s.deck_trn[t_idx][slot];
+                let has_trn = trn != NO_TRANSPORT && (trn as usize) < NUM_UNIT_TYPES;
+                let eff_tier = if has_trn {
+                    UNIT_DEFS[ut as usize].deploy_tier.min(UNIT_DEFS[trn as usize].deploy_tier)
+                } else {
+                    UNIT_DEFS[ut as usize].deploy_tier
+                };
+                let ideal_tx = match eff_tier {
+                    DEPLOY_RECON => recon_front_tx,
+                    DEPLOY_INFILTRATE => infil_front_tx,
+                    _ => main_front_tx,
+                };
+                let ideal_ty = entries[k % 3].1;
+                let lead_def = &UNIT_DEFS[lead_ut as usize];
+                let (sx, sy) = find_clear_deploy_slot(
+                    s,
+                    team,
+                    eff_tier,
+                    ideal_tx * TILE_PX + 8,
+                    ideal_ty * TILE_PX + 8,
+                    lead_def.move_class,
+                    &[],
+                );
+                let cmd = Command::spawn_card(team, slot as u8, sx << FP_SHIFT, sy << FP_SHIFT);
+                sim.apply_command(s, &cmd);
+            }
         }
-        let ideal_tx = match def.deploy_tier {
-            DEPLOY_RECON => recon_front_tx,
-            DEPLOY_INFILTRATE => infil_front_tx,
-            _ => main_front_tx,
+    } else {
+        // Legacy fallback when deck is empty (custom synthetic tests)
+        let shopping_list: [u8; 7] = match map_mod {
+            0 => [UTYPE_APC, UTYPE_BREACHER, UTYPE_BREACHER, UTYPE_SNIPER, UTYPE_WALKER, UTYPE_DRONE, UTYPE_JAMMER],
+            1 => [UTYPE_APC, UTYPE_BREACHER, UTYPE_SNIPER, UTYPE_DRONE, UTYPE_WALKER, UTYPE_JETPACK, UTYPE_BREACHER],
+            _ => [UTYPE_APC, UTYPE_BREACHER, UTYPE_SNIPER, UTYPE_WALKER, UTYPE_PHASE, UTYPE_DRONE, UTYPE_JAMMER],
         };
-        let ideal_ty = entries[k % 3].1;
-        let (sx, sy) = find_clear_deploy_slot(
-            s,
-            team,
-            def.deploy_tier,
-            ideal_tx * TILE_PX + 8,
-            ideal_ty * TILE_PX + 8,
-            def.move_class,
-            &[],
-        );
-        let cmd = Command::spawn(team, pick, sx << FP_SHIFT, sy << FP_SHIFT);
-        sim.apply_command(s, &cmd);
+        let fac = &FACTIONS[s.team_faction_id(team) as usize];
+        for (k, &pick) in shopping_list.iter().enumerate() {
+            if s.unit_alive >= (MAX_UNITS as i32) - 8 {
+                break;
+            }
+            let def = &UNIT_DEFS[pick as usize];
+            let cost = if def.move_class == MOVE_INFANTRY {
+                (def.cost * fac.inf_cost_pct) / 100
+            } else {
+                def.cost
+            };
+            if s.req[t_idx] - cost < min_reserve || s.req[t_idx] < cost {
+                continue;
+            }
+            let ideal_tx = match def.deploy_tier {
+                DEPLOY_RECON => recon_front_tx,
+                DEPLOY_INFILTRATE => infil_front_tx,
+                _ => main_front_tx,
+            };
+            let ideal_ty = entries[k % 3].1;
+            let (sx, sy) = find_clear_deploy_slot(
+                s,
+                team,
+                def.deploy_tier,
+                ideal_tx * TILE_PX + 8,
+                ideal_ty * TILE_PX + 8,
+                def.move_class,
+                &[],
+            );
+            let cmd = Command::spawn(team, pick, sx << FP_SHIFT, sy << FP_SHIFT);
+            sim.apply_command(s, &cmd);
+        }
     }
 
     // ------------------------------------------------------------------------
-    // 2. Inventory active team units by tactical role
+    // 2. Inventory active team units by universal WARNO tactical role
     // ------------------------------------------------------------------------
-    let mut snipers: Vec<usize> = Vec::new();
+    let mut recon_inf: Vec<usize> = Vec::new();
+    let mut recon_veh: Vec<usize> = Vec::new();
     let mut drones: Vec<usize> = Vec::new();
     let mut infiltrators: Vec<usize> = Vec::new();
     let mut apcs: Vec<usize> = Vec::new();
     let mut ifvs: Vec<usize> = Vec::new();
-    let mut breachers: Vec<usize> = Vec::new();
+    let mut foot_inf: Vec<usize> = Vec::new();
     let mut commands: Vec<usize> = Vec::new();
     let mut supplies: Vec<usize> = Vec::new();
-    let mut walkers: Vec<usize> = Vec::new();
-    let mut jammers: Vec<usize> = Vec::new();
+    let mut armor: Vec<usize> = Vec::new();
+    let mut aa_ew: Vec<usize> = Vec::new();
+    let mut artillery: Vec<usize> = Vec::new();
+    let mut vtols: Vec<usize> = Vec::new();
 
     for i in 0..MAX_UNITS {
         if s.u_active[i] == 0 || s.u_team[i] != team {
@@ -143,30 +367,53 @@ pub fn run_deploy_phase_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
         if s.u_state[i] == STATE_EMBARKED || s.u_state[i] == STATE_ROUTED {
             continue;
         }
-        match s.u_type[i] {
-            UTYPE_SNIPER => snipers.push(i),
-            UTYPE_DRONE => drones.push(i),
-            UTYPE_JETPACK | UTYPE_PHASE => infiltrators.push(i),
-            UTYPE_APC => apcs.push(i),
-            UTYPE_IFV => ifvs.push(i),
-            UTYPE_BREACHER => breachers.push(i),
-            UTYPE_COMMAND => commands.push(i),
-            UTYPE_SUPPLY => supplies.push(i),
-            UTYPE_WALKER => walkers.push(i),
-            UTYPE_JAMMER => jammers.push(i),
-            _ => {}
+        let def = &UNIT_DEFS[s.u_type[i] as usize];
+        if def.is_command {
+            commands.push(i);
+        } else if def.is_supply {
+            supplies.push(i);
+        } else if is_recon_uav(def) {
+            drones.push(i);
+        } else if def.is_air {
+            vtols.push(i);
+        } else if is_indirect_arty(def) {
+            artillery.push(i);
+        } else if def.deploy_tier == DEPLOY_INFILTRATE && !def.is_air {
+            if is_recon_inf(def) && (def.traits & TRAIT_SNIPER) != 0 {
+                recon_inf.push(i);
+            } else {
+                infiltrators.push(i);
+            }
+        } else if is_recon_inf(def) {
+            recon_inf.push(i);
+        } else if def.tab == TAB_REC && !def.is_air {
+            recon_veh.push(i);
+        } else if is_apc_carrier(def) {
+            apcs.push(i);
+        } else if is_combat_ifv(def) {
+            ifvs.push(i);
+        } else if is_heavy_armor(def) {
+            armor.push(i);
+        } else if def.tab == TAB_AA || is_jammer_role(def) {
+            aa_ew.push(i);
+        } else if def.can_garrison {
+            foot_inf.push(i);
+        } else {
+            armor.push(i);
         }
     }
 
     let nb = (s.bldg_count as usize).min(MAX_BUILDINGS);
 
     // ------------------------------------------------------------------------
-    // 3. Forward-Deploy Recon (36% Belt: SNP in 3F/2F towers + UAV scouts)
-    //    and Deep Infiltrators (43% Belt: JMP/PHS on asymmetric flank seams!)
+    // 3. Forward-Deploy Recon (36% Belt: Snipers/Spotters/GSR/UAVs)
+    //    and Deep Infiltrators (43% Belt: JMP/PHS/Stealth on flank seams!)
     // ------------------------------------------------------------------------
     let mut used_recon_bldgs: Vec<usize> = Vec::new();
     let recon_lanes = [sectors[1].y_tiles, sectors[2].y_tiles, sectors[3].y_tiles];
-    for (k, &u) in snipers.iter().enumerate() {
+    for (k, &u) in recon_inf.iter().enumerate() {
+        let def = &UNIT_DEFS[s.u_type[u] as usize];
+        let (u_min_tx, u_max_tx) = deploy_max_x(team, def.deploy_tier);
         let lane_y = recon_lanes[k % 3] * TILE_PX;
         let mut best_b: Option<(usize, i32)> = None;
         for b in 0..nb {
@@ -181,24 +428,22 @@ pub fn run_deploy_phase_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
             }
             let bx0 = s.b_x[b] as i32;
             let bx1 = bx0 + s.b_w[b] as i32 - 1;
-            if bx0 < recon_min_tx || bx1 > recon_max_tx {
+            if bx0 < u_min_tx || bx1 > u_max_tx {
                 continue;
             }
             let (bcx, bcy) = s.building_center_px(b);
             let btx = bcx / TILE_PX;
             let fwd_depth = if team == 0 { btx } else { MAP_W as i32 - 1 - btx };
-            // Strongly prefer buildings in the 22%..36% forward recon band + tallest 3F/2F towers + ridges!
             let fwd_band = if fwd_depth >= 54 { 3600 } else { 0 };
             let stories = s.b_stories[b] as i32;
             let elev = s.building_base_elev(b) as i32;
             let score = fwd_band + stories * 2600 + elev * 1900 + fwd_depth * 65 - (bcy - lane_y).abs() * 3;
-            if best_b.map_or(true, |(_, bs)| score > bs) {
+            if best_b.is_none_or(|(_, bs)| score > bs) {
                 best_b = Some((b, score));
             }
         }
 
         if let Some((b, _)) = best_b {
-            // Approach from our friendly side so perimeter tile is strictly inside the Recon belt!
             let ref_x_fp = (main_mid_tx * TILE_PX) << FP_SHIFT;
             let (_, bcy) = s.building_center_px(b);
             let (px_fp, py_fp) = s.nearest_building_perimeter_fp(b, ref_x_fp, bcy << FP_SHIFT, MOVE_INFANTRY);
@@ -208,12 +453,11 @@ pub fn run_deploy_phase_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
             sim.apply_command(s, &gar);
             used_recon_bldgs.push(b);
         } else {
-            // Fallback: elevated woodland/ridge overlook near forward edge of 36% Recon belt
             let (otx, oty) = find_best_forward_overlook(
                 s,
                 team,
-                if team == 0 { 66 } else { recon_min_tx + 1 },
-                if team == 0 { recon_max_tx - 1 } else { 173 },
+                if team == 0 { 66 } else { u_min_tx + 1 },
+                if team == 0 { u_max_tx - 1 } else { 173 },
                 recon_lanes[k % 3],
             );
             let place = Command::deploy_place(
@@ -228,6 +472,23 @@ pub fn run_deploy_phase_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
         }
     }
 
+    // Forward-deploy Recon Scout Cars / GSR Vehicles along the 36% Recon Belt!
+    for (k, &u) in recon_veh.iter().enumerate() {
+        let def = &UNIT_DEFS[s.u_type[u] as usize];
+        let lane_ty = recon_lanes[(k + 2) % 3];
+        let (sx, sy) = find_clear_deploy_slot(
+            s,
+            team,
+            def.deploy_tier,
+            recon_front_tx * TILE_PX + 8,
+            lane_ty * TILE_PX + 8,
+            def.move_class,
+            &[],
+        );
+        let place = Command::deploy_place(team, vec![u as u16], sx << FP_SHIFT, sy << FP_SHIFT, face_enemy, FORM_LINE);
+        sim.apply_command(s, &place);
+    }
+
     // Forward-deploy UAV Recon Drones along the 36% seam & queue opening recon patrol!
     let drone_lanes = [sectors[2].y_tiles, sectors[1].y_tiles, sectors[3].y_tiles];
     for (k, &u) in drones.iter().enumerate() {
@@ -240,7 +501,15 @@ pub fn run_deploy_phase_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
         sim.apply_command(s, &mv);
     }
 
-    // Deep-deploy JMP/PHS Infiltrators right up to the 43% infiltration seam on asymmetric ridges/woods!
+    // Stage Attack/SEAD VTOLs safely in rear air corridor
+    for (k, &u) in vtols.iter().enumerate() {
+        let vy = (entries[k % 3].1 * TILE_PX + 8).clamp(8 * TILE_PX, WORLD_H_PX - 8 * TILE_PX);
+        let vx = main_mid_tx * TILE_PX + 8;
+        let place = Command::deploy_place(team, vec![u as u16], vx << FP_SHIFT, vy << FP_SHIFT, face_enemy, FORM_LINE);
+        sim.apply_command(s, &place);
+    }
+
+    // Deep-deploy Infiltrators right up to the 43% infiltration seam on asymmetric ridges/woods!
     let infil_band_lo = if team == 0 { 88.max(infil_min_tx) } else { infil_min_tx + 1 };
     let infil_band_hi = if team == 0 { infil_max_tx - 1 } else { 151.min(infil_max_tx) };
     let infil_lanes = [sectors[1].y_tiles, sectors[3].y_tiles, sectors[2].y_tiles];
@@ -258,7 +527,6 @@ pub fn run_deploy_phase_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
         );
         sim.apply_command(s, &place);
 
-        // Queue opening flank advance toward the corresponding asymmetric flank sector!
         let sec = &sectors[infil_sec_targets[k % 3]];
         let fx = ((sec.x_tiles - push_dir * 6) * TILE_PX + 8).clamp(8 * TILE_PX, WORLD_W_PX - 8 * TILE_PX);
         let fy = (sec.y_tiles * TILE_PX + 8).clamp(8 * TILE_PX, WORLD_H_PX - 8 * TILE_PX);
@@ -267,25 +535,27 @@ pub fn run_deploy_phase_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
     }
 
     // ------------------------------------------------------------------------
-    // 4. Stage APC/IFV Transports, Embark Breachers, and Queue CMD_UNLOAD_AT!
+    // 4. Stage APC/IFV/Mole Transports, Embark Foot Infantry, and Queue CMD_UNLOAD_AT!
     // ------------------------------------------------------------------------
     let mut transports: Vec<usize> = Vec::with_capacity(apcs.len() + ifvs.len());
-    // Load 2x-capacity dedicated APCs first, then combat IFVs!
     transports.extend_from_slice(&apcs);
     transports.extend_from_slice(&ifvs);
 
-    // Stage transports forward on the 3 highway staging corridors inside the Main Deploy Belt
-    let trans_lanes = [1usize, 0usize, 2usize]; // Center Autobahn, North Highway, South Highway
+    let trans_lanes = [1usize, 0usize, 2usize];
     for (k, &tr) in transports.iter().enumerate() {
         let lane = trans_lanes[k % 3];
-        let stx = main_front_tx * TILE_PX + 8;
+        let tr_def = &UNIT_DEFS[s.u_type[tr] as usize];
+        let stx = if tr_def.deploy_tier == DEPLOY_RECON {
+            recon_front_tx
+        } else {
+            main_front_tx
+        } * TILE_PX + 8;
         let sty = (entries[lane].1 * TILE_PX + 8).clamp(8 * TILE_PX, WORLD_H_PX - 8 * TILE_PX);
         let place = Command::deploy_place(team, vec![tr as u16], stx << FP_SHIFT, sty << FP_SHIFT, face_enemy, FORM_LINE);
         sim.apply_command(s, &place);
     }
 
-    // Board available un-garrisoned Breachers into idle APC/IFV seats
-    let mut free_breachers: Vec<usize> = breachers
+    let mut free_inf: Vec<usize> = foot_inf
         .into_iter()
         .filter(|&u| s.u_state[u] != STATE_EMBARKED && s.u_state[u] != STATE_GARRISONED)
         .collect();
@@ -297,8 +567,7 @@ pub fn run_deploy_phase_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
         }
         let mut cur = s.u_passenger_cnt[tr] as usize;
         while cur < cap {
-            let Some(inf) = free_breachers.pop() else { break };
-            // Place infantry cleanly next to transport inside main belt, then immediately board!
+            let Some(inf) = free_inf.pop() else { break };
             let place = Command::deploy_place(team, vec![inf as u16], s.u_x[tr], s.u_y[tr], face_enemy, FORM_LINE);
             sim.apply_command(s, &place);
             let load = Command::load(team, vec![inf as u16], tr as i16);
@@ -307,8 +576,7 @@ pub fn run_deploy_phase_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
             if after > cur {
                 cur = after;
             } else {
-                // Failed to board (e.g. unexpected state) — keep inf available for main screen
-                free_breachers.push(inf);
+                free_inf.push(inf);
                 break;
             }
         }
@@ -317,7 +585,7 @@ pub fn run_deploy_phase_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
     // Queue opening `Command::unload_at` highway rush orders for every loaded transport!
     let mut empty_transports: Vec<usize> = Vec::new();
     let mut used_drop_bldgs: Vec<usize> = Vec::new();
-    let drop_sectors = [2usize, 1usize, 3usize]; // Bravo (+2) first, then North & South!
+    let drop_sectors = [2usize, 1usize, 3usize];
     let mut loaded_idx = 0usize;
 
     for &tr in &transports {
@@ -331,7 +599,6 @@ pub fn run_deploy_phase_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
         let sx = sec.x_tiles * TILE_PX + 8;
         let sy = sec.y_tiles * TILE_PX + 8;
 
-        // Pick best unoccupied standing town/urban building inside or adjacent to target sector!
         let mut best_drop_b: Option<(usize, i32)> = None;
         for b in 0..nb {
             if s.b_active[b] == 0 || s.b_occ_cnt[b] >= s.b_cap[b] {
@@ -348,10 +615,9 @@ pub fn run_deploy_phase_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
             if d2 > (22 * TILE_PX as i64) * (22 * TILE_PX as i64) {
                 continue;
             }
-            // Prefer taller buildings on our approach side of the contested town!
             let approach_bonus = if (team == 0 && bcx <= sx) || (team == 1 && bcx >= sx) { 600 } else { 0 };
             let score = (s.b_stories[b] as i32) * 1800 + approach_bonus - (isqrt(d2) * 8);
-            if best_drop_b.map_or(true, |(_, bs)| score > bs) {
+            if best_drop_b.is_none_or(|(_, bs)| score > bs) {
                 best_drop_b = Some((b, score));
             }
         }
@@ -372,40 +638,46 @@ pub fn run_deploy_phase_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
     // ------------------------------------------------------------------------
     // 5. Position Main Line Combined-Arms Screens Across All 3 Asymmetric Lanes!
     // ------------------------------------------------------------------------
-    // 5A. Home Command Vehicle -> garrison inside Home sector building if available, else center of Home!
+    // 5A. Home Command Unit -> garrison inside Home sector building if `can_garrison`, else center of Home!
     if let Some(&home_cv) = commands.first() {
+        let hdef = &UNIT_DEFS[s.u_type[home_cv] as usize];
         let hsec = &sectors[home_sec];
         let hx = hsec.x_tiles * TILE_PX + 8;
         let hy = hsec.y_tiles * TILE_PX + 8;
-        let hr_sq = ((hsec.radius_tiles - 2).max(4) * TILE_PX) as i64;
-        let hr_sq = hr_sq * hr_sq;
-        let mut home_b: Option<(usize, i32)> = None;
-        for b in 0..nb {
-            if s.b_active[b] == 0 || s.b_occ_cnt[b] >= s.b_cap[b] {
-                continue;
-            }
-            if s.b_team[b] != -1 && s.b_team[b] != team as i8 {
-                continue;
-            }
-            let bx0 = s.b_x[b] as i32;
-            let bx1 = bx0 + s.b_w[b] as i32 - 1;
-            if bx0 < main_min_tx || bx1 > main_max_tx {
-                continue;
-            }
-            let (bcx, bcy) = s.building_center_px(b);
-            let d2 = dist_sq_px(bcx, bcy, hx, hy);
-            if d2 <= hr_sq {
-                let score = (s.b_stories[b] as i32) * 1000 - isqrt(d2) * 5;
-                if home_b.map_or(true, |(_, bs)| score > bs) {
-                    home_b = Some((b, score));
+        let mut garrisoned_home = false;
+        if hdef.can_garrison {
+            let hr_sq = ((hsec.radius_tiles - 2).max(4) * TILE_PX) as i64;
+            let hr_sq = hr_sq * hr_sq;
+            let mut home_b: Option<(usize, i32)> = None;
+            for b in 0..nb {
+                if s.b_active[b] == 0 || s.b_occ_cnt[b] >= s.b_cap[b] {
+                    continue;
+                }
+                if s.b_team[b] != -1 && s.b_team[b] != team as i8 {
+                    continue;
+                }
+                let bx0 = s.b_x[b] as i32;
+                let bx1 = bx0 + s.b_w[b] as i32 - 1;
+                if bx0 < main_min_tx || bx1 > main_max_tx {
+                    continue;
+                }
+                let (bcx, bcy) = s.building_center_px(b);
+                let d2 = dist_sq_px(bcx, bcy, hx, hy);
+                if d2 <= hr_sq {
+                    let score = (s.b_stories[b] as i32) * 1000 - isqrt(d2) * 5;
+                    if home_b.is_none_or(|(_, bs)| score > bs) {
+                        home_b = Some((b, score));
+                    }
                 }
             }
+            if let Some((b, _)) = home_b {
+                let (px_fp, py_fp) = s.nearest_building_perimeter_fp(b, hx << FP_SHIFT, hy << FP_SHIFT, MOVE_INFANTRY);
+                sim.apply_command(s, &Command::deploy_place(team, vec![home_cv as u16], px_fp, py_fp, face_enemy, FORM_LINE));
+                sim.apply_command(s, &Command::garrison(team, vec![home_cv as u16], b as i16));
+                garrisoned_home = true;
+            }
         }
-        if let Some((b, _)) = home_b {
-            let (px_fp, py_fp) = s.nearest_building_perimeter_fp(b, hx << FP_SHIFT, hy << FP_SHIFT, MOVE_INFANTRY);
-            sim.apply_command(s, &Command::deploy_place(team, vec![home_cv as u16], px_fp, py_fp, face_enemy, FORM_LINE));
-            sim.apply_command(s, &Command::garrison(team, vec![home_cv as u16], b as i16));
-        } else {
+        if !garrisoned_home {
             sim.apply_command(s, &Command::deploy_place(team, vec![home_cv as u16], hx << FP_SHIFT, hy << FP_SHIFT, face_enemy, FORM_LINE));
         }
     }
@@ -427,35 +699,38 @@ pub fn run_deploy_phase_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
         sim.apply_command(s, &Command::move_units(team, vec![cv as u16], gx << FP_SHIFT, gy << FP_SHIFT, 1));
     }
 
-    // 5C. Supply Rigs -> safely staged in rear logistics corridor inside Main Deploy Belt
+    // 5C. Supply Rigs & Rear Artillery -> safely staged in rear logistics / fire-support corridor!
     if !supplies.is_empty() {
         let sup_ids: Vec<u16> = supplies.iter().map(|&u| u as u16).collect();
         let sup_x = (main_mid_tx * TILE_PX + 8) << FP_SHIFT;
         let sup_y = (sectors[home_sec].y_tiles * TILE_PX + 8) << FP_SHIFT;
         sim.apply_command(s, &Command::deploy_place(team, sup_ids, sup_x, sup_y, face_enemy, FORM_LINE));
     }
+    if !artillery.is_empty() {
+        let art_ids: Vec<u16> = artillery.iter().map(|&u| u as u16).collect();
+        let art_x = ((main_mid_tx - push_dir * 4).clamp(main_min_tx + 2, main_max_tx - 2) * TILE_PX + 8) << FP_SHIFT;
+        let art_y = (entries[1].1 * TILE_PX + 8) << FP_SHIFT;
+        sim.apply_command(s, &Command::deploy_place(team, art_ids, art_x, art_y, face_enemy, FORM_LINE));
+    }
 
-    // 5D. Stagger remaining Walkers, Jammers, un-embarked Breachers & empty transports across all 3 lanes!
+    // 5D. Stagger remaining Heavy Armor, AA/EW, un-embarked Foot Infantry & empty transports across all 3 lanes!
     let mut lane_groups: [Vec<u16>; 3] = [Vec::new(), Vec::new(), Vec::new()];
     let mut rr = 0usize;
-    let lane_cycle = [1usize, 0usize, 2usize]; // Center Bravo +2 weighted first, then North, then South
+    let lane_cycle = [1usize, 0usize, 2usize];
 
-    // Distribute Walkers across Center + Flanks
-    for &w in &walkers {
+    for &w in &armor {
         lane_groups[lane_cycle[rr % 3]].push(w as u16);
         rr += 1;
     }
-    // Place first ECM Jammer in Center umbrella, remaining on flanks
-    for (k, &j) in jammers.iter().enumerate() {
+    for (k, &j) in aa_ew.iter().enumerate() {
         lane_groups[lane_cycle[k % 3]].push(j as u16);
     }
-    // Distribute remaining foot Breachers & empty escort vehicles across lanes
-    for &u in free_breachers.iter().chain(empty_transports.iter()) {
+    for &u in free_inf.iter().chain(empty_transports.iter()) {
         lane_groups[lane_cycle[rr % 3]].push(u as u16);
         rr += 1;
     }
 
-    let lane_target_sec = [1usize, 2usize, 3usize]; // lane 0->North, lane 1->Bravo, lane 2->South
+    let lane_target_sec = [1usize, 2usize, 3usize];
     for lane_idx in 0..3 {
         if lane_groups[lane_idx].is_empty() {
             continue;
@@ -473,11 +748,10 @@ pub fn run_deploy_phase_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
         );
         sim.apply_command(s, &place);
 
-        // Queue cohesive opening formation advance toward each lane's contested sector!
         let sec = &sectors[lane_target_sec[lane_idx]];
         let gx = ((sec.x_tiles - push_dir * 5) * TILE_PX + 8).clamp(8 * TILE_PX, WORLD_W_PX - 8 * TILE_PX);
         let gy = (sec.y_tiles * TILE_PX + 8).clamp(8 * TILE_PX, WORLD_H_PX - 8 * TILE_PX);
-        let move_flags = 1u8 | ((shape & 7) << 2); // Attack-Move honoring formation shape!
+        let move_flags = 1u8 | ((shape & 7) << 2);
         let opener = Command::move_formation(
             team,
             lane_groups[lane_idx].clone(),
@@ -532,11 +806,6 @@ fn find_best_forward_overlook(s: &SimState, team: u8, min_tx: i32, max_tx: i32, 
 }
 
 /// Deterministic Human-vs-AI APM & Virtual Camera Attention Budget (zero SimState bloat!).
-/// - In `human_fair` mode (`team == 1 && s.blue_ai == 0`):
-///     * Hard-capped at 3 commands per 40-tick (2.0s) cycle (= 90 peak APM / ~45-65 EPM).
-///     * Virtual camera focus window (`radius = 680 px`, ~1 screen); outside focus at most
-///       1 urgent off-focus alert token is permitted (CV/base defense/crumbling building).
-/// - In AI-vs-AI mode (`!human_fair`): uncapped so demos & `test_12`/`test_22` stay crisp!
 struct AiBudget {
     human_fair: bool,
     remaining: i32,
@@ -625,7 +894,7 @@ impl AiBudget {
     }
 }
 
-/// Deterministic target sector chooser for idle combat squads.
+/// Deterministic target sector chooser for idle combat squads (role-generalized for all 92 units).
 #[allow(clippy::too_many_arguments)]
 fn pick_idle_combat_sector(
     s: &mut SimState,
@@ -657,26 +926,27 @@ fn pick_idle_combat_sector(
             _ => enemy_home,
         }
     } else {
-        match ut {
-            UTYPE_SNIPER | UTYPE_JETPACK => {
-                if s.sec_owner[1] != team_i { 1 }
-                else if s.sec_owner[3] != team_i { 3 }
-                else if s.sec_owner[2] != team_i { 2 }
-                else { enemy_home }
-            }
-            UTYPE_WALKER | UTYPE_IFV => {
-                if s.sec_owner[2] != team_i && s.rand_int(3) < 2 { 2 }
-                else if s.sec_owner[3] != team_i { 3 }
-                else if s.sec_owner[1] != team_i { 1 }
-                else { enemy_home }
-            }
-            _ => {
-                if s.sec_owner[2] != team_i && s.rand_int(2) == 0 { 2 }
-                else if s.sec_owner[1] != team_i && s.rand_int(2) == 0 { 1 }
-                else if s.sec_owner[3] != team_i { 3 }
-                else if s.sec_owner[2] != team_i { 2 }
-                else { enemy_home }
-            }
+        let def = &UNIT_DEFS[ut as usize];
+        if is_recon_inf(def) || def.special == SpecialKind::Jetpack || def.terrain_affinity == AFFINITY_WOODS {
+            if s.sec_owner[1] != team_i { 1 }
+            else if s.sec_owner[3] != team_i { 3 }
+            else if s.sec_owner[2] != team_i { 2 }
+            else { enemy_home }
+        } else if def.tab == TAB_ARM || is_combat_ifv(def) {
+            if s.sec_owner[2] != team_i && s.rand_int(3) < 2 { 2 }
+            else if s.sec_owner[3] != team_i { 3 }
+            else if s.sec_owner[1] != team_i { 1 }
+            else { enemy_home }
+        } else if s.sec_owner[2] != team_i && s.rand_int(2) == 0 {
+            2
+        } else if s.sec_owner[1] != team_i && s.rand_int(2) == 0 {
+            1
+        } else if s.sec_owner[3] != team_i {
+            3
+        } else if s.sec_owner[2] != team_i {
+            2
+        } else {
+            enemy_home
         }
     }
 }
@@ -697,6 +967,7 @@ pub fn run_team_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
     }
 
     let t_idx = (team as usize) & 1;
+    let fac_id = s.team_faction_id(team);
     let team_i = team as i32;
     let enemy_team = team ^ 1;
     let push_dir: i32 = if team == 0 { 1 } else { -1 };
@@ -714,7 +985,17 @@ pub fn run_team_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
     // ------------------------------------------------------------------------
     // 1. Single-Pass O(N) Tactical Census & Spatial Pre-Indexing!
     // ------------------------------------------------------------------------
-    let mut role_cnt = [0i32; UNIT_DEFS.len()];
+    let mut cmd_cnt = 0i32;
+    let mut sup_cnt = 0i32;
+    let mut salvage_cnt = 0i32;
+    let mut uav_cnt = 0i32;
+    let mut recon_cnt = 0i32;
+    let mut aa_cnt = 0i32;
+    let mut sead_cnt = 0i32;
+    let mut arty_cnt = 0i32;
+    let mut inf_cnt = 0i32;
+    let mut overseer_cnt = 0i32;
+    let mut expendable_cnt = 0i32;
     let mut active_sup_with_cargo = 0i32;
     let mut enemy_air_spotted = 0i32;
     let mut enemy_armor_spotted = 0i32;
@@ -724,7 +1005,12 @@ pub fn run_team_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
         spotted_enemies: Vec::with_capacity(64),
         spotted_heavy_armor: Vec::with_capacity(24),
         spotted_aa: Vec::with_capacity(16),
+        spotted_nonradar_aa: Vec::with_capacity(12),
+        spotted_active_radar: Vec::with_capacity(8),
+        spotted_enemy_sead: Vec::with_capacity(8),
+        spotted_cb_arty: Vec::with_capacity(8),
         friendly_sup: Vec::with_capacity(8),
+        friendly_expendables: Vec::with_capacity(16),
         needy_allies: Vec::with_capacity(32),
         threatened_hvts: Vec::with_capacity(16),
         spotted_enemy_bldgs: Vec::with_capacity(16),
@@ -744,10 +1030,27 @@ pub fn run_team_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
         if ut >= UNIT_DEFS.len() { continue; }
         let def = &UNIT_DEFS[ut];
         if s.u_team[i] == team {
-            role_cnt[ut] += 1;
-            if ut == UTYPE_SUPPLY as usize && s.u_ammo[i] > 20 {
-                if s.u_ammo[i] > 80 { active_sup_with_cargo += 1; }
-                idx.friendly_sup.push(i);
+            if def.is_command { cmd_cnt += 1; }
+            if def.is_supply {
+                sup_cnt += 1;
+                if s.u_ammo[i] > 20 {
+                    if s.u_ammo[i] > 80 { active_sup_with_cargo += 1; }
+                    idx.friendly_sup.push(i);
+                }
+            }
+            if (def.traits & TRAIT_SALVAGE) != 0 { salvage_cnt += 1; }
+            if is_recon_uav(def) { uav_cnt += 1; }
+            if def.tab == TAB_REC { recon_cnt += 1; }
+            if def.tab == TAB_AA || def.is_jammer { aa_cnt += 1; }
+            if is_sead_unit(def) { sead_cnt += 1; }
+            if is_indirect_arty(def) { arty_cnt += 1; }
+            if def.tab == TAB_INF && def.can_garrison { inf_cnt += 1; }
+            if (def.traits & TRAIT_OVERSEER) != 0 { overseer_cnt += 1; }
+            if (def.traits & TRAIT_EXPENDABLE) != 0 {
+                expendable_cnt += 1;
+                if s.u_state[i] != STATE_EMBARKED && s.u_state[i] != STATE_ROUTED {
+                    idx.friendly_expendables.push(i);
+                }
             }
             if s.u_state[i] != STATE_EMBARKED {
                 if !def.is_supply && !def.is_air && s.u_state[i] != STATE_ROUTED {
@@ -758,13 +1061,13 @@ pub fn run_team_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
                     if need >= 24 {
                         idx.needy_allies.push((i, need));
                     }
-                    if (ut == UTYPE_WALKER as usize || ut == UTYPE_COMMAND as usize)
+                    if (def.tab == TAB_ARM || def.is_command)
                         && (s.u_stress[i] > 280 || s.u_hp[i] * 100 < s.u_max_hp[i].max(1) * 60)
                     {
                         idx.threatened_hvts.push(i);
                     }
                 }
-                if !def.is_supply && !def.is_air && ut != UTYPE_COMMAND as usize && ut != UTYPE_APC as usize {
+                if !def.is_supply && !def.is_air && !def.is_command && !is_apc_carrier(def) && !is_indirect_arty(def) {
                     let ux = s.u_x[i] >> FP_SHIFT;
                     let uy = s.u_y[i] >> FP_SHIFT;
                     front_x_sum += ux as i64;
@@ -786,8 +1089,23 @@ pub fn run_team_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
             if def.is_air { enemy_air_spotted += 1; }
             if def.front_armor > 0 { enemy_armor_spotted += 1; }
             if def.front_armor >= 6 { idx.spotted_heavy_armor.push(i); }
-            if def.dmg_family == DMG_AA_FLAK || def.alt_dmg_family == DMG_AA_FLAK {
+            let is_aa_threat = def.dmg_family == DMG_AA_FLAK
+                || def.alt_dmg_family == DMG_AA_FLAK
+                || def.target_domain == TARGET_AIR;
+            if is_aa_threat && ((def.traits & TRAIT_RADAR_AA) == 0 || s.u_radar_off[i] == 0) {
                 idx.spotted_aa.push(i);
+                if (def.traits & TRAIT_RADAR_AA) == 0 {
+                    idx.spotted_nonradar_aa.push(i);
+                }
+            }
+            if (def.traits & TRAIT_RADAR_AA) != 0 && s.u_radar_off[i] == 0 {
+                idx.spotted_active_radar.push(i);
+            }
+            if is_sead_unit(def) {
+                idx.spotted_enemy_sead.push(i);
+            }
+            if (def.traits & TRAIT_INDIRECT_ARTY) != 0 && s.u_cb_ping_ttl[i] > 0 {
+                idx.spotted_cb_arty.push(i);
             }
             let gb = s.u_garrison_bldg[i];
             if gb >= 0 && (gb as usize) < MAX_BUILDINGS {
@@ -819,7 +1137,6 @@ pub fn run_team_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
         || (s.sec_owner[home_sec] != team_i && tick >= 200)
         || enemy_near_home;
 
-    // Deterministic Virtual Camera Attention Focal Point (rotates across contested/frontline/home hotspots!)
     let cycle = (tick / 40).max(0) as usize;
     let (focus_x, focus_y) = if human_fair {
         if home_under_threat && (cycle & 1) == 0 {
@@ -849,84 +1166,178 @@ pub fn run_team_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
     let mut budget = AiBudget::new(human_fair, focus_x, focus_y);
 
     // ------------------------------------------------------------------------
-    // 2. Smart Combined-Arms Force-Composition Purchasing (costs 1 APM token!)
+    // 2. Deck-Driven Combined-Arms Reinforcement Purchasing (`CMD_SPAWN_CARD`!)
     // ------------------------------------------------------------------------
     let needy_cnt = idx.needy_allies.len() as i32;
-    if !budget.exhausted() && s.req[t_idx] >= 50 && s.unit_alive < 440 && (!is_mission_red || tick > 180) {
-        let pick_opt: Option<u8> = if role_cnt[UTYPE_COMMAND as usize] < 2 {
-            Some(UTYPE_COMMAND)
-        } else if (active_sup_with_cargo == 0 && needy_cnt >= 1) || (role_cnt[UTYPE_SUPPLY as usize] < 2 && needy_cnt >= 4) {
-            Some(UTYPE_SUPPLY)
-        } else if role_cnt[UTYPE_DRONE as usize] < 1 {
-            Some(UTYPE_DRONE)
-        } else if role_cnt[UTYPE_JAMMER as usize] < 1 && (enemy_air_spotted > 0 || enemy_armor_spotted >= 2) {
-            Some(UTYPE_JAMMER)
-        } else if role_cnt[UTYPE_BREACHER as usize] < 3 {
-            Some(UTYPE_BREACHER)
-        } else if s.req[t_idx] >= 95 {
-            let pool: [u8; 11] = if enemy_armor_spotted >= 2 {
-                [UTYPE_WALKER, UTYPE_WALKER, UTYPE_PHASE, UTYPE_IFV, UTYPE_APC, UTYPE_BREACHER, UTYPE_SNIPER, UTYPE_JETPACK, UTYPE_JAMMER, UTYPE_DRONE, UTYPE_COMMAND]
+    let enemy_garrisons = idx.spotted_enemy_bldgs.len() as i32;
+    let enemy_radars = idx.spotted_active_radar.len() as i32;
+    if !budget.exhausted() && s.req[t_idx] >= 45 && s.unit_alive < 440 && (!is_mission_red || tick > 180) {
+        if s.deck_card_cnt[t_idx] > 0 {
+            let avail_req = s.req[t_idx];
+            let roll = s.rand_int(100);
+            let card_pick = if cmd_cnt < 2 {
+                pick_deck_card(s, team, avail_req, |d, _| if d.is_command { 200 - d.cost } else { 0 })
+            } else if (active_sup_with_cargo == 0 && needy_cnt >= 1) || (sup_cnt < 2 && needy_cnt >= 4) {
+                pick_deck_card(s, team, avail_req, |d, _| {
+                    if d.is_supply { 150 + if (d.traits & TRAIT_SALVAGE) != 0 && s.wreck_alive > 0 { 30 } else { 0 } } else { 0 }
+                })
+            } else if salvage_cnt == 0 && s.wreck_alive >= 2 {
+                pick_deck_card(s, team, avail_req, |d, _| if (d.traits & TRAIT_SALVAGE) != 0 { 160 } else { 0 })
+            } else if uav_cnt == 0 && recon_cnt < 2 {
+                pick_deck_card(s, team, avail_req, |d, _| {
+                    if d.tab == TAB_REC { 120 + if d.is_air { 40 } else if (d.traits & TRAIT_GSR) != 0 { 25 } else { 10 } } else { 0 }
+                })
+            } else if enemy_air_spotted > 0 && aa_cnt < 2 {
+                pick_deck_card(s, team, avail_req, |d, _| {
+                    if d.tab == TAB_AA { 130 + if !d.is_jammer { 35 } else { 10 } } else { 0 }
+                })
+            } else if enemy_radars > 0 && sead_cnt == 0 {
+                pick_deck_card(s, team, avail_req, |d, _| if is_sead_unit(d) { 180 } else { 0 })
+            } else if expendable_cnt >= 2 && overseer_cnt == 0 {
+                pick_deck_card(s, team, avail_req, |d, _| if is_overseer_role(d) { 170 } else { 0 })
+            } else if inf_cnt < 3 {
+                pick_deck_card(s, team, avail_req, |d, trn| {
+                    if d.tab == TAB_INF && d.can_garrison {
+                        100 + if trn.is_some() { 25 } else { 0 }
+                            + if enemy_garrisons > 0 && (d.traits & (TRAIT_THERMOBARIC | TRAIT_NEURO_TOXIN)) != 0 { 45 } else { 0 }
+                    } else {
+                        0
+                    }
+                })
+            } else if arty_cnt == 0 && (enemy_garrisons > 0 || tick > 320) && avail_req >= 140 {
+                pick_deck_card(s, team, avail_req, |d, _| {
+                    if is_indirect_arty(d) && (d.traits & TRAIT_SMOKE_ARTY) == 0 {
+                        120 + if enemy_garrisons > 0 && (d.traits & (TRAIT_THERMOBARIC | TRAIT_NEURO_TOXIN)) != 0 { 40 } else { 0 }
+                    } else {
+                        0
+                    }
+                })
+            } else if avail_req >= 95 {
+                // Faction-doctrine combined-arms reinforcement roll!
+                let want_tab = match fac_id {
+                    FACTION_FERRUM => {
+                        if (enemy_armor_spotted >= 2 && roll < 42) || roll < 32 { TAB_ARM }
+                        else if roll < 68 { TAB_INF }
+                        else if roll < 82 { TAB_ART }
+                        else if roll < 92 { TAB_AA }
+                        else { TAB_VTL }
+                    }
+                    FACTION_CHIMERA => {
+                        if enemy_armor_spotted >= 2 && roll < 35 { TAB_VTL }
+                        else if roll < 36 { TAB_INF }
+                        else if roll < 58 { TAB_REC }
+                        else if roll < 76 { TAB_ARM }
+                        else if roll < 88 { TAB_VTL }
+                        else { TAB_ART }
+                    }
+                    _ => {
+                        // FACTION_AEGIS
+                        if (enemy_armor_spotted >= 2 && roll < 40) || (32..60).contains(&roll) { TAB_ARM }
+                        else if roll < 32 { TAB_INF }
+                        else if roll < 74 { TAB_REC }
+                        else if roll < 84 { TAB_ART }
+                        else if roll < 92 { TAB_AA }
+                        else { TAB_VTL }
+                    }
+                };
+                let salt = (tick / 20 + roll) as usize;
+                pick_deck_card(s, team, avail_req, |d, trn| {
+                    if d.is_supply || d.is_command {
+                        return 0;
+                    }
+                    let mut sc = if d.tab == want_tab { 120 } else { 30 };
+                    if enemy_armor_spotted >= 2 && (d.pen >= 10 || d.alt_pen >= 10) {
+                        sc += 30;
+                    }
+                    if enemy_garrisons > 0 && (d.traits & (TRAIT_THERMOBARIC | TRAIT_NEURO_TOXIN)) != 0 {
+                        sc += 35;
+                    }
+                    if trn.is_some() && d.tab == TAB_INF {
+                        sc += 12;
+                    }
+                    sc + (((d.id as usize).wrapping_mul(17).wrapping_add(salt)) % 23) as i32
+                })
             } else {
-                [UTYPE_BREACHER, UTYPE_BREACHER, UTYPE_APC, UTYPE_IFV, UTYPE_WALKER, UTYPE_SNIPER, UTYPE_JETPACK, UTYPE_PHASE, UTYPE_JAMMER, UTYPE_DRONE, UTYPE_COMMAND]
+                None
             };
-            Some(pool[s.rand_int(pool.len() as i32) as usize])
-        } else {
-            None
-        };
 
-        if let Some(pick) = pick_opt {
-            let def = &UNIT_DEFS[pick as usize];
-            let fac = &FACTIONS[t_idx];
-            let cost = if def.move_class == MOVE_INFANTRY { (def.cost * fac.inf_cost_pct) / 100 } else { def.cost };
-            if s.req[t_idx] >= cost {
-                let (rx, ry) = if pick == UTYPE_SUPPLY || pick == UTYPE_APC {
-                    ((front_cx - push_dir * 95).clamp(4 * TILE_PX, WORLD_W_PX - 4 * TILE_PX), front_cy)
+            if let Some((slot, _cost, lead_ut)) = card_pick {
+                let ut = s.deck_unit[t_idx][slot];
+                let def = &UNIT_DEFS[ut as usize];
+                let (rx, ry) = if def.is_supply || is_apc_carrier(def) || is_indirect_arty(def) {
+                    ((front_cx - push_dir * 120).clamp(4 * TILE_PX, WORLD_W_PX - 4 * TILE_PX), front_cy)
                 } else {
-                    let sec_idx = match pick {
-                        UTYPE_COMMAND => {
-                            if sector_needs_cv(s, home_sec, team) { home_sec }
-                            else if sector_needs_cv(s, 2, team) { 2 }
-                            else if sector_needs_cv(s, 1, team) { 1 }
-                            else if sector_needs_cv(s, 3, team) { 3 }
-                            else { enemy_home }
-                        }
-                        _ if home_under_threat => home_sec,
-                        _ if mid_all_owned && s.sec_owner[enemy_home] != team_i => enemy_home,
-                        UTYPE_SNIPER | UTYPE_JETPACK => {
-                            if s.sec_owner[1] != team_i { 1 }
-                            else if s.sec_owner[3] != team_i { 3 }
-                            else if s.sec_owner[2] != team_i { 2 }
-                            else { enemy_home }
-                        }
-                        UTYPE_WALKER | UTYPE_IFV => {
-                            if s.sec_owner[2] != team_i { 2 }
-                            else if s.sec_owner[3] != team_i { 3 }
-                            else if s.sec_owner[1] != team_i { 1 }
-                            else { enemy_home }
-                        }
-                        _ => {
-                            if s.sec_owner[2] != team_i && s.rand_int(2) == 0 { 2 }
-                            else if owned_cnt >= 3 && s.sec_owner[enemy_home] != team_i && s.rand_int(2) == 0 { enemy_home }
-                            else { 1 + s.rand_int(3) as usize }
-                        }
+                    let sec_idx = if def.is_command {
+                        if sector_needs_cv(s, home_sec, team) { home_sec }
+                        else if sector_needs_cv(s, 2, team) { 2 }
+                        else if sector_needs_cv(s, 1, team) { 1 }
+                        else if sector_needs_cv(s, 3, team) { 3 }
+                        else { enemy_home }
+                    } else if home_under_threat {
+                        home_sec
+                    } else if mid_all_owned && s.sec_owner[enemy_home] != team_i {
+                        enemy_home
+                    } else if is_recon_inf(def) || def.special == SpecialKind::Jetpack {
+                        if s.sec_owner[1] != team_i { 1 }
+                        else if s.sec_owner[3] != team_i { 3 }
+                        else if s.sec_owner[2] != team_i { 2 }
+                        else { enemy_home }
+                    } else if def.tab == TAB_ARM {
+                        if s.sec_owner[2] != team_i { 2 }
+                        else if s.sec_owner[3] != team_i { 3 }
+                        else if s.sec_owner[1] != team_i { 1 }
+                        else { enemy_home }
+                    } else if s.sec_owner[2] != team_i && s.rand_int(2) == 0 {
+                        2
+                    } else if owned_cnt >= 3 && s.sec_owner[enemy_home] != team_i && s.rand_int(2) == 0 {
+                        enemy_home
+                    } else {
+                        1 + s.rand_int(3) as usize
                     };
-                    let (tx_t, ty_t) = pick_frontline_spread_target(s, sec_idx, (s.tick as usize).wrapping_add(pick as usize), pick, team, push_dir);
+                    let (tx_t, ty_t) = pick_frontline_spread_target(s, sec_idx, (s.tick as usize).wrapping_add(lead_ut as usize), lead_ut, team, push_dir);
                     (tx_t * TILE_PX + 8, ty_t * TILE_PX + 8)
                 };
-                let cmd = Command::spawn(team, pick, rx << FP_SHIFT, ry << FP_SHIFT);
-                // Macro HUD call-in costs 1 normal command token (does not consume off-focus micro alert)
+                let cmd = Command::spawn_card(team, slot as u8, rx << FP_SHIFT, ry << FP_SHIFT);
                 budget.try_issue(sim, s, &cmd, budget.focus_x, budget.focus_y, false);
+            }
+        } else {
+            // Legacy deckless fallback
+            let pick_opt: Option<u8> = if cmd_cnt < 2 {
+                Some(UTYPE_COMMAND)
+            } else if (active_sup_with_cargo == 0 && needy_cnt >= 1) || (sup_cnt < 2 && needy_cnt >= 4) {
+                Some(UTYPE_SUPPLY)
+            } else if uav_cnt < 1 {
+                Some(UTYPE_DRONE)
+            } else if aa_cnt < 1 && (enemy_air_spotted > 0 || enemy_armor_spotted >= 2) {
+                Some(UTYPE_JAMMER)
+            } else if inf_cnt < 3 {
+                Some(UTYPE_BREACHER)
+            } else if s.req[t_idx] >= 95 {
+                let pool: [u8; 11] = if enemy_armor_spotted >= 2 {
+                    [UTYPE_WALKER, UTYPE_WALKER, UTYPE_PHASE, UTYPE_IFV, UTYPE_APC, UTYPE_BREACHER, UTYPE_SNIPER, UTYPE_JETPACK, UTYPE_JAMMER, UTYPE_DRONE, UTYPE_COMMAND]
+                } else {
+                    [UTYPE_BREACHER, UTYPE_BREACHER, UTYPE_APC, UTYPE_IFV, UTYPE_WALKER, UTYPE_SNIPER, UTYPE_JETPACK, UTYPE_PHASE, UTYPE_JAMMER, UTYPE_DRONE, UTYPE_COMMAND]
+                };
+                Some(pool[s.rand_int(pool.len() as i32) as usize])
+            } else {
+                None
+            };
+            if let Some(pick) = pick_opt {
+                let def = &UNIT_DEFS[pick as usize];
+                let fac = &FACTIONS[fac_id as usize];
+                let cost = if def.move_class == MOVE_INFANTRY { (def.cost * fac.inf_cost_pct) / 100 } else { def.cost };
+                if s.req[t_idx] >= cost {
+                    let sec_idx = if home_under_threat { home_sec } else if s.sec_owner[2] != team_i { 2 } else { 1 + s.rand_int(3) as usize };
+                    let (tx_t, ty_t) = pick_frontline_spread_target(s, sec_idx, (s.tick as usize).wrapping_add(pick as usize), pick, team, push_dir);
+                    let cmd = Command::spawn(team, pick, (tx_t * TILE_PX + 8) << FP_SHIFT, (ty_t * TILE_PX + 8) << FP_SHIFT);
+                    budget.try_issue(sim, s, &cmd, budget.focus_x, budget.focus_y, false);
+                }
             }
         }
     }
 
     // ------------------------------------------------------------------------
     // 3. Per-Role Tactical Unit Micro & Doctrine
-    //    - In `human_fair` mode:
-    //        3P1: Urgent Survival & CV Priority Pass (rotating cursor `start_u`)
-    //        3P2: Human Box-Select Group-Move Batching (up to 4 nearby idle squads = 1 APM!)
-    //        3P3: Rotating Unit Attention Cursor micro inside camera focus window
-    //    - In `!human_fair` (AI-vs-AI): uncapped 0..MAX_UNITS pass!
     // ------------------------------------------------------------------------
     let start_u = if human_fair {
         (cycle * 37) % MAX_UNITS
@@ -936,7 +1347,7 @@ pub fn run_team_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
     let mut handled = [false; MAX_UNITS];
 
     if human_fair && !budget.exhausted() {
-        // Pass 3P1: Urgent survival (crumbling buildings, endangered CVs / heavy armor / loaded transports)
+        // Pass 3P1: Urgent survival (crumbling buildings, Radar AA vs SEAD, CVs, loaded carriers, low-HP armor)
         for step in 0..MAX_UNITS {
             if budget.exhausted() { break; }
             let i = (start_u + step) % MAX_UNITS;
@@ -945,7 +1356,7 @@ pub fn run_team_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
             if st == STATE_JUMPING || st == STATE_ROUTED || st == STATE_EMBARKED { continue; }
             if is_mission_red && (13..=17).contains(&i) && tick < 200 { continue; }
 
-            let ut = s.u_type[i];
+            let def = &UNIT_DEFS[s.u_type[i] as usize];
             let ux = s.u_x[i] >> FP_SHIFT;
             let uy = s.u_y[i] >> FP_SHIFT;
 
@@ -961,7 +1372,7 @@ pub fn run_team_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
                         }
                         continue;
                     }
-                    if ut == UTYPE_COMMAND {
+                    if def.is_command {
                         let cur_z = s.zone_at_world(ux, uy);
                         let in_needed_sec = cur_z >= 0 && sector_needs_cv(s, cur_z as usize, team);
                         let next_cv_target = pick_command_sector(
@@ -981,23 +1392,35 @@ pub fn run_team_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
                 continue;
             }
 
-            if ut == UTYPE_COMMAND {
+            // Urgent Law 3 Radar AA SEAD counterplay!
+            if is_radar_aa(def) && !idx.spotted_enemy_sead.is_empty() {
+                let sead_near = nearest_from_list(s, &idx.spotted_enemy_sead, ux, uy, 590).is_some();
+                if sead_near && s.u_radar_off[i] == 0 {
+                    let cmd = Command::toggle_radar(team, vec![i as u16]);
+                    if budget.try_issue(sim, s, &cmd, ux, uy, true) {
+                        handled[i] = true;
+                        continue;
+                    }
+                }
+            }
+
+            if def.is_command {
                 let prev = budget.issued;
                 ai_step_command(sim, s, &idx, &mut budget, i, team, push_dir, home_sec, enemy_home, mid_all_owned, friendly_near_enemy_home);
                 if budget.issued > prev {
                     handled[i] = true;
                 }
-            } else if ut == UTYPE_APC && (s.u_passenger_cnt[i] > 0 || s.u_passenger[i] >= 0) {
+            } else if is_apc_carrier(def) && (s.u_passenger_cnt[i] > 0 || s.u_passenger[i] >= 0) {
                 let prev = budget.issued;
                 ai_step_apc(sim, s, &idx, &mut budget, i, team, push_dir, home_sec, enemy_home, home_under_threat, front_cx, front_cy, front_cnt);
                 if budget.issued > prev {
                     handled[i] = true;
                 }
-            } else if ut == UTYPE_WALKER {
+            } else if is_heavy_armor(def) {
                 let hp_pct = (s.u_hp[i] as i32 * 100) / s.u_max_hp[i].max(1) as i32;
                 if hp_pct <= 45 {
                     let prev = budget.issued;
-                    ai_step_walker(sim, s, &idx, &mut budget, i, team, push_dir);
+                    ai_step_armor(sim, s, &idx, &mut budget, i, team, push_dir);
                     if budget.issued > prev {
                         handled[i] = true;
                     }
@@ -1015,8 +1438,10 @@ pub fn run_team_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
                 if handled[i] || s.u_active[i] == 0 || s.u_team[i] != team { continue; }
                 if s.u_state[i] != STATE_IDLE { continue; }
                 if is_mission_red && (13..=17).contains(&i) && tick < 200 { continue; }
-                let ut = s.u_type[i];
-                if matches!(ut, UTYPE_COMMAND | UTYPE_SUPPLY | UTYPE_APC | UTYPE_DRONE) { continue; }
+                let def = &UNIT_DEFS[s.u_type[i] as usize];
+                if def.is_command || def.is_supply || is_apc_carrier(def) || def.is_air || is_indirect_arty(def) || is_radar_aa(def) || is_overseer_role(def) {
+                    continue;
+                }
                 let ux = s.u_x[i] >> FP_SHIFT;
                 let uy = s.u_y[i] >> FP_SHIFT;
                 if budget.in_focus(ux, uy) {
@@ -1038,8 +1463,10 @@ pub fn run_team_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
                 if j == anchor || handled[j] || s.u_active[j] == 0 || s.u_team[j] != team { continue; }
                 if s.u_state[j] != STATE_IDLE { continue; }
                 if is_mission_red && (13..=17).contains(&j) && tick < 200 { continue; }
-                let ut = s.u_type[j];
-                if matches!(ut, UTYPE_COMMAND | UTYPE_SUPPLY | UTYPE_APC | UTYPE_DRONE) { continue; }
+                let def = &UNIT_DEFS[s.u_type[j] as usize];
+                if def.is_command || def.is_supply || is_apc_carrier(def) || def.is_air || is_indirect_arty(def) || is_radar_aa(def) || is_overseer_role(def) {
+                    continue;
+                }
                 let jx = s.u_x[j] >> FP_SHIFT;
                 let jy = s.u_y[j] >> FP_SHIFT;
                 if dist_sq_px(ax, ay, jx, jy) <= 320 * 320 {
@@ -1098,8 +1525,6 @@ pub fn run_team_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
                     continue;
                 }
                 if def.is_command {
-                    // Sticky WARNO capture: once the terrain-shaped Control Area our garrisoned CV is inside
-                    // is 100% owned, uncontested & safely held, evacuate to capture remaining Control Areas!
                     let cur_z = s.zone_at_world(ux, uy);
                     let in_needed_sec = cur_z >= 0 && sector_needs_cv(s, cur_z as usize, team);
                     let next_cv_target = pick_command_sector(
@@ -1112,10 +1537,9 @@ pub fn run_team_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
                         let cmd = Command::evacuate(team, vec![i as u16]);
                         budget.try_issue(sim, s, &cmd, ux, uy, true);
                     }
-                } else if ut != UTYPE_SNIPER {
+                } else if !is_recon_inf(def) {
                     let near_enemy = nearest_from_list(s, &idx.spotted_enemies, ux, uy, 460);
                     let cur_z = s.zone_at_world(ux, uy);
-                    // Stay to anchor the Fortification Bonus (+1 VP) inside contested/mid/owned Control Areas!
                     let anchoring_zone = cur_z >= 0 && cur_z as usize != home_sec
                         && (s.sec_owner[cur_z as usize] == team_i || s.sec_contested[cur_z as usize] != 0);
                     let dist_to_mid = (ux - sectors[2].x_tiles * TILE_PX).abs();
@@ -1131,44 +1555,75 @@ pub fn run_team_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
             continue;
         }
 
-        if ut == UTYPE_SUPPLY {
+        // 3B. Dedicated Role Handlers (all 92 units across all 3 factions!)
+        if def.is_supply {
             ai_step_supply(sim, s, &idx, &mut budget, i, team, push_dir, home_sec, front_cx, front_cy);
             continue;
         }
-        if ut == UTYPE_DRONE {
+        if is_recon_uav(def) {
             ai_step_drone(sim, s, &idx, &mut budget, i, team, push_dir, front_lead_x, front_cy, enemy_home, mid_all_owned);
             continue;
         }
-        if ut == UTYPE_COMMAND {
+        if is_sead_unit(def) {
+            ai_step_sead(sim, s, &idx, &mut budget, i, team, push_dir, front_cx, front_cy);
+            continue;
+        }
+        if is_attack_vtol(def) {
+            ai_step_attack_vtol(sim, s, &idx, &mut budget, i, team, push_dir, front_cx, front_cy);
+            continue;
+        }
+        if def.is_command {
             ai_step_command(sim, s, &idx, &mut budget, i, team, push_dir, home_sec, enemy_home, mid_all_owned, friendly_near_enemy_home);
             continue;
         }
-        if ut == UTYPE_APC {
+        if is_indirect_arty(def) {
+            ai_step_indirect_arty(sim, s, &idx, &mut budget, i, team, push_dir, front_cx, front_cy);
+            continue;
+        }
+        if is_radar_aa(def) {
+            ai_step_radar_aa(sim, s, &idx, &mut budget, i, team, push_dir, front_cx, front_cy);
+            continue;
+        }
+        if is_apc_carrier(def) {
             ai_step_apc(sim, s, &idx, &mut budget, i, team, push_dir, home_sec, enemy_home, home_under_threat, front_cx, front_cy, front_cnt);
             continue;
         }
-        if ut == UTYPE_IFV && ai_step_ifv(sim, s, &idx, &mut budget, i, team, push_dir) {
+        if is_combat_ifv(def) && ai_step_ifv(sim, s, &idx, &mut budget, i, team, push_dir) {
             continue;
         }
-        if ut == UTYPE_WALKER && ai_step_walker(sim, s, &idx, &mut budget, i, team, push_dir) {
+        if is_heavy_armor(def) && ai_step_armor(sim, s, &idx, &mut budget, i, team, push_dir) {
             continue;
         }
-        if ut == UTYPE_SNIPER && ai_step_sniper(sim, s, &idx, &mut budget, i, team, push_dir) {
+        if is_recon_inf(def) && ai_step_sniper(sim, s, &idx, &mut budget, i, team, push_dir) {
             continue;
         }
-        if ut == UTYPE_JAMMER && ai_step_jammer(sim, s, &idx, &mut budget, i, team, push_dir, front_cx, front_cy) {
+        if is_jammer_role(def) && ai_step_jammer(sim, s, &idx, &mut budget, i, team, push_dir, front_cx, front_cy) {
             continue;
         }
-        if ut == UTYPE_PHASE && ai_step_phase(sim, s, &idx, &mut budget, i, team) {
+        if def.special == SpecialKind::Phase && ai_step_phase(sim, s, &idx, &mut budget, i, team) {
             continue;
         }
-        if ut == UTYPE_JETPACK && ai_step_jetpack(sim, s, &idx, &mut budget, i, team, push_dir) {
+        if def.special == SpecialKind::Jetpack && ai_step_jetpack(sim, s, &idx, &mut budget, i, team, push_dir) {
             continue;
+        }
+        if is_overseer_role(def) && ai_step_overseer(sim, s, &idx, &mut budget, i, team, push_dir) {
+            continue;
+        }
+        if (def.traits & TRAIT_SALVAGE) != 0 && ai_step_salvage_wreck(sim, s, &idx, &mut budget, i, team) {
+            continue;
+        }
+        if is_anti_garrison_role(def)
+            && s.u_target_bldg[i] == BLDG_NONE
+            && budget.can_issue(ux, uy, false)
+            && let Some(eb) = nearest_enemy_bldg(s, &idx.spotted_enemy_bldgs, ux, uy, 320)
+        {
+            let cmd = Command::attack_building(team, vec![i as u16], eb);
+            if budget.try_issue(sim, s, &cmd, ux, uy, false) {
+                continue;
+            }
         }
 
-        // Active Frontline Contact Fan-Out (wherever the frontline forms!):
-        // Staggered by `(i + tick/8) & 3 == 0` so units cleanly fan off highways into woods/flanks
-        // without thrashing flow-field targets every AI cycle!
+        // Active Frontline Contact Fan-Out
         if (st == STATE_MOVE || st == STATE_ATTACK_MOVE)
             && (((i as i32) + (tick >> 3)) & 3) == 0
             && !def.is_air
@@ -1186,7 +1641,6 @@ pub fn run_team_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
             let on_road = s.tile_type[cur_ty * MAP_W + cur_tx] == TERRAIN_ROAD;
             let tgt_on_road = s.tile_type[tgt_ty * MAP_W + tgt_tx] == TERRAIN_ROAD;
             let dist_to_goal_sq = dist_sq_px(ux, uy, s.u_target_x[i] >> FP_SHIFT, s.u_target_y[i] >> FP_SHIFT);
-            // Skip if already heading to a short-range off-road fan-out position!
             if dist_to_goal_sq > 140 * 140 || on_road || tgt_on_road {
                 let near_enemy_opt = nearest_from_list(s, &idx.spotted_enemies, ux, uy, 330);
                 let aoc_here = s.aoc_at_world(ux, uy);
@@ -1195,7 +1649,6 @@ pub fn run_team_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
                     || (team == 0 && aoc_here < 0)
                     || (team == 1 && aoc_here > 0);
                 if near_frontline {
-                    // O(1) per-team spatial hash grid crowd check!
                     let mut crowd_cnt = 0i32;
                     let gcx = (s.u_x[i] >> GRID_SHIFT).clamp(0, GRID_W as i32 - 1);
                     let gcy = (s.u_y[i] >> GRID_SHIFT).clamp(0, GRID_H as i32 - 1);
@@ -1217,12 +1670,12 @@ pub fn run_team_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
                             }
                         }
                     }
-                    if (on_road && (crowd_cnt >= 1 || near_enemy_opt.is_some())) || crowd_cnt >= 3 {
-                        if let Some((fx, fy)) = find_frontline_fanout_pos(s, i, ut, team, push_dir, near_enemy_opt) {
-                            let cmd = Command::move_units(team, vec![i as u16], fx << FP_SHIFT, fy << FP_SHIFT, 1);
-                            budget.try_issue(sim, s, &cmd, ux, uy, false);
-                            continue;
-                        }
+                    if ((on_road && (crowd_cnt >= 1 || near_enemy_opt.is_some())) || crowd_cnt >= 3)
+                        && let Some((fx, fy)) = find_frontline_fanout_pos(s, i, ut, team, push_dir, near_enemy_opt)
+                    {
+                        let cmd = Command::move_units(team, vec![i as u16], fx << FP_SHIFT, fy << FP_SHIFT, 1);
+                        budget.try_issue(sim, s, &cmd, ux, uy, false);
+                        continue;
                     }
                 }
             }
@@ -1235,20 +1688,18 @@ pub fn run_team_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
             );
             let sec = &sectors[sec_idx];
 
-            // Opportunistically garrison nearby buildings when in combat or inside/near our target sector
-            // (garrisoned buildings grant +65% control power + Fortification VP bonus!)
             if def.can_garrison {
                 let sec_cx = sec.x_tiles * TILE_PX + 8;
                 let sec_cy = sec.y_tiles * TILE_PX + 8;
                 let near_target_or_fight = s.zone_at_world(ux, uy) == sec_idx as i8
                     || dist_sq_px(ux, uy, sec_cx, sec_cy) <= 400 * 400
                     || nearest_from_list(s, &idx.spotted_enemies, ux, uy, 420).is_some();
-                if near_target_or_fight {
-                    if let Some(b) = find_best_tactical_building(s, &idx.open_bldgs, ux, uy, 280, false) {
-                        let cmd = Command::garrison(team, vec![i as u16], b);
-                        budget.try_issue(sim, s, &cmd, ux, uy, false);
-                        continue;
-                    }
+                if near_target_or_fight
+                    && let Some(b) = find_best_tactical_building(s, &idx.open_bldgs, ux, uy, 280, false)
+                {
+                    let cmd = Command::garrison(team, vec![i as u16], b);
+                    budget.try_issue(sim, s, &cmd, ux, uy, false);
+                    continue;
                 }
             }
 
@@ -1264,7 +1715,6 @@ pub fn run_team_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
         }
     }
 
-    // Record exact deterministic command telemetry on Simulation (zero SimState bloat!)
     sim.last_ai_cmds_issued[t_idx] = budget.issued;
     sim.total_ai_cmds_issued[t_idx] = sim.total_ai_cmds_issued[t_idx].saturating_add(budget.issued as u32);
 }
@@ -1288,9 +1738,9 @@ fn pick_frontline_spread_target(
 ) -> (i32, i32) {
     let sec = s.map_spec().sectors[sec_idx];
     let def = &UNIT_DEFS[ut as usize];
+    let nav_mc = unit_nav_move_class(ut);
     let is_inf = def.move_class == MOVE_INFANTRY;
-    // Spread deterministically across 7 wide lateral lanes (-24..+24 tiles) + flanking ring slots!
-    let lane = ((unit_idx as i32 * 5 + (s.tick / 120)) % 7) - 3; // -3..=+3
+    let lane = ((unit_idx as i32 * 5 + (s.tick / 120)) % 7) - 3;
     let depth_off = (((unit_idx as i32) % 3) - 1) * 7 - push_dir * 4;
     let base_tx = (sec.x_tiles + depth_off + s.rand_int(7) - 3).clamp(4, MAP_W as i32 - 5);
     let base_ty = (sec.y_tiles + lane * 8 + s.rand_int(7) - 3).clamp(4, MAP_H as i32 - 5);
@@ -1299,8 +1749,6 @@ fn pick_frontline_spread_target(
     let mut best_score = i32::MIN;
     let target_z = sec_idx as i8;
 
-    // Sample 12 terrain candidates around the assigned wide lane -> snap into woods, high ground,
-    // cover & off-road positions inside the Control Area or its surrounding flanking ring!
     for step in 0..12i32 {
         let ox = ((step % 4) - 1) * 4 - 2;
         let oy = ((step / 4) - 1) * 4;
@@ -1308,33 +1756,27 @@ fn pick_frontline_spread_target(
         let ty = (base_ty + oy).clamp(4, MAP_H as i32 - 5);
         let idx = (ty as usize) * MAP_W + (tx as usize);
         let tt = s.tile_type[idx];
-        let tp = &TERRAIN_PROPS[tt as usize];
-        let passable = match def.move_class {
-            MOVE_INFANTRY => !tp.blocks_inf,
-            MOVE_WALKER => !tp.blocks_walker,
-            MOVE_AIR_DRONE => true,
-            _ => !tp.blocks_veh,
-        };
-        if !passable { continue; }
+        if !def.is_air && !is_tile_passable(nav_mc, tt) {
+            continue;
+        }
 
         let mut score = 0i32;
         if s.tile_zone[idx] == target_z {
-            score += 40; // Inside the sculpted Control Area!
+            score += 40;
         } else if s.tile_zone_ring[idx] == target_z {
-            score += if !is_inf && (unit_idx % 3 == 0) { 36 } else { 18 }; // Surrounding flank pressure!
+            score += if !is_inf && unit_idx.is_multiple_of(3) { 36 } else { 18 };
         }
-        if is_inf {
+        if is_inf || def.terrain_affinity == AFFINITY_WOODS {
             if tt == TERRAIN_DENSE_COVER { score += 55; }
             else if matches!(tt, TERRAIN_LIGHT_COVER | TERRAIN_RUIN | TERRAIN_WRECK) { score += 45; }
-            else if tt == TERRAIN_ROAD { score -= 40; } // Keep infantry OFF exposed roads!
+            else if tt == TERRAIN_ROAD { score -= 40; }
             if s.tile_elev[idx] >= 2 { score += 28; }
         } else {
-            if tt == TERRAIN_ROAD { score -= 22; } // Don't park armor stacked on the highway!
+            if tt == TERRAIN_ROAD { score -= 22; }
             else if matches!(tt, TERRAIN_OPEN | TERRAIN_PLAZA | TERRAIN_INDUSTRIAL | TERRAIN_TARMAC) { score += 22; }
             else if tt == TERRAIN_LIGHT_COVER { score += 16; }
             if s.tile_elev[idx] >= 2 { score += 18; }
         }
-        // Mild preference for advancing the frontline AoC edge
         let aoc = s.aoc_at_world(tx * TILE_PX + 8, ty * TILE_PX + 8);
         if (team == 0 && aoc <= 80) || (team == 1 && aoc >= -80) {
             score += 12;
@@ -1347,8 +1789,6 @@ fn pick_frontline_spread_target(
     best
 }
 
-/// Lateral tactical fan-out when a combat squad hits enemy contact or the AoC frontline while
-/// stacked on a road or bunched with friendly squads — spreads them perpendicularly off the road!
 fn find_frontline_fanout_pos(
     s: &SimState,
     i: usize,
@@ -1358,9 +1798,9 @@ fn find_frontline_fanout_pos(
     near_enemy: Option<(usize, i32)>,
 ) -> Option<(i32, i32)> {
     let def = &UNIT_DEFS[ut as usize];
+    let nav_mc = unit_nav_move_class(ut);
     let ux = s.u_x[i] >> FP_SHIFT;
     let uy = s.u_y[i] >> FP_SHIFT;
-    // Compute forward axis toward enemy (or toward target / push_dir) and perpendicular lateral axis!
     let (fx, fy) = if let Some((eid, _)) = near_enemy {
         ((s.u_x[eid] >> FP_SHIFT) - ux, (s.u_y[eid] >> FP_SHIFT) - uy)
     } else {
@@ -1371,7 +1811,6 @@ fn find_frontline_fanout_pos(
     let flen = isqrt((fx as i64) * (fx as i64) + (fy as i64) * (fy as i64)).max(1);
     let nx = (fx * 64) / flen;
     let ny = (fy * 64) / flen;
-    // Perpendicular vector (side alternates deterministically by unit index so half fan left, half right!)
     let side = if (i & 1) == 0 { 1 } else { -1 };
     let px = -ny * side;
     let py = nx * side;
@@ -1384,20 +1823,14 @@ fn find_frontline_fanout_pos(
         let ty = (cy / TILE_PX) as usize;
         let idx = ty * MAP_W + tx;
         let tt = s.tile_type[idx];
-        let tp = &TERRAIN_PROPS[tt as usize];
-        let ok = match def.move_class {
-            MOVE_INFANTRY => !tp.blocks_inf,
-            MOVE_WALKER => !tp.blocks_walker,
-            _ => !tp.blocks_veh,
-        };
-        if !ok || tt == TERRAIN_WATER { continue; }
+        if !is_tile_passable(nav_mc, tt) || tt == TERRAIN_WATER { continue; }
         let mut sc = 0i32;
         if tt == TERRAIN_ROAD { sc -= 50; }
         if def.move_class == MOVE_INFANTRY && matches!(tt, TERRAIN_DENSE_COVER | TERRAIN_LIGHT_COVER | TERRAIN_RUIN) {
             sc += 60;
         }
         if s.tile_elev[idx] >= 2 { sc += 25; }
-        if best.map_or(true, |(_, _, bs)| sc > bs) {
+        if best.is_none_or(|(_, _, bs)| sc > bs) {
             best = Some((cx, cy, sc));
         }
     }
@@ -1410,7 +1843,7 @@ fn nearest_from_list(s: &SimState, list: &[usize], ux: i32, uy: i32, max_r: i32)
     for &j in list {
         if s.u_active[j] == 0 { continue; }
         let d2 = dist_sq_px(ux, uy, s.u_x[j] >> FP_SHIFT, s.u_y[j] >> FP_SHIFT);
-        if d2 <= max_sq && best.map_or(true, |(_, bd)| d2 < bd) {
+        if d2 <= max_sq && best.is_none_or(|(_, bd)| d2 < bd) {
             best = Some((j, d2));
         }
     }
@@ -1424,7 +1857,7 @@ fn nearest_enemy_bldg(s: &SimState, bldgs: &[usize], ux: i32, uy: i32, max_r: i3
         if s.b_active[b] == 0 { continue; }
         let (bcx, bcy) = s.building_center_px(b);
         let d2 = dist_sq_px(ux, uy, bcx, bcy);
-        if d2 <= max_sq && best.map_or(true, |(_, bd)| d2 < bd) {
+        if d2 <= max_sq && best.is_none_or(|(_, bd)| d2 < bd) {
             best = Some((b as i16, d2));
         }
     }
@@ -1463,12 +1896,368 @@ fn find_best_tactical_building(
     best_b
 }
 
-/// Dedicated WARNO Troop Carrier (`UTYPE_APC`, `transport_cap == 2`) Doctrine:
-///   - When loaded: rushes passengers to contested sector towns/buildings (`CMD_UNLOAD_AT`),
-///     and immediately disembarks on enemy contact, heavy armor ambush, or hull damage!
-///   - When empty: NEVER charges suicidally into heavy Striders! Reverses out of heavy AT
-///     sightlines, repairs at SUP, picks up rear straggling Breachers, or holds safely in
-///     anti-infantry fire-support overwatch ~110px behind the active front line!
+// ============================================================================
+// Specialized WARNO Unit AI Step Handlers
+// ============================================================================
+
+/// Law 3 Radar AA Counterplay: toggle Radar OFF when enemy SEAD is spotted within 590px,
+/// back ON when airspace is clear (> 630px); screen behind friendly armor!
+#[allow(clippy::too_many_arguments)]
+fn ai_step_radar_aa(
+    sim: &mut Simulation,
+    s: &mut SimState,
+    idx: &AiIndex,
+    budget: &mut AiBudget,
+    i: usize,
+    team: u8,
+    push_dir: i32,
+    front_cx: i32,
+    front_cy: i32,
+) {
+    let ux = s.u_x[i] >> FP_SHIFT;
+    let uy = s.u_y[i] >> FP_SHIFT;
+
+    let sead_threat = nearest_from_list(s, &idx.spotted_enemy_sead, ux, uy, 590).is_some();
+    if sead_threat && s.u_radar_off[i] == 0 {
+        let cmd = Command::toggle_radar(team, vec![i as u16]);
+        budget.try_issue(sim, s, &cmd, ux, uy, true);
+        return;
+    }
+    if s.u_radar_off[i] != 0 && nearest_from_list(s, &idx.spotted_enemy_sead, ux, uy, 630).is_none() {
+        let cmd = Command::toggle_radar(team, vec![i as u16]);
+        budget.try_issue(sim, s, &cmd, ux, uy, false);
+        return;
+    }
+
+    if let Some((e_id, edist)) = nearest_from_list(s, &idx.spotted_heavy_armor, ux, uy, 220) {
+        let ex = s.u_x[e_id] >> FP_SHIFT;
+        let ey = s.u_y[e_id] >> FP_SHIFT;
+        let rx = (ux + ((ux - ex) * 120) / edist.max(1) - push_dir * 60).clamp(4 * TILE_PX, WORLD_W_PX - 4 * TILE_PX);
+        let ry = (uy + ((uy - ey) * 90) / edist.max(1)).clamp(4 * TILE_PX, WORLD_H_PX - 4 * TILE_PX);
+        let cmd = Command::move_units(team, vec![i as u16], rx << FP_SHIFT, ry << FP_SHIFT, 2);
+        budget.try_issue(sim, s, &cmd, ux, uy, true);
+        return;
+    }
+
+    if s.u_state[i] == STATE_IDLE && budget.can_issue(ux, uy, false) {
+        let sx = (front_cx - push_dir * 95).clamp(6 * TILE_PX, WORLD_W_PX - 6 * TILE_PX);
+        let sy = front_cy.clamp(8 * TILE_PX, WORLD_H_PX - 8 * TILE_PX);
+        if dist_sq_px(ux, uy, sx, sy) > 96 * 96 {
+            let cmd = Command::move_units(team, vec![i as u16], sx << FP_SHIFT, sy << FP_SHIFT, 1);
+            budget.try_issue(sim, s, &cmd, ux, uy, false);
+        }
+    }
+}
+
+/// Law 3 SEAD Hunter: hunts active enemy `TRAIT_RADAR_AA` (`u_radar_off == 0`) from standoff,
+/// kites non-radar Optical/Laser SAMs!
+#[allow(clippy::too_many_arguments)]
+fn ai_step_sead(
+    sim: &mut Simulation,
+    s: &mut SimState,
+    idx: &AiIndex,
+    budget: &mut AiBudget,
+    i: usize,
+    team: u8,
+    push_dir: i32,
+    front_cx: i32,
+    front_cy: i32,
+) {
+    let ux = s.u_x[i] >> FP_SHIFT;
+    let uy = s.u_y[i] >> FP_SHIFT;
+    let def = &UNIT_DEFS[s.u_type[i] as usize];
+
+    if let Some((aa, d)) = nearest_from_list(s, &idx.spotted_nonradar_aa, ux, uy, 290) {
+        let ex = s.u_x[aa] >> FP_SHIFT;
+        let ey = s.u_y[aa] >> FP_SHIFT;
+        let rx = (ux + ((ux - ex) * 160) / d.max(1) - push_dir * 60).clamp(6 * TILE_PX, WORLD_W_PX - 6 * TILE_PX);
+        let ry = (uy + ((uy - ey) * 140) / d.max(1)).clamp(6 * TILE_PX, WORLD_H_PX - 6 * TILE_PX);
+        let cmd = Command::move_units(team, vec![i as u16], rx << FP_SHIFT, ry << FP_SHIFT, 0);
+        budget.try_issue(sim, s, &cmd, ux, uy, true);
+        return;
+    }
+
+    if let Some((rad, d)) = nearest_from_list(s, &idx.spotted_active_radar, ux, uy, 1600) {
+        if d <= def.range_px {
+            if s.u_target_unit[i] != rad as i16 {
+                let cmd = Command::attack_unit(team, vec![i as u16], rad as i16);
+                budget.try_issue(sim, s, &cmd, ux, uy, false);
+            }
+        } else if s.u_state[i] == STATE_IDLE {
+            let rx = ((s.u_x[rad] >> FP_SHIFT) - push_dir * (def.range_px - 70)).clamp(8 * TILE_PX, WORLD_W_PX - 8 * TILE_PX);
+            let ry = (s.u_y[rad] >> FP_SHIFT).clamp(8 * TILE_PX, WORLD_H_PX - 8 * TILE_PX);
+            let cmd = Command::move_units(team, vec![i as u16], rx << FP_SHIFT, ry << FP_SHIFT, 1);
+            budget.try_issue(sim, s, &cmd, ux, uy, false);
+        }
+        return;
+    }
+
+    if s.u_state[i] == STATE_IDLE && budget.can_issue(ux, uy, false) {
+        let sx = (front_cx - push_dir * 160).clamp(8 * TILE_PX, WORLD_W_PX - 8 * TILE_PX);
+        let sy = (front_cy + ((i as i32 % 3) - 1) * 90).clamp(8 * TILE_PX, WORLD_H_PX - 8 * TILE_PX);
+        if dist_sq_px(ux, uy, sx, sy) > 110 * 110 {
+            let cmd = Command::move_units(team, vec![i as u16], sx << FP_SHIFT, sy << FP_SHIFT, 0);
+            budget.try_issue(sim, s, &cmd, ux, uy, false);
+        }
+    }
+}
+
+/// Attack VTOL Gunship: kites AA umbrellas and strikes isolated heavy armor or artillery!
+#[allow(clippy::too_many_arguments)]
+fn ai_step_attack_vtol(
+    sim: &mut Simulation,
+    s: &mut SimState,
+    idx: &AiIndex,
+    budget: &mut AiBudget,
+    i: usize,
+    team: u8,
+    push_dir: i32,
+    front_cx: i32,
+    front_cy: i32,
+) {
+    let ux = s.u_x[i] >> FP_SHIFT;
+    let uy = s.u_y[i] >> FP_SHIFT;
+
+    if let Some((aa, d)) = nearest_from_list(s, &idx.spotted_aa, ux, uy, 320) {
+        let ex = s.u_x[aa] >> FP_SHIFT;
+        let ey = s.u_y[aa] >> FP_SHIFT;
+        let rx = (ux + ((ux - ex) * 165) / d.max(1) - push_dir * 65).clamp(6 * TILE_PX, WORLD_W_PX - 6 * TILE_PX);
+        let ry = (uy + ((uy - ey) * 150) / d.max(1)).clamp(6 * TILE_PX, WORLD_H_PX - 6 * TILE_PX);
+        let cmd = Command::move_units(team, vec![i as u16], rx << FP_SHIFT, ry << FP_SHIFT, 0);
+        budget.try_issue(sim, s, &cmd, ux, uy, true);
+        return;
+    }
+
+    if s.u_hp[i] * 100 < s.u_max_hp[i].max(1) * 50 {
+        let rx = (ux - push_dir * 180).clamp(6 * TILE_PX, WORLD_W_PX - 6 * TILE_PX);
+        let cmd = Command::move_units(team, vec![i as u16], rx << FP_SHIFT, uy << FP_SHIFT, 0);
+        budget.try_issue(sim, s, &cmd, ux, uy, true);
+        return;
+    }
+
+    if s.u_state[i] == STATE_IDLE && budget.can_issue(ux, uy, false) {
+        let tgt = nearest_from_list(s, &idx.spotted_heavy_armor, ux, uy, 900)
+            .or_else(|| nearest_from_list(s, &idx.spotted_cb_arty, ux, uy, 900));
+        if let Some((tu, _)) = tgt {
+            let tx = s.u_x[tu] >> FP_SHIFT;
+            let ty = s.u_y[tu] >> FP_SHIFT;
+            if nearest_from_list(s, &idx.spotted_aa, tx, ty, 270).is_none() {
+                let cmd = Command::attack_unit(team, vec![i as u16], tu as i16);
+                budget.try_issue(sim, s, &cmd, ux, uy, false);
+                return;
+            }
+        }
+        let sx = (front_cx - push_dir * 130).clamp(8 * TILE_PX, WORLD_W_PX - 8 * TILE_PX);
+        let sy = front_cy.clamp(8 * TILE_PX, WORLD_H_PX - 8 * TILE_PX);
+        if dist_sq_px(ux, uy, sx, sy) > 110 * 110 {
+            let cmd = Command::move_units(team, vec![i as u16], sx << FP_SHIFT, sy << FP_SHIFT, 1);
+            budget.try_issue(sim, s, &cmd, ux, uy, false);
+        }
+    }
+}
+
+/// Law 5 Indirect Artillery: Counter-Battery fire, anti-garrison barrages, smoke curtains,
+/// min-range disengagement & shoot-and-scoot!
+#[allow(clippy::too_many_arguments)]
+fn ai_step_indirect_arty(
+    sim: &mut Simulation,
+    s: &mut SimState,
+    idx: &AiIndex,
+    budget: &mut AiBudget,
+    i: usize,
+    team: u8,
+    push_dir: i32,
+    front_cx: i32,
+    front_cy: i32,
+) {
+    let ux = s.u_x[i] >> FP_SHIFT;
+    let uy = s.u_y[i] >> FP_SHIFT;
+    let def = &UNIT_DEFS[s.u_type[i] as usize];
+    let min_r = def.min_range_px.max(110);
+    let max_r = def.range_px;
+
+    // 1. Disengage if enemy closes inside/near min-range!
+    if let Some((e_id, ed)) = nearest_from_list(s, &idx.spotted_enemies, ux, uy, min_r + 70) {
+        let ex = s.u_x[e_id] >> FP_SHIFT;
+        let ey = s.u_y[e_id] >> FP_SHIFT;
+        let rx = (ux + ((ux - ex) * 140) / ed.max(1) - push_dir * 80).clamp(4 * TILE_PX, WORLD_W_PX - 4 * TILE_PX);
+        let ry = (uy + ((uy - ey) * 100) / ed.max(1)).clamp(4 * TILE_PX, WORLD_H_PX - 4 * TILE_PX);
+        let cmd = Command::move_units(team, vec![i as u16], rx << FP_SHIFT, ry << FP_SHIFT, 2);
+        budget.try_issue(sim, s, &cmd, ux, uy, true);
+        return;
+    }
+
+    // 2. Shoot-and-scoot lateral relocation after firing a salvo (`u_cb_ping_ttl` active & reloading)!
+    if s.u_cb_ping_ttl[i] > 0 && s.u_cb_ping_ttl[i] < 45 && s.u_reload_timer[i] > 12 && s.u_state[i] == STATE_IDLE {
+        let side = if (i & 1) == 0 { 1 } else { -1 };
+        let sx = (ux - push_dir * 28).clamp(4 * TILE_PX, WORLD_W_PX - 4 * TILE_PX);
+        let sy = (uy + side * 72).clamp(4 * TILE_PX, WORLD_H_PX - 4 * TILE_PX);
+        let cmd = Command::move_units(team, vec![i as u16], sx << FP_SHIFT, sy << FP_SHIFT, 0);
+        budget.try_issue(sim, s, &cmd, ux, uy, false);
+        return;
+    }
+
+    // 3. Cancel stale fire-pos orders if no enemies or enemy buildings remain near the fire-pos point
+    if s.u_fire_pos_active[i] != 0 {
+        let fx = s.u_fire_pos_x[i] >> FP_SHIFT;
+        let fy = s.u_fire_pos_y[i] >> FP_SHIFT;
+        let is_smoke = s.u_fire_pos_active[i] == 2;
+        if !is_smoke
+            && nearest_from_list(s, &idx.spotted_enemies, fx, fy, 140).is_none()
+            && nearest_enemy_bldg(s, &idx.spotted_enemy_bldgs, fx, fy, 140).is_none()
+        {
+            let cmd = Command::stop(team, vec![i as u16]);
+            budget.try_issue(sim, s, &cmd, ux, uy, false);
+            return;
+        }
+        return;
+    }
+
+    if s.u_ammo[i] == 0 {
+        if let Some((sup_id, sd)) = nearest_from_list(s, &idx.friendly_sup, ux, uy, 2500)
+            && sd > 75
+        {
+            let cmd = Command::move_units(team, vec![i as u16], s.u_x[sup_id], s.u_y[sup_id], 0);
+            budget.try_issue(sim, s, &cmd, ux, uy, false);
+        }
+        return;
+    }
+
+    if !budget.can_issue(ux, uy, false) {
+        return;
+    }
+
+    // 4. Dedicated Smoke Artillery (`TRAIT_SMOKE_ARTY`) drops screening curtain for threatened HVTs!
+    if (def.traits & TRAIT_SMOKE_ARTY) != 0 {
+        if let Some((hvt, _)) = nearest_from_list(s, &idx.threatened_hvts, ux, uy, max_r)
+            && let Some((eid, _)) = nearest_from_list(s, &idx.spotted_enemies, s.u_x[hvt] >> FP_SHIFT, s.u_y[hvt] >> FP_SHIFT, 380)
+        {
+            let hx = s.u_x[hvt] >> FP_SHIFT;
+            let hy = s.u_y[hvt] >> FP_SHIFT;
+            let ex = s.u_x[eid] >> FP_SHIFT;
+            let ey = s.u_y[eid] >> FP_SHIFT;
+            let mx = (hx + ex) / 2;
+            let my = (hy + ey) / 2;
+            let d = isqrt(dist_sq_px(ux, uy, mx, my));
+            if d >= min_r && d <= max_r {
+                let cmd = Command::fire_pos(team, vec![i as u16], mx << FP_SHIFT, my << FP_SHIFT, true);
+                budget.try_issue(sim, s, &cmd, ux, uy, false);
+                return;
+            }
+        }
+        return;
+    }
+
+    // 5. Offensive Indirect Barrage Priority: CB Ping -> Enemy Garrisoned Building -> Spotted Ground Target!
+    let mut fire_pt: Option<(i32, i32)> = None;
+    for &cb in &idx.spotted_cb_arty {
+        let cx = s.u_x[cb] >> FP_SHIFT;
+        let cy = s.u_y[cb] >> FP_SHIFT;
+        let d = isqrt(dist_sq_px(ux, uy, cx, cy));
+        if d >= min_r + 16 && d <= max_r - 16 {
+            fire_pt = Some((cx, cy));
+            break;
+        }
+    }
+    if fire_pt.is_none() {
+        for &b in &idx.spotted_enemy_bldgs {
+            let (bx, by) = s.building_center_px(b);
+            let d = isqrt(dist_sq_px(ux, uy, bx, by));
+            if d >= min_r + 16 && d <= max_r - 16 {
+                fire_pt = Some((bx, by));
+                break;
+            }
+        }
+    }
+    if fire_pt.is_none() {
+        for &e in &idx.spotted_enemies {
+            if UNIT_DEFS[s.u_type[e] as usize].is_air { continue; }
+            let ex = s.u_x[e] >> FP_SHIFT;
+            let ey = s.u_y[e] >> FP_SHIFT;
+            let d = isqrt(dist_sq_px(ux, uy, ex, ey));
+            if d >= min_r + 16 && d <= max_r - 16 {
+                fire_pt = Some((ex, ey));
+                break;
+            }
+        }
+    }
+
+    if let Some((fx, fy)) = fire_pt {
+        let cmd = Command::fire_pos(team, vec![i as u16], fx << FP_SHIFT, fy << FP_SHIFT, false);
+        budget.try_issue(sim, s, &cmd, ux, uy, false);
+    } else if s.u_state[i] == STATE_IDLE {
+        let ideal_back = ((max_r * 55) / 100).max(min_r + 120);
+        let sx = (front_cx - push_dir * ideal_back).clamp(5 * TILE_PX, WORLD_W_PX - 5 * TILE_PX);
+        let sy = front_cy.clamp(8 * TILE_PX, WORLD_H_PX - 8 * TILE_PX);
+        if dist_sq_px(ux, uy, sx, sy) > 120 * 120 {
+            let cmd = Command::move_units(team, vec![i as u16], sx << FP_SHIFT, sy << FP_SHIFT, 0);
+            budget.try_issue(sim, s, &cmd, ux, uy, false);
+        }
+    }
+}
+
+/// Law 6 Overseer MP-Node: escorts friendly `TRAIT_EXPENDABLE` squads to keep `FLAG_OVERSEER_BUFF` active!
+fn ai_step_overseer(
+    sim: &mut Simulation,
+    s: &mut SimState,
+    idx: &AiIndex,
+    budget: &mut AiBudget,
+    i: usize,
+    team: u8,
+    push_dir: i32,
+) -> bool {
+    if idx.friendly_expendables.is_empty() || s.u_state[i] != STATE_IDLE {
+        return false;
+    }
+    let ux = s.u_x[i] >> FP_SHIFT;
+    let uy = s.u_y[i] >> FP_SHIFT;
+    if let Some((exp, d)) = nearest_from_list(s, &idx.friendly_expendables, ux, uy, 420)
+        && d > 95
+    {
+        let ex = ((s.u_x[exp] >> FP_SHIFT) - push_dir * 36).clamp(4 * TILE_PX, WORLD_W_PX - 4 * TILE_PX);
+        let ey = (s.u_y[exp] >> FP_SHIFT).clamp(4 * TILE_PX, WORLD_H_PX - 4 * TILE_PX);
+        let cmd = Command::move_units(team, vec![i as u16], ex << FP_SHIFT, ey << FP_SHIFT, 1);
+        return budget.try_issue(sim, s, &cmd, ux, uy, false);
+    }
+    false
+}
+
+/// Law 6 Salvage (`TRAIT_SALVAGE`): moves to safe nearby `w_active` wrecks to reclaim `+35 REQ`!
+fn ai_step_salvage_wreck(
+    sim: &mut Simulation,
+    s: &mut SimState,
+    idx: &AiIndex,
+    budget: &mut AiBudget,
+    i: usize,
+    team: u8,
+) -> bool {
+    if s.wreck_alive == 0 || s.u_state[i] != STATE_IDLE {
+        return false;
+    }
+    let ux = s.u_x[i] >> FP_SHIFT;
+    let uy = s.u_y[i] >> FP_SHIFT;
+    if !budget.can_issue(ux, uy, false) {
+        return false;
+    }
+    let mut best_w: Option<(i32, i32, i64)> = None;
+    for w in 0..MAX_WRECKS {
+        if s.w_active[w] == 0 { continue; }
+        let wx = s.w_x[w] >> FP_SHIFT;
+        let wy = s.w_y[w] >> FP_SHIFT;
+        let d2 = dist_sq_px(ux, uy, wx, wy);
+        if d2 > 440 * 440 || d2 <= 55 * 55 { continue; }
+        if nearest_from_list(s, &idx.spotted_enemies, wx, wy, 200).is_some() { continue; }
+        if best_w.is_none_or(|(_, _, bd)| d2 < bd) {
+            best_w = Some((wx, wy, d2));
+        }
+    }
+    if let Some((wx, wy, _)) = best_w {
+        let cmd = Command::move_units(team, vec![i as u16], wx << FP_SHIFT, wy << FP_SHIFT, 0);
+        return budget.try_issue(sim, s, &cmd, ux, uy, false);
+    }
+    false
+}
+
 #[allow(clippy::too_many_arguments)]
 fn ai_step_apc(
     sim: &mut Simulation,
@@ -1489,7 +2278,6 @@ fn ai_step_apc(
     let uy = s.u_y[i] >> FP_SHIFT;
     let carrying = s.u_passenger_cnt[i] > 0 || s.u_passenger[i] >= 0;
 
-    // 1. Loaded APC: disembark immediately on imminent danger / contact, else deliver via CMD_UNLOAD_AT!
     if carrying {
         let tx = ux / TILE_PX;
         let near_heavy = nearest_from_list(s, &idx.spotted_heavy_armor, ux, uy, 270).is_some();
@@ -1501,7 +2289,6 @@ fn ai_step_apc(
             budget.try_issue(sim, s, &cmd, ux, uy, true);
             return;
         }
-        // If not already executing an unload-at delivery, plot a highway drop into a contested/unowned sector!
         if (s.u_order_flags[i] & FLAG_UNLOAD_AT_DEST) == 0 || s.u_state[i] == STATE_IDLE {
             let sectors = s.map_spec().sectors;
             let team_i = team as i32;
@@ -1532,7 +2319,6 @@ fn ai_step_apc(
         return;
     }
 
-    // 2. Empty APC: NEVER duel heavy Striders or IFVs — immediately reverse-disengage!
     if let Some((e_id, edist)) = nearest_from_list(s, &idx.spotted_heavy_armor, ux, uy, 285) {
         let ex = s.u_x[e_id] >> FP_SHIFT;
         let ey = s.u_y[e_id] >> FP_SHIFT;
@@ -1543,7 +2329,6 @@ fn ai_step_apc(
         return;
     }
 
-    // 3. Damaged empty APC -> reverse back to SUP rig or safe rear!
     if s.u_hp[i] * 100 < s.u_max_hp[i].max(1) * 58 {
         if let Some((sup_id, sd)) = nearest_from_list(s, &idx.friendly_sup, ux, uy, 2500) {
             if sd > 70 {
@@ -1558,13 +2343,16 @@ fn ai_step_apc(
         return;
     }
 
-    // 4. Opportunistic shuttle pickup: if safe and a friendly Breacher is nearby in the rear, board it!
     if s.u_state[i] == STATE_IDLE && budget.can_issue(ux, uy, false) && nearest_from_list(s, &idx.spotted_enemies, ux, uy, 290).is_none() {
-        let cap = UNIT_DEFS[UTYPE_APC as usize].transport_cap;
+        let cap = UNIT_DEFS[s.u_type[i] as usize].transport_cap;
         if s.u_passenger_cnt[i] < cap {
             let mut best_inf: Option<(usize, i64)> = None;
             for j in 0..MAX_UNITS {
-                if s.u_active[j] == 0 || s.u_team[j] != team || s.u_type[j] != UTYPE_BREACHER {
+                if s.u_active[j] == 0 || s.u_team[j] != team {
+                    continue;
+                }
+                let jdef = &UNIT_DEFS[s.u_type[j] as usize];
+                if jdef.tab != TAB_INF || !jdef.can_garrison {
                     continue;
                 }
                 if s.u_state[j] != STATE_IDLE || s.u_load_target[j] >= 0 {
@@ -1577,7 +2365,7 @@ fn ai_step_apc(
                     continue;
                 }
                 let d2 = dist_sq_px(ux, uy, jx, jy);
-                if d2 <= 220 * 220 && best_inf.map_or(true, |(_, bd)| d2 < bd) {
+                if d2 <= 220 * 220 && best_inf.is_none_or(|(_, bd)| d2 < bd) {
                     best_inf = Some((j, d2));
                 }
             }
@@ -1588,7 +2376,6 @@ fn ai_step_apc(
             }
         }
 
-        // Otherwise hold a safe anti-infantry fire-support screen ~115px behind friendly front!
         let (stage_x, stage_y) = if front_cnt > 0 {
             (
                 (front_cx - push_dir * 115).clamp(6 * TILE_PX, WORLD_W_PX - 6 * TILE_PX),
@@ -1620,24 +2407,30 @@ fn ai_step_supply(
 ) {
     let ux = s.u_x[i] >> FP_SHIFT;
     let uy = s.u_y[i] >> FP_SHIFT;
+    let def = &UNIT_DEFS[s.u_type[i] as usize];
     let home = &s.map_spec().sectors[home_sec];
     let hx = home.x_tiles * TILE_PX;
     let hy = home.y_tiles * TILE_PX;
 
     // 1. Self-preservation: pull back if enemy closes within 165px!
-    if let Some((e_id, edist)) = nearest_from_list(s, &idx.spotted_enemies, ux, uy, 165) {
-        if edist < 130 || s.u_hp[i] < s.u_max_hp[i] {
-            let ex = s.u_x[e_id] >> FP_SHIFT;
-            let ey = s.u_y[e_id] >> FP_SHIFT;
-            let rx = (ux + (ux - ex).clamp(-90, 90) - push_dir * 70).clamp(4 * TILE_PX, WORLD_W_PX - 4 * TILE_PX);
-            let ry = (uy + (uy - ey).clamp(-70, 70)).clamp(4 * TILE_PX, WORLD_H_PX - 4 * TILE_PX);
-            let cmd = Command::move_units(team, vec![i as u16], rx << FP_SHIFT, ry << FP_SHIFT, 0);
-            budget.try_issue(sim, s, &cmd, ux, uy, true);
-            return;
-        }
+    if let Some((e_id, edist)) = nearest_from_list(s, &idx.spotted_enemies, ux, uy, 165)
+        && (edist < 130 || s.u_hp[i] < s.u_max_hp[i])
+    {
+        let ex = s.u_x[e_id] >> FP_SHIFT;
+        let ey = s.u_y[e_id] >> FP_SHIFT;
+        let rx = (ux + (ux - ex).clamp(-90, 90) - push_dir * 70).clamp(4 * TILE_PX, WORLD_W_PX - 4 * TILE_PX);
+        let ry = (uy + (uy - ey).clamp(-70, 70)).clamp(4 * TILE_PX, WORLD_H_PX - 4 * TILE_PX);
+        let cmd = Command::move_units(team, vec![i as u16], rx << FP_SHIFT, ry << FP_SHIFT, 0);
+        budget.try_issue(sim, s, &cmd, ux, uy, true);
+        return;
     }
 
-    // 2. Empty supply cargo -> cycle back to Home Depot to restock!
+    // 2. Salvage Crane (`TRAIT_SALVAGE`): prioritize safe nearby wrecks for +35 REQ!
+    if (def.traits & TRAIT_SALVAGE) != 0 && ai_step_salvage_wreck(sim, s, idx, budget, i, team) {
+        return;
+    }
+
+    // 3. Empty supply cargo -> cycle back to Home Depot to restock!
     if s.u_ammo[i] < 35 {
         let dh = isqrt(dist_sq_px(ux, uy, hx, hy));
         if dh > 64 {
@@ -1647,20 +2440,22 @@ fn ai_step_supply(
         return;
     }
 
-    // 3. Pick highest-priority needy ally from pre-indexed list!
+    // 4. Pick highest-priority needy ally from pre-indexed list!
     let mut best_ally: Option<(usize, i32)> = None;
     for &(j, need) in &idx.needy_allies {
         if j == i || s.u_active[j] == 0 { continue; }
         let ax = s.u_x[j] >> FP_SHIFT;
         let ay = s.u_y[j] >> FP_SHIFT;
-        if let Some((_, ed)) = nearest_from_list(s, &idx.spotted_enemies, ax, ay, 80) {
-            if ed < 75 { continue; }
+        if let Some((_, ed)) = nearest_from_list(s, &idx.spotted_enemies, ax, ay, 80)
+            && ed < 75
+        {
+            continue;
         }
         let jd = &UNIT_DEFS[s.u_type[j] as usize];
         let value_w = if jd.front_armor >= 10 { 220 } else if jd.is_command { 200 } else if jd.front_armor > 0 { 160 } else { 110 };
         let dist_px = isqrt(dist_sq_px(ux, uy, ax, ay));
         let score = need * value_w / 100 - dist_px / 3;
-        if best_ally.map_or(true, |(_, bs)| score > bs) {
+        if best_ally.is_none_or(|(_, bs)| score > bs) {
             best_ally = Some((j, score));
         }
     }
@@ -1686,7 +2481,7 @@ fn ai_step_supply(
         return;
     }
 
-    // 4. Stage forward ~110px behind the active frontline!
+    // 5. Stage forward ~110px behind the active frontline!
     let stage_x = (front_cx - push_dir * 110).clamp(4 * TILE_PX, WORLD_W_PX - 4 * TILE_PX);
     let stage_y = front_cy.clamp(6 * TILE_PX, WORLD_H_PX - 6 * TILE_PX);
     let dist_stage = isqrt(dist_sq_px(ux, uy, stage_x, stage_y));
@@ -1739,14 +2534,12 @@ fn ai_step_drone(
     }
 }
 
-/// Returns true if sector `k` still needs a friendly CV (not fully captured at ±100, or contested!).
 #[inline]
 fn sector_needs_cv(s: &SimState, k: usize, team: u8) -> bool {
     let target_cap = if team == 0 { 100 } else { -100 };
     s.sec_owner[k] != team as i32 || s.sec_contested[k] != 0 || s.sec_cap[k] != target_cap
 }
 
-/// Check if another friendly CV (other than `self_u`) is already inside or heading into Control Area `k`.
 fn other_cv_assigned_to_sector(s: &SimState, team: u8, self_u: usize, k: usize) -> bool {
     let sec = &s.map_spec().sectors[k];
     let sx = sec.x_tiles * TILE_PX + 8;
@@ -1755,7 +2548,7 @@ fn other_cv_assigned_to_sector(s: &SimState, team: u8, self_u: usize, k: usize) 
     let r_sq = (r as i64) * (r as i64);
     for o in 0..MAX_UNITS {
         if o == self_u || s.u_active[o] == 0 || s.u_team[o] != team { continue; }
-        if s.u_type[o] != UTYPE_COMMAND { continue; }
+        if !UNIT_DEFS[s.u_type[o] as usize].is_command { continue; }
         if matches!(s.u_state[o], STATE_ROUTED | STATE_EMBARKED) { continue; }
         let (ox, oy) = if matches!(s.u_state[o], STATE_MOVE | STATE_ATTACK_MOVE) {
             (s.u_target_x[o] >> FP_SHIFT, s.u_target_y[o] >> FP_SHIFT)
@@ -1769,9 +2562,6 @@ fn other_cv_assigned_to_sector(s: &SimState, team: u8, self_u: usize, k: usize) 
     false
 }
 
-/// Choose next uncaptured sector for CV `self_u` (`home_sec -> 2 -> 1 -> 3 -> enemy_home`),
-/// preferring sectors without another friendly CV already assigned and only advancing into
-/// `enemy_home` once mid sectors are held or friendly combat squads are pushing into `enemy_home`.
 fn pick_command_sector(
     s: &SimState,
     team: u8,
@@ -1784,14 +2574,12 @@ fn pick_command_sector(
     let can_push_enemy_home = mid_all_owned || friendly_near_enemy_home > 0;
     let order = [home_sec, 2, 1, 3, enemy_home];
 
-    // Pass 1: highest-priority uncaptured sector without another CV already heading there
     for &k in &order {
         if k == enemy_home && !can_push_enemy_home { continue; }
         if sector_needs_cv(s, k, team) && !other_cv_assigned_to_sector(s, team, self_u, k) {
             return Some(k);
         }
     }
-    // Pass 2: reinforce highest-priority uncaptured sector even if another CV is assigned
     for &k in &order {
         if k == enemy_home && !can_push_enemy_home { continue; }
         if sector_needs_cv(s, k, team) {
@@ -1817,14 +2605,15 @@ fn ai_step_command(
 ) {
     let ux = s.u_x[i] >> FP_SHIFT;
     let uy = s.u_y[i] >> FP_SHIFT;
+    let def = &UNIT_DEFS[s.u_type[i] as usize];
 
-    if s.u_hp[i] * 100 < s.u_max_hp[i].max(1) * 55 {
-        if nearest_from_list(s, &idx.spotted_enemies, ux, uy, 145).is_some() {
-            let rx = (ux - push_dir * 120).clamp(4 * TILE_PX, WORLD_W_PX - 4 * TILE_PX);
-            let cmd = Command::move_units(team, vec![i as u16], rx << FP_SHIFT, uy << FP_SHIFT, 0);
-            budget.try_issue(sim, s, &cmd, ux, uy, true);
-            return;
-        }
+    if s.u_hp[i] * 100 < s.u_max_hp[i].max(1) * 55
+        && nearest_from_list(s, &idx.spotted_enemies, ux, uy, 145).is_some()
+    {
+        let rx = (ux - push_dir * 120).clamp(4 * TILE_PX, WORLD_W_PX - 4 * TILE_PX);
+        let cmd = Command::move_units(team, vec![i as u16], rx << FP_SHIFT, uy << FP_SHIFT, 0);
+        budget.try_issue(sim, s, &cmd, ux, uy, true);
+        return;
     }
 
     if s.u_state[i] != STATE_IDLE { return; }
@@ -1835,28 +2624,28 @@ fn ai_step_command(
     if cur_z >= 0 {
         let k = cur_z as usize;
         if sector_needs_cv(s, k, team) {
-            // Stay inside this terrain-shaped Control Area while capturing, neutralizing, or contesting it!
-            // Prefer garrisoning a building inside the Control Area for protection + Fortification VP bonus!
-            for &b in &idx.open_bldgs {
-                if s.b_active[b] == 0 || s.b_occ_cnt[b] >= s.b_cap[b] { continue; }
-                let (bcx, bcy) = s.building_center_px(b);
-                if s.zone_at_world(bcx, bcy) == cur_z {
-                    let cmd = Command::garrison(team, vec![i as u16], b as i16);
-                    budget.try_issue(sim, s, &cmd, ux, uy, true);
-                    return;
+            if def.can_garrison {
+                for &b in &idx.open_bldgs {
+                    if s.b_active[b] == 0 || s.b_occ_cnt[b] >= s.b_cap[b] { continue; }
+                    let (bcx, bcy) = s.building_center_px(b);
+                    if s.zone_at_world(bcx, bcy) == cur_z {
+                        let cmd = Command::garrison(team, vec![i as u16], b as i16);
+                        budget.try_issue(sim, s, &cmd, ux, uy, true);
+                        return;
+                    }
                 }
             }
             return;
         }
-        // Sticky WARNO capture: sector `k` is already 100% owned & uncontested — advance if other sectors remain!
         inside_owned_sec = Some(k);
     }
 
     let Some(target_sec) = pick_command_sector(
         s, team, i, home_sec, enemy_home, mid_all_owned, friendly_near_enemy_home,
     ) else {
-        // All 5 Control Areas captured (or enemy_home awaiting frontline push): shelter inside current friendly area!
-        if let Some(k) = inside_owned_sec {
+        if def.can_garrison
+            && let Some(k) = inside_owned_sec
+        {
             for &b in &idx.open_bldgs {
                 if s.b_active[b] == 0 || s.b_occ_cnt[b] >= s.b_cap[b] { continue; }
                 let (bcx, bcy) = s.building_center_px(b);
@@ -1870,7 +2659,6 @@ fn ai_step_command(
         return;
     };
 
-    // Move CV into covered/fortified interior of target terrain-shaped Control Area (never right onto exposed highway!)
     let sec = &sectors[target_sec];
     let mut goal_x = (sec.x_tiles - push_dir * 4) * TILE_PX + 8;
     let mut goal_y = sec.y_tiles * TILE_PX + 8;
@@ -1893,7 +2681,33 @@ fn ai_step_ifv(
 ) -> bool {
     let ux = s.u_x[i] >> FP_SHIFT;
     let uy = s.u_y[i] >> FP_SHIFT;
-    let def = &UNIT_DEFS[UTYPE_IFV as usize];
+    let def = &UNIT_DEFS[s.u_type[i] as usize];
+
+    // Subterranean Mole Drill-APC (`SpecialKind::Subterranean`): burrow under open soil toward flank!
+    if def.special == SpecialKind::Subterranean
+        && s.u_sub_depth[i] == 0
+        && s.u_special_cd[i] == 0
+        && s.u_energy[i] >= def.special_energy
+        && (s.u_passenger_cnt[i] > 0 || s.u_passenger[i] >= 0)
+    {
+        let tx = (ux / TILE_PX).clamp(0, MAP_W as i32 - 1) as usize;
+        let ty = (uy / TILE_PX).clamp(0, MAP_H as i32 - 1) as usize;
+        if is_burrowable_soil(s.tile_type[ty * MAP_W + tx])
+            && let Some((_, ed)) = nearest_from_list(s, &idx.spotted_enemies, ux, uy, 460)
+            && ed >= 190
+        {
+            let dx = (ux + push_dir * 180).clamp(6 * TILE_PX, WORLD_W_PX - 6 * TILE_PX);
+            let dy = uy.clamp(6 * TILE_PX, WORLD_H_PX - 6 * TILE_PX);
+            let dtx = (dx / TILE_PX).clamp(0, MAP_W as i32 - 1) as usize;
+            let dty = (dy / TILE_PX).clamp(0, MAP_H as i32 - 1) as usize;
+            if is_burrowable_soil(s.tile_type[dty * MAP_W + dtx]) {
+                let cmd = Command::special(team, vec![i as u16], dx << FP_SHIFT, dy << FP_SHIFT);
+                if budget.try_issue(sim, s, &cmd, ux, uy, false) {
+                    return true;
+                }
+            }
+        }
+    }
 
     if s.u_passenger_cnt[i] > 0 || s.u_passenger[i] >= 0 {
         let tx = ux / TILE_PX;
@@ -1905,28 +2719,27 @@ fn ai_step_ifv(
             let cmd = Command::unload(team, vec![i as u16]);
             budget.try_issue(sim, s, &cmd, ux, uy, true);
         } else if has_unload_order && s.u_state[i] != STATE_IDLE {
-            // Let active CMD_UNLOAD_AT rush complete without interruption unless under fire!
             return true;
         }
     }
 
-    if s.u_special_cd[i] == 0 && s.u_energy[i] >= def.special_energy {
+    if def.special == SpecialKind::Smoke && s.u_special_cd[i] == 0 && s.u_energy[i] >= def.special_energy {
         let mut need_smoke_pos: Option<(i32, i32)> = None;
         if s.u_stress[i] > 240 || s.u_hp[i] * 100 < s.u_max_hp[i].max(1) * 60 {
             need_smoke_pos = Some((ux, uy));
         } else if let Some((hvt, _)) = nearest_from_list(s, &idx.threatened_hvts, ux, uy, 135) {
             need_smoke_pos = Some((s.u_x[hvt] >> FP_SHIFT, s.u_y[hvt] >> FP_SHIFT));
         }
-        if let Some((sx, sy)) = need_smoke_pos {
-            if let Some((eid, _)) = nearest_from_list(s, &idx.spotted_enemies, sx, sy, 320) {
-                let ex = s.u_x[eid] >> FP_SHIFT;
-                let ey = s.u_y[eid] >> FP_SHIFT;
-                let mx = sx + ((ex - sx) / 3).clamp(-48, 48);
-                let my = sy + ((ey - sy) / 3).clamp(-48, 48);
-                let cmd = Command::special(team, vec![i as u16], mx << FP_SHIFT, my << FP_SHIFT);
-                if budget.try_issue(sim, s, &cmd, ux, uy, true) {
-                    return true;
-                }
+        if let Some((sx, sy)) = need_smoke_pos
+            && let Some((eid, _)) = nearest_from_list(s, &idx.spotted_enemies, sx, sy, 320)
+        {
+            let ex = s.u_x[eid] >> FP_SHIFT;
+            let ey = s.u_y[eid] >> FP_SHIFT;
+            let mx = sx + ((ex - sx) / 3).clamp(-48, 48);
+            let my = sy + ((ey - sy) / 3).clamp(-48, 48);
+            let cmd = Command::special(team, vec![i as u16], mx << FP_SHIFT, my << FP_SHIFT);
+            if budget.try_issue(sim, s, &cmd, ux, uy, true) {
+                return true;
             }
         }
     }
@@ -1948,18 +2761,19 @@ fn ai_step_ifv(
         }
     }
 
-    if s.u_target_bldg[i] == BLDG_NONE && budget.can_issue(ux, uy, false) {
-        if let Some(eb) = nearest_enemy_bldg(s, &idx.spotted_enemy_bldgs, ux, uy, 270) {
-            let cmd = Command::attack_building(team, vec![i as u16], eb);
-            if budget.try_issue(sim, s, &cmd, ux, uy, false) {
-                return true;
-            }
+    if s.u_target_bldg[i] == BLDG_NONE
+        && budget.can_issue(ux, uy, false)
+        && let Some(eb) = nearest_enemy_bldg(s, &idx.spotted_enemy_bldgs, ux, uy, 270)
+    {
+        let cmd = Command::attack_building(team, vec![i as u16], eb);
+        if budget.try_issue(sim, s, &cmd, ux, uy, false) {
+            return true;
         }
     }
     false
 }
 
-fn ai_step_walker(
+fn ai_step_armor(
     sim: &mut Simulation,
     s: &mut SimState,
     idx: &AiIndex,
@@ -1970,9 +2784,26 @@ fn ai_step_walker(
 ) -> bool {
     let ux = s.u_x[i] >> FP_SHIFT;
     let uy = s.u_y[i] >> FP_SHIFT;
+    let def = &UNIT_DEFS[s.u_type[i] as usize];
     let hp_pct = (s.u_hp[i] as i32 * 100) / s.u_max_hp[i].max(1) as i32;
 
-    if hp_pct <= 45 || (s.u_era[i] == 0 && hp_pct <= 58 && s.u_stress[i] > 350) {
+    if def.special == SpecialKind::Smoke
+        && s.u_special_cd[i] == 0
+        && s.u_energy[i] >= def.special_energy
+        && (hp_pct <= 52 || s.u_stress[i] > 420)
+        && let Some((eid, _)) = nearest_from_list(s, &idx.spotted_enemies, ux, uy, 360)
+    {
+        let ex = s.u_x[eid] >> FP_SHIFT;
+        let ey = s.u_y[eid] >> FP_SHIFT;
+        let mx = ux + ((ex - ux) / 3).clamp(-48, 48);
+        let my = uy + ((ey - uy) / 3).clamp(-48, 48);
+        let cmd = Command::special(team, vec![i as u16], mx << FP_SHIFT, my << FP_SHIFT);
+        if budget.try_issue(sim, s, &cmd, ux, uy, true) {
+            return true;
+        }
+    }
+
+    if hp_pct <= 45 || (def.era > 0 && s.u_era[i] == 0 && hp_pct <= 58 && s.u_stress[i] > 350) {
         if let Some((sup_id, sd)) = nearest_from_list(s, &idx.friendly_sup, ux, uy, 2500) {
             if sd > 68 {
                 let cmd = Command::move_units(team, vec![i as u16], s.u_x[sup_id], s.u_y[sup_id], 2);
@@ -1989,12 +2820,13 @@ fn ai_step_walker(
         }
     }
 
-    if s.u_target_bldg[i] == BLDG_NONE && budget.can_issue(ux, uy, false) {
-        if let Some(eb) = nearest_enemy_bldg(s, &idx.spotted_enemy_bldgs, ux, uy, 350) {
-            let cmd = Command::attack_building(team, vec![i as u16], eb);
-            if budget.try_issue(sim, s, &cmd, ux, uy, false) {
-                return true;
-            }
+    if s.u_target_bldg[i] == BLDG_NONE
+        && budget.can_issue(ux, uy, false)
+        && let Some(eb) = nearest_enemy_bldg(s, &idx.spotted_enemy_bldgs, ux, uy, 350)
+    {
+        let cmd = Command::attack_building(team, vec![i as u16], eb);
+        if budget.try_issue(sim, s, &cmd, ux, uy, false) {
+            return true;
         }
     }
     false
@@ -2023,12 +2855,14 @@ fn ai_step_sniper(
         }
     }
 
-    if s.u_state[i] == STATE_IDLE && s.u_target_bldg[i] == BLDG_NONE && budget.can_issue(ux, uy, false) {
-        if let Some(b) = find_best_tactical_building(s, &idx.open_bldgs, ux, uy, 360, true) {
-            let cmd = Command::garrison(team, vec![i as u16], b);
-            if budget.try_issue(sim, s, &cmd, ux, uy, false) {
-                return true;
-            }
+    if s.u_state[i] == STATE_IDLE
+        && s.u_target_bldg[i] == BLDG_NONE
+        && budget.can_issue(ux, uy, false)
+        && let Some(b) = find_best_tactical_building(s, &idx.open_bldgs, ux, uy, 360, true)
+    {
+        let cmd = Command::garrison(team, vec![i as u16], b);
+        if budget.try_issue(sim, s, &cmd, ux, uy, false) {
+            return true;
         }
     }
     false
@@ -2048,6 +2882,7 @@ fn ai_step_jammer(
 ) -> bool {
     let ux = s.u_x[i] >> FP_SHIFT;
     let uy = s.u_y[i] >> FP_SHIFT;
+    let def = &UNIT_DEFS[s.u_type[i] as usize];
 
     if s.u_hp[i] * 100 < s.u_max_hp[i].max(1) * 70 && nearest_from_list(s, &idx.spotted_enemies, ux, uy, 90).is_some() {
         let rx = (ux - push_dir * 100).clamp(4 * TILE_PX, WORLD_W_PX - 4 * TILE_PX);
@@ -2058,7 +2893,9 @@ fn ai_step_jammer(
     }
 
     if s.u_state[i] == STATE_IDLE && budget.can_issue(ux, uy, false) {
-        if let Some(b) = find_best_tactical_building(s, &idx.open_bldgs, front_cx - push_dir * 40, front_cy, 200, true) {
+        if def.can_garrison
+            && let Some(b) = find_best_tactical_building(s, &idx.open_bldgs, front_cx - push_dir * 40, front_cy, 200, true)
+        {
             let cmd = Command::garrison(team, vec![i as u16], b);
             if budget.try_issue(sim, s, &cmd, ux, uy, false) {
                 return true;
@@ -2077,7 +2914,7 @@ fn ai_step_jammer(
 }
 
 fn ai_step_phase(sim: &mut Simulation, s: &mut SimState, idx: &AiIndex, budget: &mut AiBudget, i: usize, team: u8) -> bool {
-    let def = &UNIT_DEFS[UTYPE_PHASE as usize];
+    let def = &UNIT_DEFS[s.u_type[i] as usize];
     if s.u_special_cd[i] > 0 || s.u_energy[i] < def.special_energy {
         return false;
     }
@@ -2094,9 +2931,9 @@ fn ai_step_phase(sim: &mut Simulation, s: &mut SimState, idx: &AiIndex, budget: 
         if jd.is_air { continue; }
         let d = isqrt(dist_sq_px(ux, uy, s.u_x[j] >> FP_SHIFT, s.u_y[j] >> FP_SHIFT));
         if d > def.special_range_px + 30 { continue; }
-        let prio = if jd.id == UTYPE_WALKER { 1000 } else if jd.is_command { 850 } else if jd.front_armor > 0 { 700 } else { 300 };
+        let prio = if jd.front_armor >= 10 { 1000 } else if jd.is_command { 850 } else if jd.front_armor > 0 { 700 } else { 300 };
         let score = prio - d;
-        if best_tgt.map_or(true, |(_, bs)| score > bs) {
+        if best_tgt.is_none_or(|(_, bs)| score > bs) {
             best_tgt = Some((j, score));
         }
     }
@@ -2120,7 +2957,7 @@ fn ai_step_jetpack(
     team: u8,
     push_dir: i32,
 ) -> bool {
-    let def = &UNIT_DEFS[UTYPE_JETPACK as usize];
+    let def = &UNIT_DEFS[s.u_type[i] as usize];
     if s.u_special_cd[i] > 0 || s.u_energy[i] < def.special_energy {
         return false;
     }
@@ -2130,22 +2967,23 @@ fn ai_step_jetpack(
         return false;
     }
 
-    if let Some((tu, d)) = nearest_from_list(s, &idx.spotted_enemies, ux, uy, def.special_range_px) {
-        if d >= 64 && !UNIT_DEFS[s.u_type[tu] as usize].is_air {
-            let fx = ((s.u_x[tu] >> FP_SHIFT) + push_dir * 26).clamp(2 * TILE_PX, WORLD_W_PX - 2 * TILE_PX);
-            let fy = ((s.u_y[tu] >> FP_SHIFT) + (s.rand_int(3) - 1) * 24).clamp(2 * TILE_PX, WORLD_H_PX - 2 * TILE_PX);
-            let cmd = Command::special(team, vec![i as u16], fx << FP_SHIFT, fy << FP_SHIFT);
-            return budget.try_issue(sim, s, &cmd, ux, uy, false);
-        }
+    if let Some((tu, d)) = nearest_from_list(s, &idx.spotted_enemies, ux, uy, def.special_range_px)
+        && d >= 64
+        && !UNIT_DEFS[s.u_type[tu] as usize].is_air
+    {
+        let fx = ((s.u_x[tu] >> FP_SHIFT) + push_dir * 26).clamp(2 * TILE_PX, WORLD_W_PX - 2 * TILE_PX);
+        let fy = ((s.u_y[tu] >> FP_SHIFT) + (s.rand_int(3) - 1) * 24).clamp(2 * TILE_PX, WORLD_H_PX - 2 * TILE_PX);
+        let cmd = Command::special(team, vec![i as u16], fx << FP_SHIFT, fy << FP_SHIFT);
+        return budget.try_issue(sim, s, &cmd, ux, uy, false);
     }
 
-    if s.u_state[i] == STATE_IDLE {
-        if let Some(b) = find_best_tactical_building(s, &idx.open_bldgs, ux + push_dir * 120, uy, 160, true) {
-            let (bcx, bcy) = s.building_center_px(b as usize);
-            if dist_sq_px(ux, uy, bcx, bcy) <= (def.special_range_px as i64) * (def.special_range_px as i64) {
-                let cmd = Command::special(team, vec![i as u16], bcx << FP_SHIFT, bcy << FP_SHIFT);
-                return budget.try_issue(sim, s, &cmd, ux, uy, false);
-            }
+    if s.u_state[i] == STATE_IDLE
+        && let Some(b) = find_best_tactical_building(s, &idx.open_bldgs, ux + push_dir * 120, uy, 160, true)
+    {
+        let (bcx, bcy) = s.building_center_px(b as usize);
+        if dist_sq_px(ux, uy, bcx, bcy) <= (def.special_range_px as i64) * (def.special_range_px as i64) {
+            let cmd = Command::special(team, vec![i as u16], bcx << FP_SHIFT, bcy << FP_SHIFT);
+            return budget.try_issue(sim, s, &cmd, ux, uy, false);
         }
     }
     false
@@ -2161,12 +2999,10 @@ mod tests {
         let mut sess = GameSession::new_on_map(0x4a1f_0001, 1, 0);
         sess.sim.emit_visual_events = false;
         assert_eq!(sess.state.blue_ai, 0);
-        // Step 1 deploy tick so deploy AI sets up, then launch battle
         sess.step_live();
         sess.enqueue_command(Command::launch_battle());
         sess.step_live();
 
-        // Add extra units so both sides have 30+ active squads across sectors
         let mut extra = 0;
         for k in 0..8i32 {
             if sess.state.spawn_unit(1, UTYPE_BREACHER, ((170 + (k % 3) * 2) * TILE_PX) << FP_SHIFT, ((90 + k * 8) * TILE_PX) << FP_SHIFT, 1) >= 0 {
@@ -2176,7 +3012,6 @@ mod tests {
         assert!(extra >= 6);
         assert!(sess.state.unit_alive >= 30);
 
-        // Run 320 live battle ticks (8 Red AI cycles at 40 ticks/cycle)
         for _ in 0..320 {
             sess.step_live();
             assert!(
@@ -2191,7 +3026,6 @@ mod tests {
             sess.sim.total_ai_cmds_issued[1]
         );
 
-        // Clean command-only Skirmish session: verify bit-for-bit live + NOR3 replay determinism!
         let mut clean = GameSession::new_on_map(0x4a1f_0002, 1, 0);
         clean.sim.emit_visual_events = false;
         clean.step_live();
@@ -2205,7 +3039,7 @@ mod tests {
         assert!(ver.ok, "Human-fair AI must be 100% deterministic!");
         let bin = clean.export_binary_replay();
         let mut reloaded = GameSession::new_on_map(1, 0, 0);
-        let (et, _, h, _) = reloaded.load_binary_replay(&bin).expect("decode NOR3");
+        let (et, _, h, _) = reloaded.load_binary_replay(&bin).expect("decode NOR3/NOR4");
         assert_eq!(et, clean.state.tick);
         assert_eq!(h, clean.state.checksum());
     }
