@@ -767,8 +767,8 @@ pub const MAPS: [MapSpec; NUM_MAPS] = [
             },
             SectorDef {
                 code: "B", name: "BRAVO // RIVERBEND", terrain_tag: "URBAN CITADEL",
-                x_tiles: 122, y_tiles: 122, radius_tiles: 36, vp_weight: 3,
-                poly: &[(80, 88), (160, 86), (164, 152), (106, 156), (78, 132)],
+                x_tiles: 118, y_tiles: 122, radius_tiles: 36, vp_weight: 3,
+                poly: &[(76, 86), (156, 86), (158, 152), (98, 156), (76, 132)],
             },
             SectorDef {
                 code: "S", name: "SOUTH // BLACKWOOD", terrain_tag: "TIMBER SECTOR",
@@ -797,8 +797,8 @@ pub const MAPS: [MapSpec; NUM_MAPS] = [
             },
             SectorDef {
                 code: "N", name: "NORTH // TIMBER DAM", terrain_tag: "FOREST DAM",
-                x_tiles: 136, y_tiles: 38, radius_tiles: 32, vp_weight: 2,
-                poly: &[(108, 12), (182, 12), (186, 62), (112, 66)],
+                x_tiles: 132, y_tiles: 38, radius_tiles: 32, vp_weight: 2,
+                poly: &[(104, 12), (176, 12), (180, 62), (108, 66)],
             },
             SectorDef {
                 code: "B", name: "BRAVO // DARKWOOD HUB", terrain_tag: "FOREST CROSSROADS",
@@ -832,8 +832,8 @@ pub const MAPS: [MapSpec; NUM_MAPS] = [
             },
             SectorDef {
                 code: "N", name: "NORTH // TIMBER DEPOT", terrain_tag: "FOREST DEPOT",
-                x_tiles: 116, y_tiles: 46, radius_tiles: 34, vp_weight: 3,
-                poly: &[(80, 14), (162, 14), (166, 72), (82, 72)],
+                x_tiles: 112, y_tiles: 46, radius_tiles: 34, vp_weight: 3,
+                poly: &[(76, 14), (156, 14), (160, 72), (78, 72)],
             },
             SectorDef {
                 code: "B", name: "BRAVO // RUNWAY HUB", terrain_tag: "AIRFIELD APRON",
@@ -842,8 +842,8 @@ pub const MAPS: [MapSpec; NUM_MAPS] = [
             },
             SectorDef {
                 code: "S", name: "SOUTH // CANYON CROSS", terrain_tag: "RIVER CROSSING",
-                x_tiles: 132, y_tiles: 198, radius_tiles: 34, vp_weight: 3,
-                poly: &[(90, 170), (176, 170), (178, 228), (90, 228)],
+                x_tiles: 128, y_tiles: 198, radius_tiles: 34, vp_weight: 3,
+                poly: &[(86, 170), (170, 170), (172, 228), (86, 228)],
             },
             SectorDef {
                 code: "C", name: "CHARLIE // EAST RADAR", terrain_tag: "RADAR SECTOR",
@@ -2087,7 +2087,7 @@ fn build_fulda_sprawl(s: &mut SimState) {
         (108, 41,  3, 2, 3, BVAR_RELAY),      // Kestrel Fields Radar Tower (3F Sniper Nest!)
         (98,  49,  2, 2, 2, BVAR_TENEMENT),
         (116, 49,  2, 2, 2, BVAR_HANGAR),
-        (78,  116, 3, 2, 2, BVAR_FACTORY),    // West-Bank Bridgehead Foundry overlooking Breaker Junkyard!
+        (78,  116, 3, 2, 3, BVAR_FACTORY),    // West-Bank Bridgehead Foundry (3F overwatch balancing Bravo!)
         (77,  132, 3, 2, 1, BVAR_HANGAR),     // Clean 3x2 1F Hangar (center 78,133!)
         (142, 188, 3, 2, 2, BVAR_HYDROPONIC), // Blackwood Hydro-Mill Center
         (194, 103, 3, 2, 3, BVAR_ARCOLOGY),   // Charlie Railhead 3F Boulevard Overwatch Tower!
@@ -2270,7 +2270,7 @@ fn build_blackout_airfield(s: &mut SimState) {
     m.stamp_urban_features(2);
 
     // 4. Staggered Airbase Hangars, Control Tower, Radar Arrays & Fuel Tank Farm (all clear of runways!)
-    let base_bldgs: [(i32, i32, i32, i32, u8, u8); 14] = [
+    let base_bldgs: [(i32, i32, i32, i32, u8, u8); 16] = [
         (114, 88,  3, 2, 3, BVAR_RELAY),    // Main Airfield Control Tower Spire overlooking X-runway!
         (82,  76,  4, 2, 1, BVAR_HANGAR),   // NW Armored Fighter Hangars
         (94,  82,  4, 2, 1, BVAR_HANGAR),
@@ -2279,6 +2279,8 @@ fn build_blackout_airfield(s: &mut SimState) {
         (98,  126, 4, 2, 1, BVAR_HANGAR),
         (146, 106, 4, 2, 1, BVAR_HANGAR),   // East Alert Hangars
         (158, 114, 4, 2, 1, BVAR_HANGAR),
+        (96,  48,  3, 2, 2, BVAR_FACTORY),  // West-North Timber Depot Warehouse (balances Sector N for Blue!)
+        (104, 48,  3, 2, 2, BVAR_SILO),     // West-North Timber Depot Silo
         (134, 42,  3, 2, 2, BVAR_SILO),     // North Fuel Depot Tank Farm
         (142, 46,  3, 2, 2, BVAR_SILO),
         (126, 48,  3, 2, 2, BVAR_FACTORY),

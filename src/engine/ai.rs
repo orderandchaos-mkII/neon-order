@@ -1490,45 +1490,44 @@ pub fn resolve_team_deploy_plan(s: &SimState, team: u8) -> u8 {
     // Uses ONLY deck archetype, map geometry, and lobby-known opponent faction (ZERO maphack!).
     match my_fac {
         FACTION_CHIMERA => {
-            // Match each Chimera specialist Regiment to its optimal terrain & forward-deploy doctrine,
-            // keeping RES-ELASTIC (DS1 breakout winner: 66% Fulda, 61% Airfield, 56% vs Ferrum!) as default!
+            // Match each Chimera specialist Regiment to its proven high-tempo terrain doctrine:
+            // DS1 + Gen 4 proved BROAD-FRONT (62% vs Ferrum, 62% Fulda!) and RIVER-HOOK (79% Airfield!) lead Chimera!
             if vtl_pct >= 14 {
                 AI_DEPLOY_AIR_CAV
-            } else if art_pct >= 12 {
+            } else if art_pct >= 15 {
                 AI_DEPLOY_SIEGE_PREP
-            } else if map_mod == 2 && td_atgm_cards >= 5 {
-                AI_DEPLOY_RIDGE_OVW // 62% on Blackout Airfield!
-            } else if enemy_fac == FACTION_AEGIS && arm_pct >= 24 && map_mod != 1 {
-                AI_DEPLOY_SPEARHEAD
-            } else if urb_pct >= 28 && enemy_fac == FACTION_AEGIS {
-                AI_DEPLOY_URBAN_FORT
-            } else if amp_pct >= 20 && map_mod != 1 {
+            } else if map_mod == 2 && (amp_pct >= 16 || arm_pct >= 20) {
                 AI_DEPLOY_RIVER_HOOK
+            } else if urb_pct >= 26 && map_mod == 0 {
+                AI_DEPLOY_URBAN_FORT
+            } else if wds_pct >= 28 && map_mod == 1 {
+                AI_DEPLOY_WOODS_STALK
             } else {
-                AI_DEPLOY_RESERVE_ELAST
+                AI_DEPLOY_BROAD_FRONT
             }
         }
         FACTION_AEGIS => {
-            // DS1 proved AEGIS dominates with RES-ELASTIC (80%/83%/95%), SIEGE-PREP vs Ferrum (75%),
-            // BROAD-FRONT vs Chimera (87%), and SPEARHEAD/AIR-CAV on matching specialist decks!
+            // Empirically proven from DS1 + Gen 4 A/B runs:
+            //  - URBAN-FORT scores 51% vs Chimera & 66% overall in Gen 4!
+            //  - SIEGE-PREP & RES-ELASTIC hold Ferrum-9 spearheads without over-extending wheeled units into rivers!
             if vtl_pct >= 17 {
                 AI_DEPLOY_AIR_CAV
             } else if art_pct >= 14 || (enemy_fac == FACTION_FERRUM && art_pct >= 11) {
                 AI_DEPLOY_SIEGE_PREP
-            } else if map_mod == 2 && arm_pct < 30 {
-                AI_DEPLOY_RESERVE_ELAST
+            } else if enemy_fac == FACTION_CHIMERA && map_mod != 1 {
+                AI_DEPLOY_URBAN_FORT
             } else if arm_pct >= 30 && map_mod != 1 {
                 AI_DEPLOY_SPEARHEAD
-            } else if urb_pct >= 36 {
+            } else if urb_pct >= 32 {
                 AI_DEPLOY_URBAN_FORT
-            } else if enemy_fac == FACTION_CHIMERA {
-                AI_DEPLOY_BROAD_FRONT
-            } else if wds_pct >= 34 && map_mod == 1 {
+            } else if wds_pct >= 30 && map_mod == 1 {
                 AI_DEPLOY_WOODS_STALK
-            } else if amp_pct >= 24 && map_mod != 1 {
-                AI_DEPLOY_RIVER_HOOK
-            } else {
+            } else if enemy_fac == FACTION_FERRUM && map_mod == 0 {
+                AI_DEPLOY_URBAN_FORT
+            } else if enemy_fac == FACTION_FERRUM {
                 AI_DEPLOY_RESERVE_ELAST
+            } else {
+                AI_DEPLOY_BROAD_FRONT
             }
         }
         _ => {
@@ -1573,12 +1572,12 @@ fn deploy_profile(plan_id: u8, enemy_fac: u8) -> DeployProfile {
             focus_terrain: 1,
         },
         AI_DEPLOY_WOODS_STALK => DeployProfile {
-            reserve_req_pct: 16,
+            reserve_req_pct: 15,
             platoon_reserve_max: 1,
-            role_order: [2, 0, 1, 8, 5, 3, 9, 4, 6],
-            stealth_overwatch: true,
-            cautious_depth: 4,
-            anchor_setback: 1,
+            role_order: [0, 2, 1, 9, 8, 5, 3, 4, 6],
+            stealth_overwatch: false,
+            cautious_depth: 2,
+            anchor_setback: 0,
             focus_terrain: 2,
         },
         AI_DEPLOY_URBAN_FORT => DeployProfile {
@@ -1602,7 +1601,7 @@ fn deploy_profile(plan_id: u8, enemy_fac: u8) -> DeployProfile {
         AI_DEPLOY_RIVER_HOOK => DeployProfile {
             reserve_req_pct: 16,
             platoon_reserve_max: 1,
-            role_order: [0, 2, 1, 6, 5, 7, 9, 8, 4],
+            role_order: [2, 0, 5, 9, 1, 8, 6, 7, 4],
             stealth_overwatch: false,
             cautious_depth: 3,
             anchor_setback: 1,
@@ -1627,21 +1626,21 @@ fn deploy_profile(plan_id: u8, enemy_fac: u8) -> DeployProfile {
             focus_terrain: 0,
         },
         AI_DEPLOY_SIEGE_PREP => DeployProfile {
-            reserve_req_pct: 18,
+            reserve_req_pct: 15,
             platoon_reserve_max: 1,
-            role_order: [2, 0, 6, 1, 5, 8, 6, 9, 4],
-            stealth_overwatch: true,
-            cautious_depth: 4,
-            anchor_setback: 1,
+            role_order: [2, 0, 5, 6, 1, 9, 8, 3, 4],
+            stealth_overwatch: false,
+            cautious_depth: 3,
+            anchor_setback: 0,
             focus_terrain: 3,
         },
         AI_DEPLOY_RESERVE_ELAST => DeployProfile {
-            reserve_req_pct: 30,
+            reserve_req_pct: 22,
             platoon_reserve_max: 2,
-            role_order: [2, 0, 8, 5, 1, 4, 9, 3, 6],
+            role_order: [2, 0, 8, 5, 1, 9, 4, 3, 6],
             stealth_overwatch: true,
-            cautious_depth: 5,
-            anchor_setback: 2,
+            cautious_depth: 4,
+            anchor_setback: 1,
             focus_terrain: 0,
         },
         _ => DeployProfile {
@@ -1788,9 +1787,9 @@ fn pick_platoon_lane(
         },
         AI_DEPLOY_WOODS_STALK => match role {
             PltRole::WoodsAmbush => safe_woods,
-            PltRole::ArmorFist => if near_lane != safe_woods { near_lane } else { 1 },
+            PltRole::ArmorFist => urban_lane,
             PltRole::UrbanAssault => urban_lane,
-            PltRole::RidgeOverwatch => if safe_woods == 2 { 0 } else { 2 },
+            PltRole::RidgeOverwatch => near_lane,
             PltRole::RiverCav => far_lane,
             PltRole::ReconScreen => safe_woods,
             _ => near_lane,
@@ -1813,11 +1812,11 @@ fn pick_platoon_lane(
         },
         AI_DEPLOY_RIVER_HOOK => match role {
             PltRole::RiverCav => safe_river,
-            PltRole::AirIads => safe_river,
+            PltRole::AirIads => urban_lane,
             PltRole::WoodsAmbush => safe_woods,
             PltRole::UrbanAssault => urban_lane,
-            PltRole::ArmorFist => near_lane,
-            PltRole::RidgeOverwatch => 1,
+            PltRole::ArmorFist => urban_lane,
+            PltRole::RidgeOverwatch => near_lane,
             _ => axis_lanes[plt_idx % 3],
         },
         AI_DEPLOY_FWD_BLITZ => match role {
@@ -2730,7 +2729,7 @@ pub fn step_deploy_phase_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
                     let (bcx, bcy) = s.building_center_px(b);
                     let d2 = dist_sq_px(bcx, bcy, scx, scy);
                     if d2 > (24 * TILE_PX as i64) * (24 * TILE_PX as i64) { continue; }
-                    let approach_bonus = if (team == 0 && bcx <= scx) || (team == 1 && bcx >= scx) { 650 } else { 0 };
+                    let approach_bonus = if (team == 0 && bcx <= scx) || (team == 1 && bcx >= scx) { 2400 } else { 0 };
                     let score = (s.b_stories[b] as i32) * 1850 + approach_bonus - (isqrt(d2) * 8);
                     if best_drop_b.is_none_or(|(_, bs)| score > bs) {
                         best_drop_b = Some((b, score));
@@ -3173,7 +3172,7 @@ fn update_dynamic_doctrine(
     } else if home_under_threat || enemy_air_spotted >= 2 || (enemy_armor_spotted >= 4 && anti_armor_cnt < 3) {
         // Urgent reactive counter-tech pivot against air wings, mass heavy armor, or home assault!
         AI_STRAT_COUNTER_TECH
-    } else if vp_diff <= -180 || (s.tick >= 360 && owned_cnt <= 1 && enemy_owned >= 3) {
+    } else if vp_diff <= -100 || (s.tick >= 320 && owned_cnt <= 1 && enemy_owned >= 3) {
         // Trailing badly -> break out of passive posture with decisive offensive counter-punch!
         if fac == FACTION_CHIMERA && base_s == AI_STRAT_FLANK_RAID {
             AI_STRAT_FLANK_RAID
@@ -5859,11 +5858,29 @@ fn ai_step_indirect_arty(
         return;
     }
 
-    // 3. Cancel stale fire-pos orders if no enemies or enemy buildings remain near the fire-pos point
+    // 3. Urgent Counter-Battery interrupt + stale fire-pos cleanup!
     if s.u_fire_pos_active[i] != 0 {
         let fx = s.u_fire_pos_x[i] >> FP_SHIFT;
         let fy = s.u_fire_pos_y[i] >> FP_SHIFT;
         let is_smoke = s.u_fire_pos_active[i] == 2;
+        // Heavy long-range SPH / CB batteries immediately pivot off frontline targets to snipe pinged enemy artillery!
+        if !is_smoke && !is_soft_target_weapon(def) && max_r >= 1400 && !idx.spotted_cb_arty.is_empty() {
+            let already_on_cb = idx.spotted_cb_arty.iter().any(|&cb| {
+                dist_sq_px(fx, fy, s.u_x[cb] >> FP_SHIFT, s.u_y[cb] >> FP_SHIFT) <= 64 * 64
+            });
+            if !already_on_cb {
+                for &cb in &idx.spotted_cb_arty {
+                    let cx = s.u_x[cb] >> FP_SHIFT;
+                    let cy = s.u_y[cb] >> FP_SHIFT;
+                    let d = isqrt(dist_sq_px(ux, uy, cx, cy));
+                    if d >= min_r + 16 && d <= max_r - 16 && budget.can_issue(cx, cy, true) {
+                        let cmd = Command::fire_pos(team, vec![i as u16], cx << FP_SHIFT, cy << FP_SHIFT, false);
+                        budget.try_issue(sim, s, &cmd, cx, cy, true);
+                        return;
+                    }
+                }
+            }
+        }
         if !is_smoke
             && nearest_from_list(s, &idx.spotted_enemies, fx, fy, 140).is_none()
             && nearest_enemy_bldg(s, &idx.spotted_enemy_bldgs, fx, fy, 140).is_none()
@@ -5921,7 +5938,7 @@ fn ai_step_indirect_arty(
         let cy = s.u_y[cb] >> FP_SHIFT;
         let d = isqrt(dist_sq_px(ux, uy, cx, cy));
         if d >= min_r + 16 && d <= max_r - 16 && budget.can_issue(cx, cy, true) {
-            let sc = if soft_only { 230 } else { 420 };
+            let sc = if soft_only { 240 } else { 680 };
             if best_pt.is_none_or(|(_, _, bs)| sc > bs) {
                 best_pt = Some((cx, cy, sc));
             }
@@ -6110,7 +6127,7 @@ fn ai_step_apc(
                 enemy_home
             };
             let sec = &sectors[sec_idx];
-            let sx = sec.x_tiles * TILE_PX + 8;
+            let sx = ((sec.x_tiles - push_dir * 6).clamp(8, MAP_W as i32 - 9)) * TILE_PX + 8;
             let sy = sec.y_tiles * TILE_PX + 8;
             if let Some(b) = find_best_tactical_building(s, &idx.open_bldgs, sx, sy, 280, false) {
                 let (bcx, bcy) = s.building_center_px(b as usize);
@@ -6559,19 +6576,32 @@ fn ai_step_command(
 
     let cur_z = s.zone_at_world(ux, uy);
     let mut inside_owned_sec: Option<usize> = None;
+    let pick_friendly_bldg_in_zone = |zone_id: i8| -> Option<usize> {
+        let z_sec = &s.map_spec().sectors[(zone_id.max(0) as usize).min(NUM_SECTORS - 1)];
+        let zcx = z_sec.x_tiles * TILE_PX + 8;
+        let mut best: Option<(usize, i32)> = None;
+        for &b in &idx.open_bldgs {
+            if s.b_active[b] == 0 || s.b_occ_cnt[b] >= s.b_cap[b] { continue; }
+            let (bcx, bcy) = s.building_center_px(b);
+            if s.zone_at_world(bcx, bcy) != zone_id { continue; }
+            let d = isqrt(dist_sq_px(ux, uy, bcx, bcy));
+            let side_bonus = if (team == 0 && bcx <= zcx) || (team == 1 && bcx >= zcx) { 900 } else { 0 };
+            let sc = side_bonus + (s.b_stories[b] as i32) * 140 - d;
+            if best.is_none_or(|(_, bs)| sc > bs) {
+                best = Some((b, sc));
+            }
+        }
+        best.map(|(b, _)| b)
+    };
     if cur_z >= 0 {
         let k = cur_z as usize;
         if sector_needs_cv(s, k, team) {
-            if def.can_garrison {
-                for &b in &idx.open_bldgs {
-                    if s.b_active[b] == 0 || s.b_occ_cnt[b] >= s.b_cap[b] { continue; }
-                    let (bcx, bcy) = s.building_center_px(b);
-                    if s.zone_at_world(bcx, bcy) == cur_z {
-                        let cmd = Command::garrison(team, vec![i as u16], b as i16);
-                        budget.try_issue(sim, s, &cmd, ux, uy, true);
-                        return;
-                    }
-                }
+            if def.can_garrison
+                && let Some(b) = pick_friendly_bldg_in_zone(cur_z)
+            {
+                let cmd = Command::garrison(team, vec![i as u16], b as i16);
+                budget.try_issue(sim, s, &cmd, ux, uy, true);
+                return;
             }
             return;
         }
@@ -6583,35 +6613,26 @@ fn ai_step_command(
     ) else {
         if def.can_garrison
             && let Some(k) = inside_owned_sec
+            && let Some(b) = pick_friendly_bldg_in_zone(k as i8)
         {
-            for &b in &idx.open_bldgs {
-                if s.b_active[b] == 0 || s.b_occ_cnt[b] >= s.b_cap[b] { continue; }
-                let (bcx, bcy) = s.building_center_px(b);
-                if s.zone_at_world(bcx, bcy) == k as i8 {
-                    let cmd = Command::garrison(team, vec![i as u16], b as i16);
-                    budget.try_issue(sim, s, &cmd, ux, uy, false);
-                    return;
-                }
-            }
+            let cmd = Command::garrison(team, vec![i as u16], b as i16);
+            budget.try_issue(sim, s, &cmd, ux, uy, false);
+            return;
         }
         return;
     };
 
     let nav_mc = unit_nav_move_class(s.u_type[i]);
     let prefer_cover = def.front_armor <= 10 || def.terrain_affinity == AFFINITY_WOODS || def.can_garrison;
-    // Garrisonable CVs (`PRAETOR`, `COMMISSAR`, `VEIL`) directly occupy an open building inside `target_sec`!
-    if def.can_garrison {
-        for &b in &idx.open_bldgs {
-            if s.b_active[b] == 0 || s.b_occ_cnt[b] >= s.b_cap[b] { continue; }
-            let (bcx, bcy) = s.building_center_px(b);
-            if s.zone_at_world(bcx, bcy) == target_sec as i8 {
-                let cmd = Command::garrison(team, vec![i as u16], b as i16);
-                budget.try_issue(sim, s, &cmd, ux, uy, true);
-                return;
-            }
-        }
+    // Garrisonable CVs (`PRAETOR`, `COMMISSAR`, `VEIL`) directly occupy the nearest friendly-side open building inside `target_sec`!
+    if def.can_garrison
+        && let Some(b) = pick_friendly_bldg_in_zone(target_sec as i8)
+    {
+        let cmd = Command::garrison(team, vec![i as u16], b as i16);
+        budget.try_issue(sim, s, &cmd, ux, uy, true);
+        return;
     }
-    let back_off = if prefer_cover { 6 } else { 4 };
+    let back_off = if prefer_cover { 11 } else { 8 };
     let (goal_x, goal_y) = find_passable_sector_point(s, target_sec, nav_mc, push_dir, back_off, prefer_cover);
     // Light/woodland CVs (`FA <= 10`, e.g. Wraith Bike, Justicar, Sovereign) use Move (`0`) into cover instead of Attack-Move (`1`)!
     let mflag = if def.front_armor <= 10 { 0u8 } else { 1u8 };
@@ -6661,6 +6682,7 @@ fn find_passable_sector_point(s: &SimState, sec_idx: usize, nav_mc: u8, push_dir
                 if s.tile_zone[idx] != sec_idx as i8 { continue; }
                 let tt = s.tile_type[idx];
                 if !is_tile_passable(nav_mc, tt) || tt == TERRAIN_WATER { continue; }
+                let friendly_side_bonus = ((sec.x_tiles - tx) * push_dir).clamp(-16, 16) * 5;
                 let sc = if prefer_cover {
                     match tt {
                         TERRAIN_DENSE_COVER => 135,
@@ -6677,7 +6699,7 @@ fn find_passable_sector_point(s: &SimState, sec_idx: usize, nav_mc: u8, push_dir
                         TERRAIN_DENSE_COVER => if nav_mc == MOVE_INFANTRY { 125 } else { 20 },
                         _ => 50,
                     }
-                } - r * 7;
+                } + friendly_side_bonus - r * 6;
                 if best.is_none_or(|(_, _, bs)| sc > bs) {
                     best = Some((tx * TILE_PX + 8, ty * TILE_PX + 8, sc));
                 }

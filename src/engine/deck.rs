@@ -1325,18 +1325,18 @@ impl ArmyDeck {
                         ("RAVEN AIR & SAM", FORM_WEDGE),
                     ],
                     &[
-                        // [1] Highway Armor Fist: Sovereign Spider CV + Gorgon Heavy-Mech + Mantis-Prime + Basilisk Laser AA + Siphon Supply
-                        (63, 1, NO_TRANSPORT, 0), (131, 1, NO_TRANSPORT, 0), (80, 1, NO_TRANSPORT, 0), (87, 1, NO_TRANSPORT, 0), (64, 0, NO_TRANSPORT, 0),
-                        // [2] Urban Anchor: Wraith CV + 2x Chitin-Guard/Carapace + Viper Toxin/Shade IFV
-                        (62, 1, NO_TRANSPORT, 1), (124, 1, 128, 1), (124, 1, 128, 1), (69, 1, 74, 1),
+                        // [1] Highway Armor Fist: Sovereign Spider CV + Gorgon Heavy-Mech + Hydra Hover-MBT + Basilisk Laser AA + Siphon Supply
+                        (63, 1, NO_TRANSPORT, 0), (131, 1, NO_TRANSPORT, 0), (132, 1, NO_TRANSPORT, 0), (87, 1, NO_TRANSPORT, 0), (64, 0, NO_TRANSPORT, 0),
+                        // [2] Urban Anchor: Veil Garrison-CV/Carapace + 2x Chitin-Guard/Carapace + Viper Toxin/Shade IFV
+                        (122, 1, 128, 1), (124, 1, 128, 1), (124, 1, 128, 1), (69, 1, 74, 1),
                         // [3] Woodland Killbox: Replicants/Shade + Spider-Eye GSR + Widow Sniper + Kraken Close-AT + Vespa MANPADS + Needle SAM
                         (66, 1, 74, 2), (77, 1, NO_TRANSPORT, 2), (76, 2, NO_TRANSPORT, 2), (126, 1, 73, 2), (127, 1, NO_TRANSPORT, 2), (86, 1, NO_TRANSPORT, 2),
                         // [4] Ridge Overwatch: Stalker KE-23 TD + Razor ATGM + Nightmare Cyber-EW
                         (79, 1, NO_TRANSPORT, 3), (70, 1, 73, 3), (88, 1, NO_TRANSPORT, 3),
-                        // [5] River Cavalry: Hydra Rail-Hover [AMP] + Lynx Stealth-Cav + Mantis Phase
+                        // [5] River Cavalry: 2nd Hydra Rail-Hover [AMP] + Lynx Stealth-Cav + Mantis Phase
                         (132, 1, NO_TRANSPORT, 4), (129, 1, NO_TRANSPORT, 4), (68, 2, NO_TRANSPORT, 4),
-                        // [6] Arty Firebase: Cocoon Stealth-FOB + Reaper 155 SPH + Stinger Mortar + Venom Toxin Arty
-                        (123, 0, NO_TRANSPORT, 5), (133, 0, NO_TRANSPORT, 5), (83, 0, NO_TRANSPORT, 5), (84, 0, NO_TRANSPORT, 5),
+                        // [6] Arty Firebase: Cocoon Stealth-FOB + Reaper 155 SPH + Stinger Mortar + Owl Recon UAV
+                        (123, 0, NO_TRANSPORT, 5), (133, 0, NO_TRANSPORT, 5), (83, 0, NO_TRANSPORT, 5), (75, 1, NO_TRANSPORT, 5),
                         // [7] Air & SAM: Echo Sonar UAV + Medusa Radar-SAM + Nightjar VTOL + Raven CAP + Harbinger SEAD
                         (130, 1, NO_TRANSPORT, 6), (134, 1, NO_TRANSPORT, 6), (89, 1, NO_TRANSPORT, 6), (135, 1, NO_TRANSPORT, 6), (91, 1, NO_TRANSPORT, 6),
                     ],
@@ -1388,8 +1388,8 @@ impl ArmyDeck {
                     &[
                         // [1] Armor Fist: Sovereign Spider CV + Gorgon Heavy-Mech + Basilisk Laser AA + Siphon Supply
                         (63, 1, NO_TRANSPORT, 0), (131, 1, NO_TRANSPORT, 0), (87, 1, NO_TRANSPORT, 0), (64, 0, NO_TRANSPORT, 0),
-                        // [2] Urban Line: Wraith CV + Chitin-Guard/Carapace + Replicants/Shade IFV
-                        (62, 1, NO_TRANSPORT, 1), (124, 1, 128, 1), (66, 1, 74, 1),
+                        // [2] Urban Line: Veil Garrison-CV/Carapace + 2x Chitin-Guard/Carapace + Replicants/Shade IFV
+                        (122, 1, 128, 1), (124, 1, 128, 1), (124, 1, 128, 1), (66, 1, 74, 1),
                         // [3] Woodland ERA-Killers: 2x Kraken KE-20/Fang + Widow Assassin + Spider-Eye GSR + Vespa MANPADS + Needle SAM
                         (126, 1, 73, 2), (126, 1, 73, 2), (76, 2, NO_TRANSPORT, 2), (77, 1, NO_TRANSPORT, 2), (127, 1, NO_TRANSPORT, 2), (86, 1, NO_TRANSPORT, 2),
                         // [4] Ridge KE-23 Killbox: 2x Stalker KE-23 TD + Razor ATGM/Fang + Nightmare Cyber-EW
@@ -1398,8 +1398,8 @@ impl ArmyDeck {
                         (132, 1, NO_TRANSPORT, 4), (129, 1, NO_TRANSPORT, 4), (68, 2, NO_TRANSPORT, 4),
                         // [6] Arty Firebase: Stinger Mortar + Reaper 155mm Rail-SPH + Owl UAV
                         (83, 0, NO_TRANSPORT, 5), (133, 0, NO_TRANSPORT, 5), (75, 1, NO_TRANSPORT, 5),
-                        // [7] Air-AT Strike Wing: Parasite Air-Sup + Echo UAV + Medusa SAM + 2x Nightjar AT-VTOL + Harbinger SEAD + Raven CAP
-                        (65, 0, NO_TRANSPORT, 6), (130, 1, NO_TRANSPORT, 6), (134, 1, NO_TRANSPORT, 6), (89, 1, NO_TRANSPORT, 6), (89, 1, NO_TRANSPORT, 6), (91, 1, NO_TRANSPORT, 6), (135, 1, NO_TRANSPORT, 6),
+                        // [7] Air-AT Strike Wing: Parasite Air-Sup + Echo UAV + Medusa SAM + Nightjar AT-VTOL + Harbinger SEAD + Raven CAP
+                        (65, 0, NO_TRANSPORT, 6), (130, 1, NO_TRANSPORT, 6), (134, 1, NO_TRANSPORT, 6), (89, 1, NO_TRANSPORT, 6), (91, 1, NO_TRANSPORT, 6), (135, 1, NO_TRANSPORT, 6),
                     ],
                 ));
                 // GEN 2 #5: APEX NIGHTJAR AIR-CAV (48/50 AP | AIR-CAV Full 5/5 Stealth Air Wing + 2x Chitin Carapace | 13 CVs)
@@ -1446,20 +1446,20 @@ impl ArmyDeck {
                         ("SERPENT AIR & SAM", FORM_WEDGE),
                     ],
                     &[
-                        // [1] Breach Armor: Sovereign Spider CV + Gorgon Heavy-Mech + Basilisk Laser AA
-                        (63, 1, NO_TRANSPORT, 0), (131, 1, NO_TRANSPORT, 0), (87, 1, NO_TRANSPORT, 0),
-                        // [2] Urban Flusher: Wraith CV + Chitin-Guard/Carapace + Banshee/Carapace + Viper Toxin/Shade + Flayer Sonic Walker
-                        (62, 1, NO_TRANSPORT, 1), (124, 1, 128, 1), (67, 1, 128, 1), (69, 1, 74, 1), (82, 1, NO_TRANSPORT, 1),
+                        // [1] Breach Armor: Sovereign Spider CV + Gorgon Heavy-Mech + Hydra Hover-MBT + Basilisk Laser AA
+                        (63, 1, NO_TRANSPORT, 0), (131, 1, NO_TRANSPORT, 0), (132, 1, NO_TRANSPORT, 0), (87, 1, NO_TRANSPORT, 0),
+                        // [2] Urban Flusher: Veil Garrison-CV/Carapace + Chitin-Guard/Carapace + Banshee/Carapace + Viper Toxin/Shade + Flayer Sonic Walker
+                        (122, 1, 128, 1), (124, 1, 128, 1), (67, 1, 128, 1), (69, 1, 74, 1), (82, 1, NO_TRANSPORT, 1),
                         // [3] Woodland Screen: Replicants/Fang + Scalpel Flechette/Fang + Kraken/Fang + Widow + Vespa MANPADS + Needle SAM
                         (66, 1, 73, 2), (125, 1, 73, 2), (126, 1, 73, 2), (76, 2, NO_TRANSPORT, 2), (127, 1, NO_TRANSPORT, 2), (86, 1, NO_TRANSPORT, 2),
                         // [4] Ridge Overwatch: Stalker KE-23 TD + Nightmare Cyber-EW
                         (79, 1, NO_TRANSPORT, 3), (88, 1, NO_TRANSPORT, 3),
-                        // [5] Flank Cav: Phantom Saboteurs + Echo Sonar UAV
-                        (78, 2, NO_TRANSPORT, 4), (130, 1, NO_TRANSPORT, 4),
-                        // [6] 4-Arty Bio-Siege Firebase: Cocoon FOB + Siphon Supply + Reaper 155 SPH + Venom Toxin + Shriek Panic-MLRS + Stinger Mortar + Owl UAV
-                        (123, 0, NO_TRANSPORT, 5), (64, 0, NO_TRANSPORT, 5), (133, 0, NO_TRANSPORT, 5), (84, 0, NO_TRANSPORT, 5), (85, 0, NO_TRANSPORT, 5), (83, 0, NO_TRANSPORT, 5), (75, 1, NO_TRANSPORT, 5),
-                        // [7] Air & SAM: Medusa SAM + Serpent Toxin-VTOL + Locust Swarm + Nightjar + Harbinger SEAD
-                        (134, 1, NO_TRANSPORT, 6), (136, 1, NO_TRANSPORT, 6), (90, 1, NO_TRANSPORT, 6), (89, 1, NO_TRANSPORT, 6), (91, 1, NO_TRANSPORT, 6),
+                        // [5] Flank Cav: Lynx Stealth-Cav + Phantom Saboteurs + Echo Sonar UAV
+                        (129, 1, NO_TRANSPORT, 4), (78, 2, NO_TRANSPORT, 4), (130, 1, NO_TRANSPORT, 4),
+                        // [6] 3-Arty Bio-Siege Firebase: Cocoon FOB + Siphon Supply + Reaper 155 SPH + Venom Toxin + Stinger Mortar + Owl UAV
+                        (123, 0, NO_TRANSPORT, 5), (64, 0, NO_TRANSPORT, 5), (133, 0, NO_TRANSPORT, 5), (84, 0, NO_TRANSPORT, 5), (83, 0, NO_TRANSPORT, 5), (75, 1, NO_TRANSPORT, 5),
+                        // [7] Air & SAM: Medusa SAM + Serpent Toxin-VTOL + Raven CAP + Nightjar + Harbinger SEAD
+                        (134, 1, NO_TRANSPORT, 6), (136, 1, NO_TRANSPORT, 6), (135, 1, NO_TRANSPORT, 6), (89, 1, NO_TRANSPORT, 6), (91, 1, NO_TRANSPORT, 6),
                     ],
                 ));
                 // === GEN 3 COUNTERS (Forged using Gen 2's 54% APEX NIGHTJAR Blueprint to HUNT IRON-BREAKER, FORGE-BREAKER, 24TH VDV, 7TH KESTREL!) ===
@@ -1507,15 +1507,15 @@ impl ArmyDeck {
                         ("NIGHTJAR AIR WING", FORM_WEDGE),
                     ],
                     &[
-                        // [1] Armor Fist: Sovereign Spider CV + Gorgon Heavy-Mech + Mantis-Prime + Basilisk Laser AA
-                        (63, 1, NO_TRANSPORT, 0), (131, 1, NO_TRANSPORT, 0), (80, 1, NO_TRANSPORT, 0), (87, 1, NO_TRANSPORT, 0),
-                        // [2] Urban Line: Wraith CV + 2x Chitin-Guard/Carapace + Viper Toxin/Shade + Banshee/Fang
-                        (62, 1, NO_TRANSPORT, 1), (124, 1, 128, 1), (124, 1, 128, 1), (69, 1, 74, 1), (67, 1, 73, 1),
-                        // [3] Woodland Killbox: Replicants/Shade + Kraken/Fang + Spider-Eye GSR + Needle SAM
-                        (66, 1, 74, 2), (126, 1, 73, 2), (77, 1, NO_TRANSPORT, 2), (86, 1, NO_TRANSPORT, 2),
-                        // [4] Ridge Overwatch: Widow Assassin + Mirage Holo-EW/Shade + Phantom Saboteurs
-                        (76, 2, NO_TRANSPORT, 3), (72, 1, 74, 3), (78, 2, NO_TRANSPORT, 3),
-                        // [5] High-Speed Amphib Hover Raid: Hydra Hover-MBT + Scorpion Hover-Tank + Lynx Stealth-Cav + Mantis Phase
+                        // [1] Armor Fist: Sovereign Spider CV + Gorgon Heavy-Mech + Hydra Hover-MBT + Basilisk Laser AA
+                        (63, 1, NO_TRANSPORT, 0), (131, 1, NO_TRANSPORT, 0), (132, 1, NO_TRANSPORT, 0), (87, 1, NO_TRANSPORT, 0),
+                        // [2] Urban Line: Veil Garrison-CV/Carapace + 2x Chitin-Guard/Carapace + Viper Toxin/Shade
+                        (122, 1, 128, 1), (124, 1, 128, 1), (124, 1, 128, 1), (69, 1, 74, 1),
+                        // [3] Woodland Killbox: Replicants/Shade + Kraken/Fang + Spider-Eye GSR + Vespa MANPADS + Needle SAM
+                        (66, 1, 74, 2), (126, 1, 73, 2), (77, 1, NO_TRANSPORT, 2), (127, 1, NO_TRANSPORT, 2), (86, 1, NO_TRANSPORT, 2),
+                        // [4] Ridge Overwatch: Stalker KE-23 TD + Widow Assassin + Phantom Saboteurs
+                        (79, 1, NO_TRANSPORT, 3), (76, 2, NO_TRANSPORT, 3), (78, 2, NO_TRANSPORT, 3),
+                        // [5] High-Speed Amphib Hover Raid: 2nd Hydra Hover-MBT + Scorpion Hover-Tank + Lynx Stealth-Cav + Mantis Phase
                         (132, 1, NO_TRANSPORT, 4), (81, 1, NO_TRANSPORT, 4), (129, 1, NO_TRANSPORT, 4), (68, 2, NO_TRANSPORT, 4),
                         // [6] Arty Firebase: Siphon Supply + Stinger Mortar + Reaper 155 SPH
                         (64, 0, NO_TRANSPORT, 5), (83, 0, NO_TRANSPORT, 5), (133, 0, NO_TRANSPORT, 5),
@@ -1606,12 +1606,12 @@ impl ArmyDeck {
                         (126, 1, 73, 2), (126, 1, 73, 2), (76, 2, NO_TRANSPORT, 2), (77, 1, NO_TRANSPORT, 2), (127, 1, NO_TRANSPORT, 2), (86, 1, NO_TRANSPORT, 2),
                         // [4] Ridge Overwatch: Stalker KE-23 TD + Scalpel Flechette/Fang
                         (79, 1, NO_TRANSPORT, 3), (125, 1, 73, 3),
-                        // [5] Flank Cav: Lynx Stealth-Cav
-                        (129, 1, NO_TRANSPORT, 4),
-                        // [6] Full 4/4 Bio-Siege Firebase: Cocoon FOB + Reaper 155 SPH + Venom Toxin + Shriek Panic-MLRS + Stinger Mortar + Owl UAV
-                        (123, 0, NO_TRANSPORT, 5), (133, 0, NO_TRANSPORT, 5), (84, 0, NO_TRANSPORT, 5), (85, 0, NO_TRANSPORT, 5), (83, 0, NO_TRANSPORT, 5), (75, 1, NO_TRANSPORT, 5),
-                        // [7] Zero-Feed IADS + SEAD/CAP: Medusa SAM + Harbinger SEAD + Raven CAP
-                        (134, 1, NO_TRANSPORT, 6), (91, 1, NO_TRANSPORT, 6), (135, 1, NO_TRANSPORT, 6),
+                        // [5] Flank Cav: 2nd Hydra Hover-MBT + Lynx Stealth-Cav
+                        (132, 1, NO_TRANSPORT, 4), (129, 1, NO_TRANSPORT, 4),
+                        // [6] 3-Arty Bio-Siege Firebase: Cocoon FOB + Reaper 155 SPH + Venom Toxin + Stinger Mortar + Owl UAV
+                        (123, 0, NO_TRANSPORT, 5), (133, 0, NO_TRANSPORT, 5), (84, 0, NO_TRANSPORT, 5), (83, 0, NO_TRANSPORT, 5), (75, 1, NO_TRANSPORT, 5),
+                        // [7] IADS + SEAD/CAP/AT-VTOL: Medusa SAM + Harbinger SEAD + Raven CAP + Nightjar AT-VTOL
+                        (134, 1, NO_TRANSPORT, 6), (91, 1, NO_TRANSPORT, 6), (135, 1, NO_TRANSPORT, 6), (89, 1, NO_TRANSPORT, 6),
                     ],
                 ));
                 // GEN 4 #12: STALKER SABOT-SPEAR (49/50 AP | SPEARHEAD Anti-Moloch & Goliath 2x Stalker KE-23 + Gorgon + 2x Carapace | 13 CVs)
