@@ -4597,3 +4597,179 @@ fn test_33_paced_ai_deploy_flexible_doctrine_and_troop_diversion() {
         pa.state.deploy_ai_steps
     );
 }
+
+#[test]
+fn test_34_all_137_units_ai_competency() {
+    use neon_order::engine::deck::ArmyDeck;
+    use neon_order::engine::maps::deploy_max_x;
+
+    // 1. Verify True `DEPLOY_RECON` Forward Deploy for Chimera (`VELVET NULL COMBINED`)!
+    //    Forward-deployable units (Wraith/Sovereign/Stalker/Fang/Replicants/Needle) must deploy PAST `main_max_tx`
+    //    inside the legal `DEPLOY_RECON` belt with zero belt violations!
+    let mut fd = GameSession::new_on_map(0x34A0, 1, 0);
+    fd.init_custom_match_with_diff(
+        0x34A0,
+        1,
+        0,
+        ArmyDeck::starter_deck(FACTION_CHIMERA),
+        ArmyDeck::starter_deck(FACTION_AEGIS),
+        AI_DIFF_HARD,
+    );
+    fd.sim.emit_visual_events = false;
+    fd.state.blue_ai = 1;
+    fd.state.ai_deploy_plan = [AI_DEPLOY_SPEARHEAD, AI_DEPLOY_BROAD_FRONT];
+    fd.enqueue_command(Command::launch_battle());
+    fd.step_live();
+    let (_, main_max_tx) = deploy_max_x(0, DEPLOY_MAIN);
+    let (_, recon_max_tx) = deploy_max_x(0, DEPLOY_RECON);
+    let mut chimera_recon_fwd_cnt = 0usize;
+    for u in 0..MAX_UNITS {
+        if fd.state.u_active[u] == 0 || fd.state.u_team[u] != 0 || fd.state.u_state[u] == STATE_EMBARKED {
+            continue;
+        }
+        let d = &UNIT_DEFS[fd.state.u_type[u] as usize];
+        let utx = fd.state.u_x[u] >> (FP_SHIFT + 4);
+        let (bmin, bmax) = deploy_max_x(0, d.deploy_tier);
+        assert!(
+            utx >= bmin && utx <= bmax + 2,
+            "Chimera unit {} violated deploy belt ({utx} not in {bmin}..={bmax})",
+            d.code
+        );
+        if d.deploy_tier == DEPLOY_RECON && d.tab != TAB_REC && utx > main_max_tx && utx <= recon_max_tx + 2 {
+            chimera_recon_fwd_cnt += 1;
+        }
+    }
+    assert!(
+        chimera_recon_fwd_cnt >= 2,
+        "Chimera DEPLOY_RECON combat/CV/TD units must actually forward-deploy past main_max_tx={main_max_tx}, got {chimera_recon_fwd_cnt}"
+    );
+
+    // 2. Verify Stealthed Phase-Blink Infiltrator (`MANTIS STALKERS`, id 68) Springs Phase Directly Out of Stealth!
+    let mut ph = GameSession::new_on_map(0x34B0, 1, 0);
+    ph.sim.emit_visual_events = false;
+    ph.sim.enable_red_ai = false;
+    ph.state.blue_ai = 1;
+    ph.state.ai_difficulty = AI_DIFF_HARD as i32;
+    ph.enqueue_command(Command::launch_battle());
+    ph.step_live();
+    for i in 0..MAX_UNITS { ph.state.u_active[i] = 0; }
+    ph.state.unit_alive = 0;
+    let mnt = ph.state.spawn_unit(0, 68, (90 * TILE_PX) << FP_SHIFT, (120 * TILE_PX) << FP_SHIFT, 1) as usize;
+    ph.state.u_stealth_mode[mnt] = 1; // Starts in hold-fire stealth!
+    ph.state.spawn_unit(0, 75, (92 * TILE_PX) << FP_SHIFT, (120 * TILE_PX) << FP_SHIFT, 1); // Owl recon spots enemy tank
+    ph.state.spawn_unit(1, 19, (98 * TILE_PX) << FP_SHIFT, (120 * TILE_PX) << FP_SHIFT, 1); // Paladin MBT 128px away
+    let mut phased = false;
+    for _ in 0..60 {
+        ph.step_live();
+        if ph.state.u_special_cd[mnt] > 0 || ph.state.u_stealth_mode[mnt] == 0 {
+            phased = true;
+            break;
+        }
+    }
+    assert!(phased, "Stealthed Mantis Stalkers must spring Phase-Blink / ambush instead of freezing in hold-fire!");
+
+    // 3. Verify Optical SAM (`NEEDLE`, 86) & Standoff TD (`STALKER TD`, 79) Withdraw/Kite Instead of Charging Point-Blank!
+    let mut kt = GameSession::new_on_map(0x34C0, 1, 0);
+    kt.sim.emit_visual_events = false;
+    kt.sim.enable_red_ai = false;
+    kt.state.blue_ai = 1;
+    kt.state.ai_difficulty = AI_DIFF_HARD as i32;
+    kt.enqueue_command(Command::launch_battle());
+    kt.step_live();
+    for i in 0..MAX_UNITS { kt.state.u_active[i] = 0; }
+    kt.state.unit_alive = 0;
+    let ndl = kt.state.spawn_unit(0, 86, (100 * TILE_PX) << FP_SHIFT, (116 * TILE_PX) << FP_SHIFT, 1) as usize;
+    let stk = kt.state.spawn_unit(0, 79, (100 * TILE_PX) << FP_SHIFT, (124 * TILE_PX) << FP_SHIFT, 1) as usize;
+    kt.state.spawn_unit(0, 75, (104 * TILE_PX) << FP_SHIFT, (120 * TILE_PX) << FP_SHIFT, 1);
+    kt.state.spawn_unit(1, 50, (109 * TILE_PX) << FP_SHIFT, (120 * TILE_PX) << FP_SHIFT, 1); // Moloch MBT 144px east!
+    let ndl_x0 = kt.state.u_x[ndl] >> FP_SHIFT;
+    let stk_x0 = kt.state.u_x[stk] >> FP_SHIFT;
+    for _ in 0..45 { kt.step_live(); }
+    assert!(
+        (kt.state.u_target_x[ndl] >> FP_SHIFT) < ndl_x0 || (kt.state.u_x[ndl] >> FP_SHIFT) < ndl_x0,
+        "Optical SAM (Needle) must withdraw from close-range Moloch MBT instead of charging!"
+    );
+    assert!(
+        (kt.state.u_target_x[stk] >> FP_SHIFT) < stk_x0 || (kt.state.u_x[stk] >> FP_SHIFT) < stk_x0,
+        "Standoff TD (Stalker) must reverse-kite away from 144px Moloch MBT instead of charging!"
+    );
+
+    // 4. Verify Toxin Artillery (`VENOM`, 84) Targets Soft Infantry Instead of Sealed Heavy Paladin MBT!
+    let mut tx = GameSession::new_on_map(0x34D0, 1, 0);
+    tx.sim.emit_visual_events = false;
+    tx.sim.enable_red_ai = false;
+    tx.state.blue_ai = 1;
+    tx.state.ai_difficulty = AI_DIFF_HARD as i32;
+    tx.enqueue_command(Command::launch_battle());
+    tx.step_live();
+    for i in 0..MAX_UNITS { tx.state.u_active[i] = 0; }
+    tx.state.unit_alive = 0;
+    let vnm = tx.state.spawn_unit(0, 84, (40 * TILE_PX) << FP_SHIFT, (120 * TILE_PX) << FP_SHIFT, 1) as usize;
+    tx.state.spawn_unit(0, 75, (90 * TILE_PX) << FP_SHIFT, (120 * TILE_PX) << FP_SHIFT, 1); // Spots both targets!
+    let mbt = tx.state.spawn_unit(1, 19, (84 * TILE_PX) << FP_SHIFT, (108 * TILE_PX) << FP_SHIFT, 1) as usize; // FA 19 Paladin
+    let inf = tx.state.spawn_unit(1, 0, (92 * TILE_PX) << FP_SHIFT, (132 * TILE_PX) << FP_SHIFT, 1) as usize;  // Soft Breachers
+    for _ in 0..50 { tx.step_live(); }
+    assert_eq!(tx.state.u_fire_pos_active[vnm], 1, "Venom Toxin Arty must issue fire_pos barrage!");
+    let fx = tx.state.u_fire_pos_x[vnm] >> FP_SHIFT;
+    let fy = tx.state.u_fire_pos_y[vnm] >> FP_SHIFT;
+    let d_inf = (fx - (tx.state.u_x[inf] >> FP_SHIFT)).abs() + (fy - (tx.state.u_y[inf] >> FP_SHIFT)).abs();
+    let d_mbt = (fx - (tx.state.u_x[mbt] >> FP_SHIFT)).abs() + (fy - (tx.state.u_y[mbt] >> FP_SHIFT)).abs();
+    assert!(
+        d_inf < d_mbt,
+        "Venom Toxin Arty (PEN 1) must fire on soft infantry (d={d_inf}) rather than sealed FA 19 Paladin (d={d_mbt})!"
+    );
+
+    // 5. Verify Range-Aware SAM Kiting (`NIGHTJAR` 89 & `PARASITE` Air Supply 65 Evade 510px `PATRIOT-L` at 420px!)
+    let mut aa = GameSession::new_on_map(0x34E0, 1, 0);
+    aa.sim.emit_visual_events = false;
+    aa.sim.enable_red_ai = false;
+    aa.state.blue_ai = 1;
+    aa.state.ai_difficulty = AI_DIFF_HARD as i32;
+    aa.enqueue_command(Command::launch_battle());
+    aa.step_live();
+    for i in 0..MAX_UNITS { aa.state.u_active[i] = 0; }
+    aa.state.unit_alive = 0;
+    let njr = aa.state.spawn_unit(0, 89, (90 * TILE_PX) << FP_SHIFT, (114 * TILE_PX) << FP_SHIFT, 1) as usize;
+    let pdr = aa.state.spawn_unit(0, 65, (90 * TILE_PX) << FP_SHIFT, (126 * TILE_PX) << FP_SHIFT, 1) as usize;
+    aa.state.spawn_unit(0, 75, (112 * TILE_PX) << FP_SHIFT, (120 * TILE_PX) << FP_SHIFT, 1); // Spots Patriot
+    aa.state.spawn_unit(1, 104, (116 * TILE_PX) << FP_SHIFT, (120 * TILE_PX) << FP_SHIFT, 1); // Patriot-L 416px east (510px SAM!)
+    let njr_x0 = aa.state.u_x[njr] >> FP_SHIFT;
+    let pdr_x0 = aa.state.u_x[pdr] >> FP_SHIFT;
+    for _ in 0..30 { aa.step_live(); }
+    assert!(
+        (aa.state.u_target_x[njr] >> FP_SHIFT) < njr_x0,
+        "Nightjar VTOL must evade 510px Patriot-L at 416px range instead of flying into SAM kill zone!"
+    );
+    assert!(
+        (aa.state.u_target_x[pdr] >> FP_SHIFT) < pdr_x0,
+        "Parasite Air-Supply Drone must evade 510px Patriot-L at 416px range!"
+    );
+
+    // 6. Verify Empty APCs (`BULWARK` 10) NEVER Clump in a Shared Parking Lot (Disperse Across Flanks / Support)!
+    let mut ap = GameSession::new_on_map(0x34F0, 1, 0);
+    ap.sim.emit_visual_events = false;
+    ap.sim.enable_red_ai = false;
+    ap.state.blue_ai = 1;
+    ap.state.ai_difficulty = AI_DIFF_HARD as i32;
+    ap.enqueue_command(Command::launch_battle());
+    ap.step_live();
+    for i in 0..MAX_UNITS { ap.state.u_active[i] = 0; }
+    ap.state.unit_alive = 0;
+    ap.state.spawn_unit(0, 19, (110 * TILE_PX) << FP_SHIFT, (120 * TILE_PX) << FP_SHIFT, 1); // Frontline anchor
+    let a0 = ap.state.spawn_unit(0, 10, (92 * TILE_PX) << FP_SHIFT, (119 * TILE_PX) << FP_SHIFT, 1) as usize;
+    let a1 = ap.state.spawn_unit(0, 10, (93 * TILE_PX) << FP_SHIFT, (120 * TILE_PX) << FP_SHIFT, 1) as usize;
+    let a2 = ap.state.spawn_unit(0, 10, (92 * TILE_PX) << FP_SHIFT, (121 * TILE_PX) << FP_SHIFT, 1) as usize;
+    for _ in 0..80 { ap.step_live(); }
+    let ys = [
+        ap.state.u_target_y[a0] >> FP_SHIFT,
+        ap.state.u_target_y[a1] >> FP_SHIFT,
+        ap.state.u_target_y[a2] >> FP_SHIFT,
+    ];
+    let spread_y = ys.iter().max().unwrap() - ys.iter().min().unwrap();
+    assert!(
+        spread_y >= 240,
+        "Empty APCs must disperse across separate flank lanes instead of parking on 1 spot (spread_y={spread_y}px, ys={ys:?})!"
+    );
+
+    println!("[PASS] Test 34: All-Faction AI Competency (DEPLOY_RECON forward deploy, Stealthed Phase-Blink ambush, Optical SAM & Standoff TD kiting, Toxin Arty soft-target selection, Range-aware SAM evasion for VTOLs & Air-Supply, Empty APC dispersion/support) verified!");
+}

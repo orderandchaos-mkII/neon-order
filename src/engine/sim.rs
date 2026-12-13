@@ -5494,13 +5494,13 @@ mod warno_rps_tests {
         let mut sess = GameSession::new_on_map(0x1a08_0001, 1, 0); // Deploy phase, Blue = Aegis starter deck
         sess.sim.emit_visual_events = false;
         sess.sim.enable_red_ai = false;
-        // Find Sylvan Jaegers (94, cost 48) + Bulwark APC (10, cost 40), vet 1 -> total 88 REQ in Aegis starter deck!
+        // Find Praetor CMD CV (8, cost 85) + Bulwark APC (10, cost 40), vet 1 -> total 125 REQ in Aegis starter deck!
         let slot = (0..sess.state.deck_card_cnt[0] as usize)
-            .find(|&s| sess.state.deck_unit[0][s] == 94 && sess.state.deck_trn[0][s] == 10)
-            .expect("Sylvan Jaegers + Bulwark APC card in Aegis starter deck");
+            .find(|&s| sess.state.deck_unit[0][s] == 8 && sess.state.deck_trn[0][s] == 10)
+            .expect("Praetor CMD + Bulwark APC card in Aegis starter deck");
         let exp_ut = sess.state.deck_unit[0][slot];
         let exp_trn = sess.state.deck_trn[0][slot];
-        assert_eq!(exp_ut, 94);
+        assert_eq!(exp_ut, 8);
         assert_eq!(exp_trn, 10);
         let exp_cost = UNIT_DEFS[exp_ut as usize].cost + UNIT_DEFS[exp_trn as usize].cost;
         let req0 = sess.state.req[0];

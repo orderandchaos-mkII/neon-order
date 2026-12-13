@@ -475,13 +475,13 @@ impl ArmyDeck {
                     (19, 1, NO_TRANSPORT, 0),  // Paladin Heavy Rail-Tank
                     (27, 1, NO_TRANSPORT, 0),  // Halcyon 35mm Flak AA Escort
                     (9, 0, NO_TRANSPORT, 0),   // Mule-6 Field Supply
-                    // [2] 2ND URBAN ASSAULT (City Anchor + Mechanized CV + River-Wading Escort)
-                    (8, 1, 10, 1),             // Praetor CMD CV + Bulwark APC
-                    (0, 1, 98, 1),             // Enforcer Breachers + Striker Assault-IFV
+                    // [2] 2ND URBAN ASSAULT (City Anchor + Mechanized CV + Cheap On-Foot Breachers for APC Shuttle!)
+                    (8, 1, 10, 1),             // Praetor CMD CV + Bulwark APC (cap 2 shuttle!)
+                    (0, 1, NO_TRANSPORT, 1),   // Enforcer Breachers (40 REQ on-foot urban CQB!)
                     (95, 1, 6, 1),             // Valkyr Grenadiers + Razorback IFV
                     (7, 1, NO_TRANSPORT, 1),   // Vanguard Strider Heavy Escort
-                    // [3] 3RD WOODS AMBUSH (Treeline Stealth Killbox + Organic Recon & Optical AA)
-                    (94, 1, 10, 2),            // Sylvan Jaegers [WDS] + Bulwark APC
+                    // [3] 3RD WOODS AMBUSH (True DEPLOY_RECON Treeline Jaegers + Recon + Optical AA)
+                    (94, 1, NO_TRANSPORT, 2),  // Sylvan Jaegers [WDS] (48 REQ DEPLOY_RECON!)
                     (3, 1, NO_TRANSPORT, 2),   // Eidolon Snipers (Treeline Optics!)
                     (18, 2, NO_TRANSPORT, 2),  // Specter Commandos (Forward Stealth!)
                     (96, 1, NO_TRANSPORT, 2),  // Lance MANPADS (SEAD-Immune Treeline AA!)
@@ -520,10 +520,10 @@ impl ArmyDeck {
                     (50, 1, NO_TRANSPORT, 0),  // Moloch-80U ERA
                     (58, 0, NO_TRANSPORT, 0),  // Shredder Quad-23 Flak Escort
                     (34, 0, NO_TRANSPORT, 0),  // Reclaimer Salvage Crane
-                    // [2] 2ND URBAN BREACH (Overseer-Buffed City Assault + BMPT Heavy Escort!)
+                    // [2] 2ND URBAN BREACH (Cheap 25-REQ On-Foot Husk Swarms + Box-Hauler Shuttle + Boar-2 IFV!)
                     (31, 1, NO_TRANSPORT, 1),  // Foreman CMD Track
-                    (35, 0, 42, 1),            // Rivet-Husk Swarm + Box-Hauler APC
-                    (36, 1, 42, 1),            // Overseer MP-Node + Box-Hauler APC
+                    (35, 0, NO_TRANSPORT, 1),  // Rivet-Husk Swarm (25 REQ on-foot mass for APC shuttle!)
+                    (36, 1, 42, 1),            // Overseer MP-Node + Box-Hauler APC (cap 2 shuttle!)
                     (37, 1, 43, 1),            // Slag-Cutters + Boar-2 IFV
                     (116, 1, NO_TRANSPORT, 1), // Terminator BMPT Urban Escort
                     // [3] 3RD WOODS AMBUSH (Treeline VDV + Seismic GSR + Hammer AT + Optical MANPADS!)
@@ -569,8 +569,8 @@ impl ArmyDeck {
                     (124, 1, 128, 1),          // Chitin-Guard + Carapace Heavy-APC
                     (67, 1, 73, 1),            // Banshee Psy-Squad + Fang Buggy
                     (69, 1, 74, 1),            // Viper Neuro-Toxin + Shade Hover-IFV
-                    // [3] 3RD WOODS STALKERS (Treeline Stealth Killbox + Widow + GSR + Kraken + Needle SAM!)
-                    (66, 1, 73, 2),            // Replicant Husks [WDS] + Fang Buggy
+                    // [3] 3RD WOODS STALKERS (True DEPLOY_RECON On-Foot Husks + Widow + GSR + Kraken + Needle!)
+                    (66, 1, NO_TRANSPORT, 2),  // Replicant Husks [WDS] (45 REQ DEPLOY_RECON on-foot!)
                     (76, 2, NO_TRANSPORT, 2),  // Widow CV-Assassin [WDS]
                     (77, 1, NO_TRANSPORT, 2),  // Spider-Eye GSR [WDS]
                     (126, 1, NO_TRANSPORT, 2), // Kraken ERA-Piercing Close-AT [WDS]
