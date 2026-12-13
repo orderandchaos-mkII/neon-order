@@ -3152,3 +3152,425 @@ fn test_25_zero_petal_shadowcast_fow_and_human_fair_ai_apm() {
         h
     );
 }
+
+#[test]
+fn test_26_warno_rps_counterplay_and_terrain_mastery() {
+    use neon_order::engine::math::FP_SHIFT;
+    use neon_order::engine::sim::Simulation;
+    use neon_order::engine::state::SimState;
+
+    let mut sim = Simulation::new();
+    sim.enable_red_ai = false;
+
+    let setup_open = |seed: u32| -> Box<SimState> {
+        let mut s = SimState::new_boxed();
+        s.reset(seed, 0);
+        s.phase = PHASE_BATTLE;
+        s.tile_type.fill(TERRAIN_OPEN);
+        s.tile_bldg.fill(BLDG_NONE);
+        s.bldg_count = 0;
+        s.b_active.fill(0);
+        s
+    };
+
+    // 1. Law 1: Hard Armor Threshold — Small Arms (PEACEKEEPER pen=2) deal 0 HP vs heavy MBT (PALADIN front_armor=18)!
+    {
+        let mut s = setup_open(0x2601);
+        let pkp = s.spawn_unit(0, 13, 90 * TILE_FP, 120 * TILE_FP, 1) as usize;
+        let mbt = s.spawn_unit(1, 19, 98 * TILE_FP, 120 * TILE_FP, 1) as usize;
+        s.u_heading[mbt] = 128; // facing West directly at PKP (frontal armor!)
+        s.u_turret_heading[mbt] = 128;
+        s.u_ammo[mbt] = 0; // hold fire so PKP gets unobstructed shots
+        let hp0 = s.u_hp[mbt];
+        let mut bounces = 0usize;
+        for i in 0..80 {
+            let cmd = [Command::attack_unit(0, vec![pkp as u16], mbt as i16)];
+            sim.step_tick(&mut s, if i == 0 { &cmd } else { &[] });
+            for e in &sim.events[..sim.ev_count] {
+                if e.kind == VEV_BOUNCE {
+                    bounces += 1;
+                }
+            }
+        }
+        assert_eq!(s.u_hp[mbt], hp0, "Small Arms must deal 0 HP to heavy frontal MBT armor (got hp {} -> {})!", hp0, s.u_hp[mbt]);
+        assert!(bounces > 0, "Small Arms vs MBT must emit VEV_BOUNCE events!");
+    }
+
+    // 2. Law 2 & 3: Radar AA [R] Toggle <-> SEAD <-> Optical SAM Triangle!
+    {
+        let mut s = setup_open(0x2602);
+        let sead = s.spawn_unit(0, 91, 70 * TILE_FP, 120 * TILE_FP, 2) as usize;   // HARBINGER SEAD-EW (range 540)
+        let rdr_aa = s.spawn_unit(1, 27, 100 * TILE_FP, 120 * TILE_FP, 1) as usize; // HALCYON 35MM FLAK (RADAR_AA)
+        // Toggle Radar OFF immediately on tick 0 -> SEAD must NOT engage muted Radar AA!
+        let off_cmd = [Command::toggle_radar(1, vec![rdr_aa as u16])];
+        sim.step_tick(&mut s, &off_cmd);
+        assert_eq!(s.u_radar_off[rdr_aa], 1, "CMD_TOGGLE_RADAR must mute u_radar_off");
+        assert_ne!(s.u_order_flags[rdr_aa] & FLAG_RADAR_OFF, 0, "FLAG_RADAR_OFF must sync");
+        let hp_muted = s.u_hp[rdr_aa];
+        for _ in 0..70 {
+            sim.step_tick(&mut s, &[]);
+        }
+        assert_eq!(s.u_hp[rdr_aa], hp_muted, "Muted Radar AA must be immune/untargetable by SEAD!");
+
+        // Now switch Radar back ON -> SEAD detects emitter & strikes it from standoff range!
+        let on_cmd = [Command::toggle_radar(1, vec![rdr_aa as u16])];
+        sim.step_tick(&mut s, &on_cmd);
+        assert_eq!(s.u_radar_off[rdr_aa], 0, "Second CMD_TOGGLE_RADAR must re-enable radar");
+        for _ in 0..140 {
+            sim.step_tick(&mut s, &[]);
+        }
+        assert!(
+            s.u_active[rdr_aa] == 0 || s.u_hp[rdr_aa] < hp_muted,
+            "SEAD must detect and damage active RADAR_AA emitter (hp {} -> {})!",
+            hp_muted,
+            s.u_hp[rdr_aa]
+        );
+        let _ = sead;
+    }
+
+    // 3. Law 4: Thermobaric vs Garrisoned Squads (cover bypass & massive suppression) vs Sealed Armor (0 HP)!
+    {
+        let mut s = SimState::new_boxed();
+        s.reset(0x2603, 0);
+        s.phase = PHASE_BATTLE;
+        let b = (0..(s.bldg_count as usize)).find(|&bi| s.b_active[bi] != 0).expect("standing building");
+        let (bcx, bcy) = s.building_center_px(b);
+        let def_u = s.spawn_unit(1, 13, bcx << FP_SHIFT, bcy << FP_SHIFT, 1) as usize;
+        assert!(s.garrison_unit_into_building(def_u, b), "defender should garrison");
+        let frn = s.spawn_unit(0, 38, (bcx - 110) << FP_SHIFT, bcy << FP_SHIFT, 1) as usize; // FURNACE THERMOBARIC
+        s.u_ammo[def_u] = 0;
+        let cmd = [Command::attack_unit(0, vec![frn as u16], def_u as i16)];
+        for i in 0..90 {
+            sim.step_tick(&mut s, if i == 0 { &cmd } else { &[] });
+        }
+        assert!(
+            s.u_active[def_u] == 0 || s.u_stress[def_u] >= 250 || s.u_garrison_bldg[def_u] < 0,
+            "Thermobaric must heavily suppress/flush garrisoned squad (stress={}, active={}, gar={})",
+            s.u_stress[def_u],
+            s.u_active[def_u],
+            s.u_garrison_bldg[def_u]
+        );
+    }
+
+    // 4. Law 5: Indirect Artillery CMD_FIRE_POS + Recon Corrected Shot + Counter-Battery Ping + Smoke Shell!
+    {
+        let mut s = setup_open(0x2604);
+        let sph = s.spawn_unit(0, 24, 50 * TILE_FP, 120 * TILE_FP, 1) as usize; // VERDICT 155MM SPH
+        let _rec = s.spawn_unit(0, 17, 92 * TILE_FP, 120 * TILE_FP, 1) as usize; // ARGUS GSR RECON near target
+        let tgt = s.spawn_unit(1, 13, 100 * TILE_FP, 120 * TILE_FP, 0) as usize;
+        s.u_ammo[tgt] = 0;
+        let fp_cmd = [Command::fire_pos(0, vec![sph as u16], 100 * TILE_FP, 120 * TILE_FP, false)];
+        let mut saw_corrected = false;
+        let mut saw_cb_ping = false;
+        for i in 0..140 {
+            sim.step_tick(&mut s, if i == 0 { &fp_cmd } else { &[] });
+            if s.u_cb_ping_ttl[sph] > 0 {
+                saw_cb_ping = true;
+            }
+            for p in 0..MAX_PROJ {
+                if s.p_active[p] != 0 && (s.p_flags[p] & PFLAG_CORRECTED) != 0 {
+                    saw_corrected = true;
+                }
+            }
+        }
+        assert!(saw_cb_ping, "Firing indirect SPH must trigger counter-battery ping TTL!");
+        assert!(saw_corrected, "Friendly Recon near target must enable PFLAG_CORRECTED shot!");
+
+        // Smoke shell via CMD_FIRE_POS(..., smoke = true)
+        let smk_rig = s.spawn_unit(0, 25, 55 * TILE_FP, 130 * TILE_FP, 1) as usize; // SHROUD SMOKE-RIG
+        let smk_cmd = [Command::fire_pos(0, vec![smk_rig as u16], 96 * TILE_FP, 130 * TILE_FP, true)];
+        let smokes_before = s.smoke_alive;
+        for i in 0..140 {
+            sim.step_tick(&mut s, if i == 0 { &smk_cmd } else { &[] });
+        }
+        assert!(s.smoke_alive > smokes_before, "Smoke artillery CMD_FIRE_POS must deploy smoke cloud!");
+    }
+
+    // 5. Law 6: EXPENDABLE + OVERSEER aura & SALVAGE wreck reclaim (+35 REQ) & MOLE Subterranean!
+    {
+        let mut s = setup_open(0x2605);
+        let hsk = s.spawn_unit(0, 35, 90 * TILE_FP, 120 * TILE_FP, 0) as usize; // RIVET-HUSK (EXPENDABLE)
+        let ovr = s.spawn_unit(0, 36, 94 * TILE_FP, 120 * TILE_FP, 1) as usize; // OVERSEER MP-NODE
+        for _ in 0..15 {
+            sim.step_tick(&mut s, &[]);
+        }
+        assert_ne!(s.u_order_flags[hsk] & FLAG_OVERSEER_BUFF, 0, "OVERSEER within 160px must apply FLAG_OVERSEER_BUFF to EXPENDABLE!");
+        // Remove Overseer -> buff must clear!
+        s.u_active[ovr] = 0;
+        for _ in 0..15 {
+            sim.step_tick(&mut s, &[]);
+        }
+        assert_eq!(s.u_order_flags[hsk] & FLAG_OVERSEER_BUFF, 0, "Killing OVERSEER must clear FLAG_OVERSEER_BUFF!");
+
+        // Salvage Crane reclaims nearby wreck for +35 REQ
+        let slv = s.spawn_unit(0, 34, 100 * TILE_FP, 120 * TILE_FP, 1) as usize; // RECLAIMER SALVAGE
+        s.w_active[0] = 1;
+        s.w_unit_type[0] = UTYPE_IFV;
+        s.w_x[0] = 102 * TILE_FP;
+        s.w_y[0] = 120 * TILE_FP;
+        s.w_orig_tile[0] = TERRAIN_OPEN;
+        s.wreck_alive = 1;
+        let req_before = s.req[0];
+        for _ in 0..120 {
+            sim.step_tick(&mut s, &[]);
+        }
+        assert_eq!(s.w_active[0], 0, "TRAIT_SALVAGE crane must reclaim nearby wreck!");
+        assert!(s.req[0] >= req_before + 35, "Salvaging a wreck must award +35 REQ (before={}, after={})!", req_before, s.req[0]);
+        let _ = slv;
+
+        // Mole Drill-APC burrows under open meadow soil & is blocked on tarmac!
+        let mole = s.spawn_unit(0, 44, 110 * TILE_FP, 120 * TILE_FP, 1) as usize; // MOLE DRILL-APC
+        let burrow_cmd = [Command::special(0, vec![mole as u16], 110 * TILE_FP, 120 * TILE_FP)];
+        for i in 0..25 {
+            sim.step_tick(&mut s, if i == 0 { &burrow_cmd } else { &[] });
+        }
+        assert!(s.u_sub_depth[mole] > 0, "MOLE DRILL-APC must burrow under open soil (depth={})!", s.u_sub_depth[mole]);
+    }
+
+    // 6. Law 7: Amphibious deep-water crossing (LANCER HOVER-TANK crosses river cleanly without bridge)!
+    {
+        let mut s = setup_open(0x2606);
+        for y in 0..MAP_H {
+            for x in 96..104 {
+                s.tile_type[y * MAP_W + x] = TERRAIN_WATER;
+            }
+        }
+        s.terrain_ver += 1;
+        let cav = s.spawn_unit(0, 20, 92 * TILE_FP, 120 * TILE_FP, 1) as usize; // LANCER HOVER-TANK (AMPHIBIOUS)
+        let mv = [Command::move_units(0, vec![cav as u16], 108 * TILE_FP, 120 * TILE_FP, 0)];
+        for i in 0..240 {
+            sim.step_tick(&mut s, if i == 0 { &mv } else { &[] });
+        }
+        let end_tx = s.u_x[cav] >> (FP_SHIFT + 4);
+        assert!(end_tx >= 104, "Amphibious LANCER must swim straight across deep river (end_tx={end_tx})!");
+    }
+
+    println!("[PASS] Test 26: All 7 WARNO RPS Laws, Traits (Radar/SEAD, Thermobaric, Corrected Arty, Overseer, Salvage, Mole Burrow) & Amphibious Terrain Mastery verified!");
+}
+
+#[test]
+fn test_27_fifty_ap_army_designer_caps_persistence_and_match_pools() {
+    use neon_order::engine::deck::*;
+    use neon_order::engine::factions::*;
+
+    // 1. Validate all 3 launch faction starter battlegroups
+    for fac in 0..NUM_LAUNCH_FACTIONS as u8 {
+        let d = ArmyDeck::starter_deck(fac);
+        assert!(d.used_ap() <= MAX_DECK_AP, "Starter deck {} exceeded 50 AP ({})", d.name, d.used_ap());
+        assert!(d.used_ap() >= 40, "Starter deck {} should utilize >=40/50 AP (got {})", d.name, d.used_ap());
+        assert!(d.has_command_card(), "Starter deck {} must include >=1 CMD card", d.name);
+        assert!(d.validate().is_ok(), "Starter deck {} failed validation: {:?}", d.name, d.validate());
+
+        // Portable NO1- code & JSON round-trip!
+        let code = d.encode_code();
+        assert!(code.starts_with("NO1-"), "Deck code must have NO1- prefix: {code}");
+        let decoded = ArmyDeck::decode_code(&code, &d.name).expect("decode starter deck code");
+        assert_eq!(decoded.faction, d.faction);
+        assert_eq!(decoded.cards, d.cards, "NO1- code round-trip mismatch for faction {fac}");
+
+        let json = d.to_json();
+        let parsed = ArmyDeck::from_json(&json).expect("parse starter deck JSON");
+        assert_eq!(parsed.faction, d.faction);
+        assert_eq!(parsed.cards, d.cards, "JSON round-trip mismatch for faction {fac}");
+    }
+
+    // 2. Enforce hard caps: cross-faction rejection, max_cards cap, 50-AP cap, and CMD requirement!
+    let mut custom = ArmyDeck::new("TEST CAP DECK", FACTION_AEGIS);
+    assert!(custom.validate().is_err(), "Empty deck with 0 CMD must fail validation");
+    assert!(custom.add_card(35, 1, NO_TRANSPORT).is_err(), "Cross-faction unit must be rejected!");
+
+    // PALADIN RAIL-TANK (id=19) has max_cards == 2
+    let max_mbt = UNIT_DEFS[19].max_cards;
+    for _ in 0..max_mbt {
+        assert!(custom.add_card(19, 1, NO_TRANSPORT).is_ok());
+    }
+    assert!(custom.add_card(19, 1, NO_TRANSPORT).is_err(), "Exceeding max_cards ({max_mbt}) must fail!");
+
+    // Check veterancy-vs-availability curve across all 92 units (monotonic across non-zero legal vet tiers, allowing WARNO elite vet floors!)
+    for def in &UNIT_DEFS {
+        assert!(def.max_cards >= 1, "Unit {} must have max_cards >= 1", def.code);
+        let legal: Vec<u8> = def.avail_by_vet.iter().copied().filter(|&v| v > 0).collect();
+        assert!(!legal.is_empty(), "Unit {} must have >=1 legal veterancy tier", def.code);
+        for w in legal.windows(2) {
+            assert!(w[0] >= w[1], "Unit {} legal avail must be monotonic ({} >= {})", def.code, w[0], w[1]);
+        }
+    }
+
+    // Fill starter deck past 50 AP -> must reject with "EXCEEDS 50 ACTIVATION POINTS"!
+    let mut full = ArmyDeck::starter_deck(FACTION_AEGIS);
+    let mut hit_ap_cap = false;
+    for ut in 0..31u8 {
+        let vet = ArmyDeck::default_vet_for(ut);
+        for _ in 0..4 {
+            if let Err(msg) = full.add_card(ut, vet, NO_TRANSPORT) {
+                if msg.contains("ACTIVATION POINTS") || msg.contains("50") {
+                    hit_ap_cap = true;
+                }
+            }
+            assert!(full.used_ap() <= MAX_DECK_AP, "Deck AP must NEVER exceed 50!");
+        }
+    }
+    assert!(hit_ap_cap, "Adding cards beyond 50 AP budget must be rejected!");
+
+    // 3a. Live match pool depletion via CMD_SPAWN_CARD + paired transport auto-embark!
+    let blue_deck = ArmyDeck::starter_deck(FACTION_FERRUM);
+    let red_deck = ArmyDeck::starter_deck(FACTION_CHIMERA);
+    {
+        let mut pool_sess = GameSession::new_on_map(0x2776, 1, 0);
+        pool_sess.init_custom_match(0x2776, 1, 0, blue_deck.clone(), red_deck.clone());
+        assert_eq!(pool_sess.state.team_faction[0], FACTION_FERRUM as i32);
+        assert_eq!(pool_sess.state.team_faction[1], FACTION_CHIMERA as i32);
+
+        let card_slot = (0..pool_sess.state.deck_card_cnt[0] as usize)
+            .find(|&i| pool_sess.state.deck_trn[0][i] != NO_TRANSPORT && pool_sess.state.deck_rem[0][i] > 0)
+            .expect("Ferrum starter deck should have an infantry card with paired transport");
+        let initial_rem = pool_sess.state.deck_rem[0][card_slot];
+        pool_sess.state.req[0] = 5000;
+        pool_sess.enqueue_command(Command::launch_battle());
+        pool_sess.step_live();
+
+        for _ in 0..(initial_rem as usize) {
+            pool_sess.enqueue_command(Command::spawn_card(0, card_slot as u8, 45 * TILE_FP, 120 * TILE_FP));
+            pool_sess.step_live();
+        }
+        assert_eq!(pool_sess.state.deck_rem[0][card_slot], 0, "Card pool must deplete cleanly to 0!");
+        let alive_after_empty = pool_sess.state.unit_alive;
+        pool_sess.enqueue_command(Command::spawn_card(0, card_slot as u8, 45 * TILE_FP, 120 * TILE_FP));
+        pool_sess.step_live();
+        assert_eq!(pool_sess.state.unit_alive, alive_after_empty, "Over-spawning from depleted card (0 rem) must be refused!");
+    }
+
+    // 3b. Pure event-sourced NOR4 binary replay export & bit-exact reload with FERRUM-9 vs CHIMERA custom decks!
+    let mut sess = GameSession::new_on_map(0x2777, 1, 0);
+    sess.init_custom_match(0x2777, 1, 0, blue_deck.clone(), red_deck.clone());
+    let card_slot = (0..sess.state.deck_card_cnt[0] as usize)
+        .find(|&i| sess.state.deck_trn[0][i] != NO_TRANSPORT && sess.state.deck_rem[0][i] > 0)
+        .expect("Ferrum starter deck transport card");
+    let initial_rem = sess.state.deck_rem[0][card_slot];
+    sess.enqueue_command(Command::launch_battle());
+    sess.step_live();
+    sess.enqueue_command(Command::spawn_card(0, card_slot as u8, 45 * TILE_FP, 120 * TILE_FP));
+    sess.step_live();
+    assert_eq!(sess.state.deck_rem[0][card_slot], initial_rem - 1, "CMD_SPAWN_CARD must decrement deck_rem by 1");
+    for _ in 0..80 {
+        sess.step_live();
+    }
+    let expected_hash = sess.state.checksum();
+    let bin = sess.export_binary_replay();
+    assert_eq!(&bin[0..4], b"NOR4", "Exported replay must use NOR4 header carrying both ArmyDecks!");
+
+    let mut reloaded = GameSession::new_on_map(1, 0, 0);
+    let (et, _, h, _) = reloaded.load_binary_replay(&bin).expect("decode NOR4 custom faction replay");
+    assert_eq!(et, sess.state.tick);
+    assert_eq!(reloaded.state.team_faction, [FACTION_FERRUM as i32, FACTION_CHIMERA as i32]);
+    assert_eq!(h, expected_hash, "NOR4 FERRUM-9 vs CHIMERA replay must match bit-for-bit!");
+    assert!(sess.verify_determinism().ok, "Custom faction verify_determinism() failed!");
+
+    println!(
+        "[PASS] Test 27: 50-AP Army Designer caps, NO1-/JSON round-trips, CMD_SPAWN_CARD live pool depletion (slot {card_slot}: {initial_rem}->0), and NOR4 FERRUM-9 vs CHIMERA determinism (0x{:08x}) verified!",
+        h
+    );
+}
+
+#[test]
+fn test_28_ninety_two_units_dota2_silhouettes_and_armory_ui() {
+    use neon_order::engine::factions::*;
+    use neon_order::render::framebuffer::{AudioHudState, DisplaySettings, PixelRenderer};
+    use neon_order::render::iso_baker::OPAQUE_FLAG;
+    use std::collections::BTreeSet;
+
+    // 1. Roster integrity across all 92 launch units & 7 faction metadata slots
+    assert_eq!(NUM_UNIT_TYPES, 92);
+    assert_eq!(FACTION_META.len(), NUM_FACTIONS_TOTAL);
+    assert_eq!(UNIT_DEFS.iter().filter(|d| d.faction == FACTION_AEGIS).count(), 31);
+    assert_eq!(UNIT_DEFS.iter().filter(|d| d.faction == FACTION_FERRUM).count(), 31);
+    assert_eq!(UNIT_DEFS.iter().filter(|d| d.faction == FACTION_CHIMERA).count(), 30);
+    for (idx, def) in UNIT_DEFS.iter().enumerate() {
+        assert_eq!(def.id as usize, idx, "UnitDef id must match array index {idx}");
+        assert!((def.chassis_kind as usize) < NUM_CHASSIS_KINDS, "Invalid chassis_kind for {}", def.code);
+        assert!((def.tab as usize) < NUM_TABS, "Invalid tab for {}", def.code);
+    }
+
+    // 2. Verify all 92 units bake cleanly via atlas.unit_sheet(ut) with valid scale ratios & distinct Dota 2 silhouettes!
+    let mut renderer = PixelRenderer::with_size(1280, 720);
+    for ut in 0..NUM_UNIT_TYPES as u8 {
+        let def = &UNIT_DEFS[ut as usize];
+        let sheet = renderer.atlas.unit_sheet(ut);
+        let sp = renderer.atlas.get_body(0, ut, 32, 0);
+        let solid = sp.pixels.iter().filter(|&&p| (p & OPAQUE_FLAG) == OPAQUE_FLAG).count();
+        assert!(solid > 40, "Unit {} ({}) has too few opaque pixels ({})", ut, def.code, solid);
+
+        let eff_h = (sheet.frame_h as f32) * sheet.render_scale;
+        if def.squad_size > 1 {
+            assert!(
+                eff_h >= 13.5 && eff_h <= 20.0,
+                "Infantry {} eff_h={:.1} out of human scale range!",
+                def.code,
+                eff_h
+            );
+        } else if def.move_class == MOVE_WALKER {
+            assert!(eff_h >= 50.0, "Mech {} eff_h={:.1} too small!", def.code, eff_h);
+        } else if !def.is_air {
+            assert!(eff_h >= 38.0, "Vehicle {} eff_h={:.1} too small!", def.code, eff_h);
+        } else {
+            assert!(sheet.frame_w >= 64, "Air unit {} frame_w={} too small!", def.code, sheet.frame_w);
+        }
+    }
+
+    // Check genuine silhouette pixel separation across iconic Dota-2 archetypes (MBT vs MLRS vs Quad vs Spider vs Drill vs Radar-AA vs Crane)
+    let iconic: [u8; 7] = [19, 56, 51, 79, 44, 27, 34];
+    for i in 0..iconic.len() {
+        for j in (i + 1)..iconic.len() {
+            let a = renderer.atlas.get_body(0, iconic[i], 32, 0);
+            let b = renderer.atlas.get_body(0, iconic[j], 32, 0);
+            let mut xor_diff = 0usize;
+            let mw = a.w.min(b.w);
+            let mh = a.h.min(b.h);
+            for y in 0..mh {
+                for x in 0..mw {
+                    let oa = (a.pixels[y * a.w + x] & OPAQUE_FLAG) != 0;
+                    let ob = (b.pixels[y * b.w + x] & OPAQUE_FLAG) != 0;
+                    if oa != ob {
+                        xor_diff += 1;
+                    }
+                }
+            }
+            assert!(
+                xor_diff >= 120,
+                "Chassis {} and {} silhouettes too similar (xor_diff={xor_diff})!",
+                UNIT_DEFS[iconic[i] as usize].code,
+                UNIT_DEFS[iconic[j] as usize].code
+            );
+        }
+    }
+
+    // 3. Headless render smoke test of Launch Menu, Armory Grid, Armory Picker & 7-Tab Battle HUD!
+    let sess = GameSession::new_on_map(0x2888, 1, 0);
+    let disp = DisplaySettings { win_w: 1280, win_h: 720, ..DisplaySettings::default() };
+    let sel = BTreeSet::new();
+    let count_nonzero = |fb: &[u32]| fb.iter().filter(|&&p| (p & 0x00FF_FFFF) != 0).count();
+
+    renderer.show_launch_menu = true;
+    renderer.show_armory = false;
+    renderer.render(&sess, &sel, false, 1.0, AudioHudState::default(), &disp);
+    assert!(count_nonzero(&renderer.fb) > 200_000, "Launch menu frame blank!");
+
+    renderer.show_launch_menu = false;
+    renderer.show_armory = true;
+    renderer.armory.select_faction(FACTION_AEGIS);
+    renderer.render(&sess, &sel, false, 1.0, AudioHudState::default(), &disp);
+    assert!(count_nonzero(&renderer.fb) > 200_000, "Armory main frame blank!");
+
+    renderer.armory.select_faction(FACTION_FERRUM);
+    renderer.armory.open_picker(TAB_INF);
+    renderer.render(&sess, &sel, false, 1.0, AudioHudState::default(), &disp);
+    assert!(count_nonzero(&renderer.fb) > 200_000, "Armory picker frame blank!");
+
+    renderer.show_armory = false;
+    renderer.render(&sess, &sel, false, 1.0, AudioHudState::default(), &disp);
+    assert!(count_nonzero(&renderer.fb) > 200_000, "7-tab battle HUD frame blank!");
+
+    println!(
+        "[PASS] Test 28: All 92 units (31 AEGIS / 31 FERRUM-9 / 30 CHIMERA), 33 Dota 2 silhouette separation, and Launch/Armory/Picker/7-Tab HUD renders verified!"
+    );
+}

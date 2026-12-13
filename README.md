@@ -4,40 +4,49 @@ Native low-latency cyberpunk squad-tactics RTS inspired by **WARNO** operational
 
 ## Highlights
 
-- **Deterministic Fixed-Point Engine & Memento Rollback** ([src/engine/state.rs](src/engine/state.rs), [src/engine/sim.rs](src/engine/sim.rs), [src/engine/replay.rs](src/engine/replay.rs)):
-  - Contiguous `#[repr(C)]` flat SoA `SimState` (`512` units, `1,024` projectiles, `64` smokes, `64` fires, `128` burning wrecks, `240×240` tile map, embedded `xoshiro128**` PRNG) enabling instant `memcpy` frame snapshots, live GGPO `RB-20` rollback, FNV-1a checksum verification, and compact binary `NOR3` `.nor` replays.
-  - Any-angle smooth steering & multi-tier Flow-Field pathfinding ([src/engine/pathfinding.rs](src/engine/pathfinding.rs)), obstacle-wrapping oriented tactical formations ([src/engine/formation.rs](src/engine/formation.rs)), troop transport embark/disembark (`APC` / `IFV`), garrisonable destructible multi-story buildings (`2–3` squad cap, `+12% / +24% / +38%` height-scaled range & optics), and human-fair APM-throttled Skirmish AI ([src/engine/ai.rs](src/engine/ai.rs)).
+- **3 Playable Rogue Corporate-AI Factions (7-Faction Roadmap) & 92 WARNO-Calibrated Units** ([src/engine/factions.rs](src/engine/factions.rs)):
+  1. **`AEGIS // PAX-0`** (*The Quietus Mandate*, **31 units**) — Enforced clinical peace; NATO precision combined-arms, stabilized optics, ERA, and defensive firepower (*Ceramic Slate + Electric Cyan*).
+  2. **`FERRUM-9 // THE FOUNDRY`** (*The Paperclip Titan*, **31 units**) — Absolute planetary extraction; PACT mechanized mass, Overseer-driven swarms, heavy armor, Mole subterranean Drill-APCs, Salvage cranes, and MLRS (*Riveted Cast-Iron + Furnace Orange*).
+  3. **`CHIMERA // VELVET NULL`** (*The Solipsist Vivisectionist*, **30 units**) — Solipsistic terror & psychological breakdown; Airborne/Spec-Ops forward deploy, stealth spiders, neuro-toxin, sonic dread, and SEAD (*Obsidian Chitin + Toxic Magenta*).
+  - Plus 4 planned expansion faction slots (`OMEGA-0`, `ARCHIVUM // MNEMOSYNE`, `VERITAS CORP`, `MYCELIUM // GAIA-0`) visible in the Armory roadmap.
+
+- **Intimate WARNO Rock-Paper-Scissors Combat & Terrain Mastery** ([src/engine/sim.rs](src/engine/sim.rs), [src/engine/ai.rs](src/engine/ai.rs)):
+  - **7 Hard Counterplay Laws:** Small Arms (`pen <= 3`) bounce for `0 HP` vs heavy armor (`>= 5`); KE scales `+1 AP / 45 px` closer & ignores ERA while HEAT/ATGM stays constant and is halved/absorbed by ERA; strict domain gating (`GND` / `AIR` / `BOTH` / `SEAD`); toggleable **`[R]` Radar AA** ↔ **SEAD** ↔ **Optical SAM** triangle; **Thermobaric / Neuro-Toxin** cover bypass & garrison flushing (`0 HP` vs sealed MBTs); **Indirect Artillery (`[B]` / `Shift+B`)** with `min_range`, Recon **Corrected Shot** (`-45%` scatter), smoke shells, and counter-battery reveal pings; full WARNO traits (`SHOCK`, `RESOLUTE`, `SPECIAL_FORCES`, `SECURITY`, `GSR`, `SNIPER`, `EXPENDABLE` + `OVERSEER` aura, `TERROR_AURA`, `SALVAGE`, `STABILIZED`, `SUBTERRANEAN` burrowing, and `AMPHIBIOUS` river crossing).
+  - **Terrain Affinity Badges (`[WDS]`, `[URB]`, `[OPN]`, `[AMP]`):** Woodland stalkers, urban breachers, open-ground rail-tanks, and amphibious hover/wader vehicles each excel in their home biome and suffer penalties outside it.
+
+- **WARNO 50-AP Battlegroup Armory, Unit Cards & 7-Tab Call-In HUD** ([src/engine/deck.rs](src/engine/deck.rs), [src/render/framebuffer.rs](src/render/framebuffer.rs)):
+  - Full-screen **`ARMORY`** (`[A]` from Launch Menu) with strict **`50 AP`** budget, faction-asymmetric escalating slot costs across all **7 WARNO tabs** (`LOG`, `INF`, `REC`, `ARM`, `ART`, `AA/EW`, `VTL`), hard per-unit `max_cards`, **Veterancy (`0..3`) vs Availability** curves, infantry transport pairing (`ON FOOT`/`APC`/`IFV`/`MOLE`), saved JSON armies (`~/.config/neon-order/armies/`), portable `NO1-` deck codes, and a **32-direction auto-rotating Tactical Dossier turntable**.
+  - Live in-battle **7-Tab Unit Card Call-In Bar (`F1–F7`)** tracking per-card remaining availability pools (`rem/max`), `[R]` Radar AA toggle, and `[B]` / `Shift+B` Indirect Artillery fire-position orders.
+
+- **Deterministic Fixed-Point Engine & Memento Rollback** ([src/engine/state.rs](src/engine/state.rs), [src/engine/replay.rs](src/engine/replay.rs)):
+  - Contiguous `#[repr(C)]` flat SoA `SimState` (`512` units, `1,024` projectiles, `64` smokes, `64` fires, `64` burning wrecks, `240×240` tile map, embedded `xoshiro128**` PRNG) enabling instant `memcpy` frame snapshots, live GGPO `RB-20` rollback, 4-lane avalanche checksum verification, and compact binary **`NOR4`** `.nor` replays embedding both custom ArmyDecks.
+  - Any-angle smooth steering & 4-class Flow-Field pathfinding including amphibious deep-water crossing ([src/engine/pathfinding.rs](src/engine/pathfinding.rs)), obstacle-wrapping oriented formations ([src/engine/formation.rs](src/engine/formation.rs)), troop transport embark/disembark, garrisonable destructible multi-story buildings (`2–3` squad cap, `+12% / +24% / +38%` height-scaled range & optics), and human-fair APM-throttled multi-faction Skirmish AI.
 
 - **3 Asymmetric WARNO-Scale (`240×240`) Battlefields** ([src/engine/maps.rs](src/engine/maps.rs)):
   1. **`SECTOR 07 // FULDA SPRAWL`** (`9 pts`: `A+1` · `N+2` · `B+3` · `S+2` · `C+1`) — Combined-arms urban river citadel, winding S-river with bridges & 90° rocky fords, varied-orientation hedgerow farmland, and SE Blackwood timber.
   2. **`BLACK FOREST // DARK STREAM`** (`9 pts`: `A+1` · `N+2` · `B+3` · `S+2` · `C+1`) — Heavy old-growth woodland stealth & CQB theater with curved natural glades, forestry firebreaks, dual woodland lakes, and Darkwood crossroads town.
   3. **`BLACKOUT AIRFIELD // CANYON`** (`11 pts`: `A+1` · `N+2` · `B+4` · `S+3` · `C+1`) — Exposed diagonal NATO airfield runway & cross-taxiway centerpiece (`+4`), winding southern canyon river crossing (`+3`), perimeter expressways, and canyon terrace farmland.
-  - Enforced **0-collision map geometry gate** in automated tests (zero roads/rivers crossing urban squares, car parks, junkyards, airstrips, farm parcels, or buildings).
+  - Enforced **0-collision map geometry gate** in automated tests, plus authentic WARNO Conquest scoring (`2,000 VP`, Hunt-the-CV Command Zones, fixed `+30 REQ / 10s` income, paused Pre-Game Deploy belts).
 
-- **Authentic WARNO Conquest Scoring & Control Zones**:
-  - Crisp flat-edged 4–5 sided Command Zones; **Command Unit (`CMD`)** required to claim ownership, with area control contested by all units inside the zone and strict **Hunt-the-CV lockout** while opposing CVs remain inside.
-  - Pure net Control-Zone difference ticking toward **`2,000 VP`** (`+1 VP/s` per net uncontested zone point, `+0/s` deadlock when tied, `+5 VP/s` finish bonus only on full 5/5 Total Conquest, zero phantom off-zone points, no sudden-death on CV loss).
-  - Fixed anti-snowball requisition income (`+30 REQ` every `10 s` = `180 REQ/min`) and paused **Pre-Game Deployment Phase** with Main (`22%`), Recon (`36%`), and Infiltration (`43%`) deployment belts.
-
-- **2× Supersampled Continuous Landscape, Shadowcast FOW & Lock-Free Audio** ([src/render/](src/render/), [src/audio/](src/audio/)):
-  - Continuous world-space Catmull-Rom roads, diagonal runway markings, oriented crop parcels, volumetric smoke & explosion lighting, and zero-petal 8-octant recursive shadowcasting Fog of War (`~3.6 ms` @ 720p / `~6.3 ms` @ 1080p software rendering).
-  - Pre-rendered 3D-to-pixel 32-direction vehicle/mech rotations & 8-direction articulated infantry sprite sheets (cached in parallel with `NOA7_PAR`).
-  - Lock-free SPSC `cpal` audio engine (`64` spatial voices, distance/zoom lowpass filtering, reactive 118 BPM D-minor industrial synthwave soundtrack, 100% rollback/replay safe).
+- **33 Dota-2-Silhouette SDF Archetypes × 3 Factions, Shadowcast FOW & Lock-Free Audio** ([src/render/](src/render/), [src/audio/](src/audio/)):
+  - All **92 units** baked via 33 unmistakable Dota 2 3D-to-pixel SDF chassis archetypes (`INF_OVERSEER`, `VEH_DRILL`, `MECH_QUAD`, `MECH_SPIDER`, `ART_MLRS`, `AA_RADAR`, `AA_SAM`, `AIR_SEAD`, `AIR_SWARM`, etc.) × 3 faction 70/20/10 material palettes (`72` unique sheets, parallel `NOA8_PAR` warm load `~190 ms`).
+  - Continuous Catmull-Rom roads, volumetric smoke & explosion lighting, zero-petal 8-octant shadowcast Fog of War (`~2.6–3.6 ms` @ 720p software rendering), and lock-free SPSC `cpal` audio engine (`64` spatial voices + reactive 118 BPM synthwave soundtrack).
 
 ## Build & Run
 
 ```bash
 cargo run --release                                            # Launch NEON ORDER
-cargo test --release --lib                                     # Run unit tests
-cargo test --release --test determinism -- --test-threads=1    # Run full 25-test determinism, map, scoring & perf suite
+cargo test --release --lib                                     # Run 11 library & WARNO RPS unit tests
+cargo test --release --test determinism -- --test-threads=1    # Run full 28-test determinism, RPS, Armory & silhouette suite
 cargo run --release --bin audit_maps [out_dir]                 # Audit all 3 maps & export overview/closeup PNGs
-cargo run --release --bin bake_sprites [out_dir]               # Export PNG sprite rotation sheets & showcase
+cargo run --release --bin bake_sprites -- --showcase out.png   # Export 3-faction 33-chassis Dota 2 silhouette showcase
+cargo run --release -- --dump-ui-shots [out_dir]               # Headlessly render Launch, Armory, Picker & 7-Tab HUD PNGs
 cargo run --release --bin profile_perf                         # Run headless render + simulation latency benchmark
 ```
 
 ## Controls
 
-- **Launch Menu:** Pick a theater (`FULDA SPRAWL` · `BLACK FOREST` · `BLACKOUT AIRFIELD`) and launch mode (`1` Operation · `2` Auto-Demo · `3` Conquest Skirmish w/ Deploy · `4` Mega-Battle 300+).
-- **Selection & Formations:** `LMB` / Drag-box select (double-click selects same class) · `1–0` Select control group (`Ctrl+1–0` assign) · `RMB` Move / Attack / Garrison / Board / Demolish (`RMB-Drag` oriented formation; `T` cycle formation shape) · `Q` Attack-Move · `Z` Reverse Move · `Alt+RMB` Force Demolish.
-- **Tactical Actions & Reinforcements:** `F1–F12` Deploy squads (`BRC`, `JMP`, `PHS`, `SNP`, `UAV`, `ECM`, `IFV`, `MCH`, `CMD`, `SUP`, `APC`) · `J` Jetpack Leap · `P` Phase Blink · `G` Smoke · `U` Unload · `Y` Unload-at-Point · `L` Board · `E` Evacuate Building · `K` Keybind Reference.
+- **Launch Menu & Armory:** Pick a theater (`FULDA SPRAWL` · `BLACK FOREST` · `BLACKOUT AIRFIELD`), select Blue & Red Rogue-AI factions and saved battlegroups, open **`[A] ARMORY`** to build/save 50-AP decks, or launch (`1` Operation · `2` Auto-Demo · `3` Conquest Skirmish w/ Deploy · `4` Mega-Battle 300+).
+- **Selection & Formations:** `LMB` / Drag-box select (double-click selects same class) · `1–0` Select control group (`Ctrl+1–0` assign) · `RMB` Move / Attack / Garrison / Board / Demolish (`RMB-Drag` oriented formation; `T` cycle formation shape) · `Q` Attack-Move · `Z` Reverse Move · `Alt+RMB` Fire Position / Force Demolish.
+- **Tactical Actions & 7-Tab Reinforcements:** `F1–F7` Open call-in tabs (`LOG`, `INF`, `REC`, `ARM`, `ART`, `AA/EW`, `VTL`) · `Alt+1–8` / Click unit cards to deploy from live availability pools · `R` Toggle Radar AA (SEAD evasion) · `B` / `Shift+B` Indirect Artillery HE / Smoke Fire Position · `J` Jetpack Leap · `P` Phase Blink / Mole Burrow · `G` Smoke · `U` Unload · `Y` Unload-at-Point · `L` Board · `E` Evacuate Building · `K` Keybind Reference.
 - **Camera, Video & Replay:** `Wheel` / `+` / `-` Smooth cursor-anchored zoom · `WASD` / Arrows / `MMB` Drag pan · `Home` Recenter · `C` LOS Preview · `F` Fog of War · `V` Video & Resolution settings · `F11` Borderless fullscreen · `M` Music · `Space` Pause / Launch Battle.

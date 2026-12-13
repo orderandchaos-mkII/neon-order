@@ -8534,8 +8534,8 @@ impl PixelRenderer {
             Rect::new(sbox.x + 2, sbox.y + 1, (sbox.w - 4).max(8), (sbox.h - 2).max(8)),
             v.team,
             v.unit_type,
-            32, // Crisp 3/4 isometric front-right showcase facing!
-            24,
+            0,   // Classic 3/4 SE isometric side-front silhouette showcase facing!
+            248, // Slight dramatic turret offset!
             0,
             if v.disabled { 120 } else { 255 },
             v.disabled,
