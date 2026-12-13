@@ -334,6 +334,15 @@ impl ArmyDeck {
         if self.unit_card_count(unit_type) >= u.max_cards {
             return Err("MAX CARDS FOR THIS UNIT REACHED");
         }
+        // Prevent duplicate same-unit cards differing only by transport vehicle (pick unit once & edit its vehicle!)
+        if u.can_garrison
+            && self
+                .cards
+                .iter()
+                .any(|c| c.unit_type == unit_type && c.transport_type != transport_type)
+        {
+            return Err("UNIT ALREADY IN DECK - EDIT VEHICLE ON CARD");
+        }
         let avail = u.avail_by_vet[(vet as usize).min(3)];
         if avail == 0 {
             return Err("VETERANCY TIER UNAVAILABLE FOR THIS UNIT");
@@ -436,16 +445,16 @@ impl ArmyDeck {
                 // Platoons: 0=1ST ARMOR COY, 1=2ND MECH INF COY, 2=3RD CAVALRY PLT,
                 //           3=4TH STRONGPOINT, 4=5TH RECON & SOF, 5=6TH ARTY & HQ, 6=7TH AIR & SAM
                 let picks: [(u8, u8, u8, u8); 29] = [
-                    // LOG (5 slots: 1+1+2+2+3 = 9 AP, 13 Reserve CVs!)
-                    (8, 1, NO_TRANSPORT, 1),  // [2] Praetor CMD CV x5 -> 2nd Mech Inf Coy HQ
-                    (11, 1, NO_TRANSPORT, 0), // [1] Warden Armored CMD Mech x3 -> 1st Armor Coy HQ
+                    // LOG (4 slots: 1+1+2+2 = 6 AP, 13 Reserve CVs — zero duplicate CMD cards!)
+                    (8, 1, 10, 1),            // [2] Praetor CMD CV + Bulwark APC x8 -> 2nd Mech Inf Coy HQ
+                    (11, 1, NO_TRANSPORT, 0), // [1] Warden Armored CMD Mech x5 -> 1st Armor Coy HQ
                     (9, 0, NO_TRANSPORT, 0),  // [1] Mule-6 Supply x4 -> 1st Armor Field Supply
                     (12, 0, NO_TRANSPORT, 5), // [6] Aegis Heavy Hauler x2 -> 6th Arty Battery Depot
-                    // INF (7 slots: 1+1+1+2+2+3+3 = 13 AP)
-                    (13, 1, 10, 1),           // [2] Peacekeeper Line + Bulwark APC x6
+                    // INF (7 slots: 1+1+1+2+2+2+3 = 12 AP — 7 distinct infantry squads, zero duplicates!)
+                    (13, 1, 10, 1),           // [2] Peacekeeper Line + Bulwark APC x7
                     (0, 1, 10, 1),            // [2] Enforcer Breachers + Bulwark APC x6
-                    (0, 1, 6, 1),             // [2] Enforcer Breachers + Razorback IFV x6
-                    (14, 1, NO_TRANSPORT, 3), // [4] Sentinel Heavy ATGM x4
+                    (16, 1, 6, 1),            // [2] Pacifier Arc-Eng + Razorback IFV x6
+                    (14, 1, NO_TRANSPORT, 3), // [4] Sentinel Heavy ATGM x5
                     (15, 1, NO_TRANSPORT, 3), // [4] Arbiter Rotary MG x4
                     (1, 1, NO_TRANSPORT, 2),  // [3] Seraph Jumpers x5
                     (2, 2, NO_TRANSPORT, 2),  // [3] Null-Sec Phase x4
@@ -460,19 +469,18 @@ impl ArmyDeck {
                     (20, 1, NO_TRANSPORT, 2), // [3] Lancer Hover-Tank x4 -> Cavalry Flank Armor
                     (21, 1, NO_TRANSPORT, 1), // [2] Bastion Urban Siege-Mech x3 -> Urban Mech Inf Support
                     (22, 1, NO_TRANSPORT, 3), // [4] Javelin Rail-TD x4 -> Strongpoint Overwatch
-                    // ART (3 slots: 1+2+2 = 5 AP)
+                    // ART (4 slots: 1+2+2+3 = 8 AP)
                     (23, 0, NO_TRANSPORT, 5), // [6] Whisper 81mm Mortar x3
                     (24, 0, NO_TRANSPORT, 5), // [6] Verdict 155mm SPH x2
                     (25, 0, NO_TRANSPORT, 5), // [6] Shroud Smoke Projector x3
+                    (26, 0, NO_TRANSPORT, 5), // [6] Lance Counter-Batt SPG x2
                     // AA/EW (3 slots: 1+1+2 = 4 AP)
                     (27, 1, NO_TRANSPORT, 0), // [1] Halcyon 35mm Radar Flak x3 -> 1st Armor Mobile AA
                     (28, 1, NO_TRANSPORT, 6), // [7] Aegis-SAM Optical x2 -> 7th Air & SAM Umbrella
                     (5, 1, NO_TRANSPORT, 3),  // [4] Siren EW Jammer x3 -> Strongpoint EW Screen
-                    // VTL (2 slots: 1+2 = 3 AP)
+                    // VTL (2 slots: 1+2 = 3 AP) -> Total 48/50 AP, 29 unique units, 13 Reserve CVs!
                     (29, 1, NO_TRANSPORT, 6), // [7] Valkyrie Gunship x2
                     (30, 1, NO_TRANSPORT, 6), // [7] Peregrine SEAD Drone x2
-                    // 5th LOG slot: Reserve HQ CV (motorized in Bulwark APC!) -> Total 48/50 AP, 13 Reserve CVs!
-                    (8, 1, 10, 5),  // [6] 2nd Praetor CMD CV + Bulwark APC x5 -> Mobile Rapid Reserve HQ
                 ];
                 for (ut, vet, trn, plt) in picks {
                     let _ = deck.add_card_to_platoon(ut, vet, trn, plt);
@@ -483,27 +491,27 @@ impl ArmyDeck {
                 let mut deck = ArmyDeck::new("79TH FOUNDRY REGT", FACTION_FERRUM);
                 // Platoons: 0=1ST SHOCK ARMOR, 1=2ND SWARM COY, 2=3RD SIEGE BREACH,
                 //           3=4TH TANK GUARD, 4=5TH RECON SCREEN, 5=6TH IRON ARTY HQ, 6=7TH AIR DEF CAS
-                let picks: [(u8, u8, u8, u8); 29] = [
-                    // LOG (5 slots: 1+1+1+2+3 = 8 AP, 13 Reserve CVs!)
-                    (31, 1, NO_TRANSPORT, 1), // [2] Foreman CMD Track x5 -> 2nd Swarm Coy HQ
-                    (32, 1, NO_TRANSPORT, 0), // [1] Foundry CMD Tank x3 -> 1st Shock Armor HQ
+                let picks: [(u8, u8, u8, u8); 28] = [
+                    // LOG (4 slots: 1+1+1+2 = 5 AP, 13 Reserve CVs — zero duplicate CMD cards!)
+                    (31, 1, NO_TRANSPORT, 1), // [2] Foreman CMD Track x8 -> 2nd Swarm Coy HQ
+                    (32, 1, NO_TRANSPORT, 0), // [1] Foundry CMD Tank x5 -> 1st Shock Armor HQ
                     (33, 0, NO_TRANSPORT, 5), // [6] Hopper Supply Rig x5 -> 6th Iron Arty Reload Rig
                     (34, 0, NO_TRANSPORT, 0), // [1] Reclaimer Salvage Crane x3 -> 1st Shock Wreck Salvage
-                    // INF (7 slots: 1+1+1+2+2+3+3 = 13 AP)
+                    // INF (7 slots: 1+1+1+2+2+2+3 = 12 AP — 7 distinct infantry squads, zero duplicates!)
                     (35, 0, 42, 1),           // [2] Rivet-Husk Swarm + Box-Hauler APC
-                    (35, 0, NO_TRANSPORT, 1), // [2] Rivet-Husk Swarm (Foot)
+                    (41, 0, 42, 1),           // [2] Gantry Sappers + Box-Hauler APC
                     (36, 1, 42, 1),           // [2] Overseer MP-Node + Box-Hauler APC
                     (37, 1, 43, 1),           // [2] Slag-Cutters + Boar-2 IFV
                     (38, 1, 44, 2),           // [3] Furnace Thermobaric + Mole Drill-APC
                     (39, 0, NO_TRANSPORT, 3), // [4] Hammer AT-Crew -> 4th Tank Guard AT Wall
                     (40, 1, 43, 2),           // [3] Piston Exosuits + Boar-2 IFV
-                    // REC (3 slots: 1+2+3 = 6 AP)
-                    (45, 0, NO_TRANSPORT, 4), // [5] Moth Survey Drone
+                    // REC (4 slots: 1+2+3+4 = 10 AP — all 4 distinct FERRUM recon units!)
+                    (45, 0, NO_TRANSPORT, 6), // [7] Moth Survey Drone -> 7th Air Def & CAS Recon
                     (46, 0, NO_TRANSPORT, 4), // [5] Bore-Sight Spotter
                     (47, 0, NO_TRANSPORT, 4), // [5] Jackal Scout Car
-                    // ARM (6 slots: 1+1+2+2+3+3 = 12 AP)
-                    (49, 0, NO_TRANSPORT, 3), // [4] Crusher-72 MBT (Mass Echelon) -> 4th Tank Guard
-                    (49, 1, NO_TRANSPORT, 0), // [1] Crusher-72 MBT (Hardened) -> 1st Shock Armor
+                    (48, 0, NO_TRANSPORT, 4), // [5] Hound Seismic GSR
+                    // ARM (5 slots: 1+1+2+2+2 = 8 AP — all 5 distinct FERRUM armor units!)
+                    (49, 1, NO_TRANSPORT, 0), // [1] Crusher-72 MBT -> 1st Shock Armor
                     (50, 1, NO_TRANSPORT, 0), // [1] Moloch-80U ERA -> 1st Shock Armor Lead
                     (51, 1, NO_TRANSPORT, 2), // [3] Goliath Quad Siege Walker -> 3rd Siege Breach
                     (52, 1, NO_TRANSPORT, 2), // [3] Kiln Flame-Tank -> 3rd Siege Breach
@@ -517,9 +525,7 @@ impl ArmyDeck {
                     (58, 0, NO_TRANSPORT, 0), // [1] Shredder Quad-23 Flak -> 1st Shock Armor Escort
                     (59, 1, NO_TRANSPORT, 6), // [7] Pike Radar SAM -> 7th Air Def
                     (60, 0, NO_TRANSPORT, 3), // [4] Static-Mill Jammer -> 4th Tank Guard EW
-                    // 5th LOG slot: Reserve HQ CV (+3 AP -> Total 49/50 AP, 13 Reserve CVs!)
-                    (31, 1, NO_TRANSPORT, 6), // [7] 2nd Foreman CMD Track x5 -> 7th Air Def & Rear HQ
-                    // VTL (1 slot: 2 AP) -> Total = 49/50 AP!
+                    // VTL (1 slot: 2 AP) -> Total = 47/50 AP, 28 unique units, 13 Reserve CVs!
                     (61, 1, NO_TRANSPORT, 6), // [7] Wasp Assault Gunship
                 ];
                 for (ut, vet, trn, plt) in picks {
@@ -531,27 +537,27 @@ impl ArmyDeck {
                 let mut deck = ArmyDeck::new("VELVET NULL REGT", FACTION_CHIMERA);
                 // Platoons: 0=1ST KILLER CELL, 1=2ND TERROR CELL, 2=3RD PHANTOM CELL,
                 //           3=4TH AMBUSH & EW, 4=5TH SHADOW RECON, 5=6TH TOXIN & HQ, 6=7TH APEX AIR
-                let picks: [(u8, u8, u8, u8); 30] = [
-                    // LOG (5 slots: 1+1+2+2+3 = 9 AP, 13 Reserve CVs!)
-                    (62, 1, NO_TRANSPORT, 1), // [2] Wraith Stealth CMD Bike x5 -> 2nd Terror Cell HQ
-                    (63, 1, NO_TRANSPORT, 0), // [1] Sovereign Spider CMD x3 -> 1st Killer Cell HQ
+                let picks: [(u8, u8, u8, u8); 29] = [
+                    // LOG (4 slots: 1+1+2+2 = 6 AP, 13 Reserve CVs — zero duplicate CMD cards!)
+                    (62, 1, NO_TRANSPORT, 1), // [2] Wraith Stealth CMD Bike x8 -> 2nd Terror Cell HQ
+                    (63, 1, NO_TRANSPORT, 0), // [1] Sovereign Spider CMD x5 -> 1st Killer Cell HQ
                     (64, 0, NO_TRANSPORT, 5), // [6] Siphon Supply Skiff x4 -> 6th Toxin Arty Resupply
                     (65, 0, NO_TRANSPORT, 6), // [7] Parasite Drop-Drone x3 -> 7th Apex Air Forward Resupply
-                    // INF (7 slots: 1+1+1+1+2+2+2 = 10 AP)
+                    // INF (8 slots: 1+1+1+1+2+2+2+3 = 13 AP — 8 distinct INF units, zero duplicates!)
                     (66, 1, 73, 1),           // [2] Replicant Husks + Fang Buggy
-                    (66, 1, 74, 1),           // [2] Replicant Husks + Shade Hover-IFV
+                    (72, 1, 74, 1),           // [2] Mirage Holo-EW + Shade Hover-IFV
                     (67, 1, 73, 1),           // [2] Banshee Psy-Squad + Fang Buggy
                     (68, 2, NO_TRANSPORT, 2), // [3] Mantis Phase-Stalkers -> 3rd Phantom Cell
                     (69, 1, 74, 1),           // [2] Viper Neuro-Toxin + Shade Hover-IFV
                     (70, 1, NO_TRANSPORT, 3), // [4] Razor Stealth ATGM -> 4th Ambush & EW
                     (71, 1, NO_TRANSPORT, 2), // [3] Harpy Jump-Raiders -> 3rd Phantom Cell
-                    // REC (5 slots: 1+1+1+2+2 = 7 AP)
+                    (74, 1, NO_TRANSPORT, 2), // [3] Shade Hover-IFV (Standalone Fast Recon-Killer)
+                    // REC (4 slots: 1+1+1+2 = 5 AP — all 4 distinct CHIMERA recon units!)
                     (75, 1, NO_TRANSPORT, 4), // [5] Owl Whisper-Drone
-                    (76, 2, NO_TRANSPORT, 4), // [5] Widow CV-Assassin #1
+                    (76, 2, NO_TRANSPORT, 4), // [5] Widow CV-Assassin
                     (77, 1, NO_TRANSPORT, 4), // [5] Spider-Eye GSR Walker
                     (78, 2, NO_TRANSPORT, 2), // [3] Phantom Saboteurs -> 3rd Phantom Cell
-                    (76, 2, NO_TRANSPORT, 4), // [5] Widow CV-Assassin #2
-                    // ARM (4 slots: 1+2+2+3 = 8 AP)
+                    // ARM (4 slots: 1+2+3+4 = 10 AP)
                     (79, 1, NO_TRANSPORT, 0), // [1] Stalker Tri-Leg TD
                     (80, 1, NO_TRANSPORT, 0), // [1] Mantis-Prime Strider
                     (81, 1, NO_TRANSPORT, 0), // [1] Scorpion Hover-Tank
@@ -564,12 +570,10 @@ impl ArmyDeck {
                     (86, 1, NO_TRANSPORT, 3), // [4] Needle Ambush-SAM -> 4th Ambush & EW
                     (87, 1, NO_TRANSPORT, 0), // [1] Basilisk Laser AA -> 1st Killer Cell Mobile AA
                     (88, 1, NO_TRANSPORT, 3), // [4] Nightmare Cyber-EW -> 4th Ambush & EW
-                    // VTL (3 slots: 1+1+2 = 4 AP)
+                    // VTL (3 slots: 1+1+2 = 4 AP) -> Total 48/50 AP, 29 unique units, 13 Reserve CVs!
                     (89, 1, NO_TRANSPORT, 6), // [7] Nightjar Stealth VTOL
                     (90, 1, NO_TRANSPORT, 6), // [7] Locust Drone Swarm
                     (91, 1, NO_TRANSPORT, 6), // [7] Harbinger SEAD-EW
-                    // 5th LOG slot: Reserve HQ CV (+3 AP -> Total 50/50 AP, 13 Reserve CVs!)
-                    (62, 1, NO_TRANSPORT, 5), // [6] 2nd Wraith Stealth CMD x5 -> 6th Toxin & Reserve HQ
                 ];
                 for (ut, vet, trn, plt) in picks {
                     let _ = deck.add_card_to_platoon(ut, vet, trn, plt);
@@ -612,28 +616,28 @@ impl ArmyDeck {
                 ]));
                 // 3. 4TH URBAN SHIELD (48/50 AP | Urban Siege & Garrison Fortress | 13 Reserve CVs)
                 list.push(Self::build_regiment("4TH URBAN SHIELD", FACTION_AEGIS, &[
-                    (8, 1, NO_TRANSPORT, 1), (8, 1, 10, 5), (11, 1, NO_TRANSPORT, 0), (9, 0, NO_TRANSPORT, 1), (12, 0, NO_TRANSPORT, 5),
-                    (0, 1, 6, 1), (0, 1, 10, 1), (16, 1, 6, 2), (16, 1, 10, 2), (13, 1, 10, 1), (15, 1, NO_TRANSPORT, 3), (14, 1, NO_TRANSPORT, 3),
-                    (3, 1, NO_TRANSPORT, 4), (18, 2, NO_TRANSPORT, 4), (18, 2, NO_TRANSPORT, 2), (4, 1, NO_TRANSPORT, 4),
-                    (21, 1, NO_TRANSPORT, 0), (21, 1, NO_TRANSPORT, 1), (7, 1, NO_TRANSPORT, 0), (22, 1, NO_TRANSPORT, 3), (20, 1, NO_TRANSPORT, 2),
-                    (23, 0, NO_TRANSPORT, 5), (23, 0, NO_TRANSPORT, 5), (25, 0, NO_TRANSPORT, 5),
+                    (8, 1, 10, 1), (11, 1, NO_TRANSPORT, 0), (9, 0, NO_TRANSPORT, 1), (12, 0, NO_TRANSPORT, 5),
+                    (0, 1, 6, 1), (16, 1, 6, 2), (13, 1, 10, 1), (15, 1, NO_TRANSPORT, 3), (14, 1, NO_TRANSPORT, 3), (1, 1, NO_TRANSPORT, 2), (2, 2, NO_TRANSPORT, 2),
+                    (3, 1, NO_TRANSPORT, 4), (18, 2, NO_TRANSPORT, 4), (17, 1, NO_TRANSPORT, 2), (4, 1, NO_TRANSPORT, 4),
+                    (21, 1, NO_TRANSPORT, 1), (19, 1, NO_TRANSPORT, 0), (7, 1, NO_TRANSPORT, 0), (22, 1, NO_TRANSPORT, 3), (20, 1, NO_TRANSPORT, 2),
+                    (23, 0, NO_TRANSPORT, 5), (24, 0, NO_TRANSPORT, 5), (25, 0, NO_TRANSPORT, 5), (26, 0, NO_TRANSPORT, 5),
                     (27, 1, NO_TRANSPORT, 0), (28, 1, NO_TRANSPORT, 6), (5, 1, NO_TRANSPORT, 3), (5, 1, NO_TRANSPORT, 2),
                     (29, 1, NO_TRANSPORT, 6),
                 ]));
                 // 4. 7TH KESTREL AIR (48/50 AP | Full Air Wing & Rapid Cavalry | 13 Reserve CVs)
                 list.push(Self::build_regiment("7TH KESTREL AIR", FACTION_AEGIS, &[
-                    (8, 1, NO_TRANSPORT, 1), (8, 1, 10, 5), (11, 1, NO_TRANSPORT, 0), (9, 0, NO_TRANSPORT, 0), (9, 0, NO_TRANSPORT, 5),
+                    (8, 1, 10, 1), (11, 1, NO_TRANSPORT, 0), (9, 0, NO_TRANSPORT, 0), (12, 0, NO_TRANSPORT, 5),
                     (1, 1, NO_TRANSPORT, 2), (1, 1, NO_TRANSPORT, 2), (2, 2, NO_TRANSPORT, 2), (13, 1, 10, 1), (0, 1, 6, 1), (14, 1, NO_TRANSPORT, 3),
                     (4, 1, NO_TRANSPORT, 4), (4, 1, NO_TRANSPORT, 6), (17, 1, NO_TRANSPORT, 0), (18, 2, NO_TRANSPORT, 4), (3, 1, NO_TRANSPORT, 4),
-                    (19, 1, NO_TRANSPORT, 0), (20, 1, NO_TRANSPORT, 2), (7, 1, NO_TRANSPORT, 0), (22, 1, NO_TRANSPORT, 3),
+                    (19, 1, NO_TRANSPORT, 0), (20, 1, NO_TRANSPORT, 2), (7, 1, NO_TRANSPORT, 0), (22, 1, NO_TRANSPORT, 3), (21, 1, NO_TRANSPORT, 1),
                     (23, 0, NO_TRANSPORT, 5), (25, 0, NO_TRANSPORT, 5),
                     (27, 1, NO_TRANSPORT, 0), (28, 1, NO_TRANSPORT, 6), (28, 1, NO_TRANSPORT, 3), (5, 1, NO_TRANSPORT, 3),
                     (29, 1, NO_TRANSPORT, 6), (29, 1, NO_TRANSPORT, 6), (30, 1, NO_TRANSPORT, 6),
                 ]));
                 // 5. 9TH EIDOLON SOF (47/50 AP | Forward Stealth Recon & Ambush | 13 Reserve CVs)
                 list.push(Self::build_regiment("9TH EIDOLON SOF", FACTION_AEGIS, &[
-                    (8, 1, NO_TRANSPORT, 1), (8, 1, 10, 5), (11, 1, NO_TRANSPORT, 0), (9, 0, NO_TRANSPORT, 5), (12, 0, NO_TRANSPORT, 5),
-                    (2, 2, NO_TRANSPORT, 2), (2, 2, NO_TRANSPORT, 2), (1, 1, NO_TRANSPORT, 2), (14, 1, NO_TRANSPORT, 3), (14, 1, NO_TRANSPORT, 3), (13, 1, 10, 1),
+                    (8, 1, 10, 1), (11, 1, NO_TRANSPORT, 0), (9, 0, NO_TRANSPORT, 5), (12, 0, NO_TRANSPORT, 5),
+                    (2, 2, NO_TRANSPORT, 2), (2, 2, NO_TRANSPORT, 2), (1, 1, NO_TRANSPORT, 2), (14, 1, NO_TRANSPORT, 3), (14, 1, NO_TRANSPORT, 3), (13, 1, 10, 1), (0, 1, 6, 1),
                     (3, 1, NO_TRANSPORT, 4), (3, 1, NO_TRANSPORT, 4), (18, 2, NO_TRANSPORT, 4), (18, 2, NO_TRANSPORT, 1), (4, 1, NO_TRANSPORT, 4),
                     (22, 1, NO_TRANSPORT, 3), (22, 1, NO_TRANSPORT, 0), (20, 1, NO_TRANSPORT, 0), (7, 1, NO_TRANSPORT, 0),
                     (24, 0, NO_TRANSPORT, 5), (26, 0, NO_TRANSPORT, 5), (25, 0, NO_TRANSPORT, 5),
@@ -642,10 +646,10 @@ impl ArmyDeck {
                 ]));
                 // 6. 12TH VERDICT ARTY (48/50 AP | Precision Counter-Battery & Air Umbrella | 13 Reserve CVs)
                 list.push(Self::build_regiment("12TH VERDICT ARTY", FACTION_AEGIS, &[
-                    (8, 1, NO_TRANSPORT, 1), (8, 1, 10, 5), (11, 1, NO_TRANSPORT, 0), (12, 0, NO_TRANSPORT, 5), (9, 0, NO_TRANSPORT, 0),
-                    (13, 1, 10, 1), (13, 1, NO_TRANSPORT, 1), (15, 1, NO_TRANSPORT, 3), (15, 1, NO_TRANSPORT, 3), (14, 1, NO_TRANSPORT, 3), (0, 1, 6, 2),
+                    (8, 1, 10, 1), (11, 1, NO_TRANSPORT, 0), (12, 0, NO_TRANSPORT, 5), (9, 0, NO_TRANSPORT, 0),
+                    (13, 1, 10, 1), (15, 1, NO_TRANSPORT, 3), (15, 1, NO_TRANSPORT, 3), (14, 1, NO_TRANSPORT, 3), (0, 1, 6, 2), (16, 1, 10, 1),
                     (4, 1, NO_TRANSPORT, 4), (3, 1, NO_TRANSPORT, 4), (17, 1, NO_TRANSPORT, 4), (18, 2, NO_TRANSPORT, 2),
-                    (19, 1, NO_TRANSPORT, 0), (22, 1, NO_TRANSPORT, 0), (22, 1, NO_TRANSPORT, 3), (21, 1, NO_TRANSPORT, 2),
+                    (19, 1, NO_TRANSPORT, 0), (22, 1, NO_TRANSPORT, 0), (22, 1, NO_TRANSPORT, 3), (21, 1, NO_TRANSPORT, 2), (7, 1, NO_TRANSPORT, 0),
                     (24, 0, NO_TRANSPORT, 5), (26, 0, NO_TRANSPORT, 5), (23, 0, NO_TRANSPORT, 5), (25, 0, NO_TRANSPORT, 2),
                     (27, 1, NO_TRANSPORT, 0), (28, 1, NO_TRANSPORT, 6), (28, 1, NO_TRANSPORT, 6), (5, 1, NO_TRANSPORT, 3), (27, 1, NO_TRANSPORT, 2),
                     (30, 1, NO_TRANSPORT, 6),
@@ -664,10 +668,10 @@ impl ArmyDeck {
                 ]));
                 // 3. 11TH HUSK HORDE (49/50 AP | Full 8/8 Overseer Human-Wave Swarm | 13 Reserve CVs)
                 list.push(Self::build_regiment("11TH HUSK HORDE", FACTION_FERRUM, &[
-                    (31, 1, NO_TRANSPORT, 1), (31, 1, NO_TRANSPORT, 6), (32, 1, NO_TRANSPORT, 0), (33, 0, NO_TRANSPORT, 5), (34, 0, NO_TRANSPORT, 0),
-                    (35, 0, 42, 1), (35, 0, NO_TRANSPORT, 1), (35, 0, 42, 2), (36, 1, 42, 1), (36, 1, NO_TRANSPORT, 2), (37, 1, 43, 1), (39, 0, NO_TRANSPORT, 3), (41, 0, 42, 2),
+                    (31, 1, NO_TRANSPORT, 1), (32, 1, NO_TRANSPORT, 0), (33, 0, NO_TRANSPORT, 5), (34, 0, NO_TRANSPORT, 0),
+                    (35, 0, 42, 1), (35, 0, 42, 2), (36, 1, 42, 1), (36, 1, 42, 2), (37, 1, 43, 1), (38, 1, 44, 2), (39, 0, NO_TRANSPORT, 3), (41, 0, 42, 2),
                     (45, 0, NO_TRANSPORT, 4), (46, 0, NO_TRANSPORT, 4), (47, 0, NO_TRANSPORT, 4),
-                    (49, 0, NO_TRANSPORT, 0), (49, 0, NO_TRANSPORT, 3), (52, 1, NO_TRANSPORT, 2), (53, 1, NO_TRANSPORT, 3), (51, 1, NO_TRANSPORT, 0),
+                    (49, 0, NO_TRANSPORT, 0), (49, 0, NO_TRANSPORT, 3), (50, 1, NO_TRANSPORT, 0), (52, 1, NO_TRANSPORT, 2), (53, 1, NO_TRANSPORT, 3), (51, 1, NO_TRANSPORT, 0),
                     (54, 0, NO_TRANSPORT, 5), (54, 0, NO_TRANSPORT, 5), (56, 0, NO_TRANSPORT, 5), (57, 0, NO_TRANSPORT, 5),
                     (58, 0, NO_TRANSPORT, 0), (59, 1, NO_TRANSPORT, 6), (60, 0, NO_TRANSPORT, 3),
                     (61, 1, NO_TRANSPORT, 6),
@@ -736,19 +740,19 @@ impl ArmyDeck {
                 ]));
                 // 5. BANSHEE TERROR (48/50 AP | Full 4/4 Toxin/Panic Arty & Psy-Warfare | 13 Reserve CVs)
                 list.push(Self::build_regiment("BANSHEE TERROR", FACTION_CHIMERA, &[
-                    (62, 1, NO_TRANSPORT, 1), (62, 1, NO_TRANSPORT, 5), (63, 1, NO_TRANSPORT, 0), (64, 0, NO_TRANSPORT, 5), (64, 0, NO_TRANSPORT, 0),
-                    (67, 1, 73, 1), (67, 1, 74, 1), (69, 1, 74, 1), (69, 1, 73, 2), (72, 1, NO_TRANSPORT, 3), (70, 1, NO_TRANSPORT, 3), (66, 1, 73, 1),
+                    (62, 1, NO_TRANSPORT, 1), (63, 1, NO_TRANSPORT, 0), (64, 0, NO_TRANSPORT, 5), (65, 0, NO_TRANSPORT, 6),
+                    (67, 1, 73, 1), (67, 1, 73, 2), (69, 1, 74, 1), (69, 1, 74, 2), (72, 1, NO_TRANSPORT, 3), (70, 1, NO_TRANSPORT, 3), (66, 1, 73, 1), (71, 1, NO_TRANSPORT, 2),
                     (75, 1, NO_TRANSPORT, 4), (76, 2, NO_TRANSPORT, 4), (78, 2, NO_TRANSPORT, 2), (77, 1, NO_TRANSPORT, 4),
-                    (82, 1, NO_TRANSPORT, 0), (82, 1, NO_TRANSPORT, 2), (80, 1, NO_TRANSPORT, 0),
+                    (82, 1, NO_TRANSPORT, 2), (79, 1, NO_TRANSPORT, 0), (80, 1, NO_TRANSPORT, 0),
                     (84, 0, NO_TRANSPORT, 5), (85, 0, NO_TRANSPORT, 5), (83, 0, NO_TRANSPORT, 5), (83, 0, NO_TRANSPORT, 2),
-                    (88, 1, NO_TRANSPORT, 3), (88, 1, NO_TRANSPORT, 3), (86, 1, NO_TRANSPORT, 6),
+                    (88, 1, NO_TRANSPORT, 3), (87, 1, NO_TRANSPORT, 0), (86, 1, NO_TRANSPORT, 6),
                     (90, 1, NO_TRANSPORT, 6), (91, 1, NO_TRANSPORT, 6), (89, 1, NO_TRANSPORT, 6),
                 ]));
                 // 6. SHADE HOVER BLITZ (50/50 AP | High-Speed Hover-IFV & Scorpion Blitz | 13 Reserve CVs)
                 list.push(Self::build_regiment("SHADE HOVER BLITZ", FACTION_CHIMERA, &[
-                    (62, 1, NO_TRANSPORT, 1), (62, 1, NO_TRANSPORT, 5), (63, 1, NO_TRANSPORT, 0), (64, 0, NO_TRANSPORT, 5), (65, 0, NO_TRANSPORT, 6),
-                    (66, 1, 74, 1), (66, 1, 74, 1), (66, 1, 73, 2), (69, 1, 74, 1), (67, 1, 73, 1), (71, 1, NO_TRANSPORT, 2), (70, 1, NO_TRANSPORT, 3), (68, 2, NO_TRANSPORT, 2),
-                    (75, 1, NO_TRANSPORT, 4), (76, 2, NO_TRANSPORT, 4), (77, 1, NO_TRANSPORT, 4), (78, 2, NO_TRANSPORT, 2),
+                    (62, 1, NO_TRANSPORT, 1), (63, 1, NO_TRANSPORT, 0), (64, 0, NO_TRANSPORT, 5), (65, 0, NO_TRANSPORT, 6),
+                    (66, 1, 74, 1), (66, 1, 74, 2), (72, 1, 74, 1), (69, 1, 74, 1), (67, 1, 73, 1), (71, 1, NO_TRANSPORT, 2), (70, 1, NO_TRANSPORT, 3), (68, 2, NO_TRANSPORT, 2),
+                    (75, 1, NO_TRANSPORT, 4), (76, 2, NO_TRANSPORT, 4), (77, 1, NO_TRANSPORT, 4), (78, 2, NO_TRANSPORT, 2), (75, 1, NO_TRANSPORT, 6),
                     (81, 1, NO_TRANSPORT, 0), (81, 1, NO_TRANSPORT, 0), (80, 1, NO_TRANSPORT, 0), (82, 1, NO_TRANSPORT, 3),
                     (83, 0, NO_TRANSPORT, 5), (85, 0, NO_TRANSPORT, 5),
                     (87, 1, NO_TRANSPORT, 0), (86, 1, NO_TRANSPORT, 3), (88, 1, NO_TRANSPORT, 3),

@@ -10449,11 +10449,15 @@ impl PixelRenderer {
             ArmoryAction::SetSelectedTransport(trn_ut) => {
                 let fac = self.armory.active_deck.faction;
                 if let Some(sel) = self.armory.selected_card_idx
-                    && let Some(c) = self.armory.active_deck.cards.get_mut(sel)
+                    && let Some(ut) = self.armory.active_deck.cards.get(sel).map(|c| c.unit_type)
                 {
-                    let def = &UNIT_DEFS[(c.unit_type as usize).min(NUM_UNIT_TYPES - 1)];
+                    let def = &UNIT_DEFS[(ut as usize).min(NUM_UNIT_TYPES - 1)];
                     if trn_ut == NO_TRANSPORT || (def.can_garrison && faction_transports(fac).contains(&trn_ut)) {
-                        c.transport_type = trn_ut;
+                        for card in &mut self.armory.active_deck.cards {
+                            if card.unit_type == ut {
+                                card.transport_type = trn_ut;
+                            }
+                        }
                         self.armory.sync_active_back_to_list();
                     }
                 }

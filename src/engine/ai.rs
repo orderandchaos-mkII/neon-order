@@ -298,10 +298,10 @@ fn strategy_profile(strat: u8) -> AiStrategyProfile {
             counter_armor_thresh: 2,
         },
         AI_STRAT_COUNTER_TECH => AiStrategyProfile {
-            deploy_reserve_pct: 36,
-            wave_req_thresh: 195,
-            live_save_target: 175,
-            live_reserve_floor: 35,
+            deploy_reserve_pct: 25,
+            wave_req_thresh: 185,
+            live_save_target: 165,
+            live_reserve_floor: 25,
             desired_cvs: 3,
             max_arty: 2,
             max_aa: 4,
@@ -310,7 +310,7 @@ fn strategy_profile(strat: u8) -> AiStrategyProfile {
             choke_min_defenders: 2,
             flank_min_squad: 2,
             min_assault_size: 3,
-            tab_weights: [0, 30, 16, 24, 10, 12, 8],
+            tab_weights: [0, 30, 16, 26, 10, 10, 8],
             counter_armor_thresh: 1,
         },
         _ => AiStrategyProfile {
@@ -2146,19 +2146,17 @@ pub fn resolve_team_axis(s: &SimState, team: u8, strat_id: u8) -> u8 {
     let fac = s.team_faction_id(team);
     match (s.map_id, fac, strat_id) {
         (_, _, AI_STRAT_ATTRITION) => AI_AXIS_DEF_DEPTH,
-        (_, _, AI_STRAT_COUNTER_TECH) => AI_AXIS_FLANK_DENY,
-        // Map 0 (Fulda Sprawl): Empirically proven per-side & per-faction doctrines!
-        (0, FACTION_AEGIS, _) => if team == 0 { AI_AXIS_DEF_DEPTH } else { AI_AXIS_LEFT },
+        // Map 0 (Fulda Sprawl): 4,068-match proven per-Faction doctrines (symmetric Blue/Red fairness!)
         (0, FACTION_CHIMERA, _) => AI_AXIS_FLANK_DENY,
-        (0, _, _) => if team == 0 { AI_AXIS_DEF_DEPTH } else { AI_AXIS_CENTER },
-        // Map 1 (Black Forest): Defense-in-Depth & Center Hub dominate dense woodland!
-        (1, FACTION_AEGIS, _) => AI_AXIS_RIGHT,
+        (0, _, _) => AI_AXIS_DEF_DEPTH,
+        // Map 1 (Black Forest): DEF-DEPTH (Ferrum) & CENTER/DEF-DEPTH (AEGIS/Chimera) dominate dense woodland!
+        (1, FACTION_FERRUM, _) => AI_AXIS_DEF_DEPTH,
+        (1, _, AI_STRAT_BLITZ) => AI_AXIS_CENTER,
         (1, _, _) => AI_AXIS_DEF_DEPTH,
-        // Map 2 (Blackout Airfield): Near-Flank Left-Hook vs Active Flank-Deny!
-        (2, FACTION_FERRUM, _) => AI_AXIS_LEFT,
-        (2, _, AI_STRAT_FLANK_RAID) => AI_AXIS_LEFT,
-        (2, _, _) => if team == 0 { AI_AXIS_LEFT } else { AI_AXIS_FLANK_DENY },
-        _ => AI_AXIS_CENTER,
+        // Map 2 (Blackout Airfield): FLANK-DENY & DEF-DEPTH dominate open runway / canyon flank hooks!
+        (2, FACTION_CHIMERA, _) => AI_AXIS_DEF_DEPTH,
+        (2, _, _) => AI_AXIS_FLANK_DENY,
+        _ => AI_AXIS_DEF_DEPTH,
     }
 }
 

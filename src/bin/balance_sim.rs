@@ -1816,10 +1816,708 @@ fn run_diag_side() {
     }
 }
 
+/// 2,034-Match Multi-Tournament Round-Robin Grand League:
+///   T1: 1,296-Match Double Round-Robin (All 18 Regiments x Both Sides x All 3 Maps x 2 Leagues)
+///   T2:   360-Match Full 5x5 Strategy Round-Robin (All 3 Factions x All 3 Maps x Both Sides)
+///   T3:   270-Match Full 6x6 Offensive-vs-Defensive Maneuver Round-Robin (All 3 Factions x All 3 Maps)
+///   T4:   108-Match Pure Mirror Side-Fairness League (All 18 Regiments x All 3 Maps x 2 Seeds)
+fn run_grand_league() {
+    let t_start = Instant::now();
+    let map_labels = [
+        "MAP 0: FULDA SPRAWL (Urban+Fields)",
+        "MAP 1: BLACK FOREST (Dense Woods)",
+        "MAP 2: BLACKOUT AIRFIELD (Open/Air)",
+    ];
+    let map_short = ["Fulda", "Forest", "Airfld"];
+
+    let regs: [Vec<ArmyDeck>; 3] = [
+        ArmyDeck::faction_regiments(FACTION_AEGIS),
+        ArmyDeck::faction_regiments(FACTION_FERRUM),
+        ArmyDeck::faction_regiments(FACTION_CHIMERA),
+    ];
+    for (f, fac_regs) in regs.iter().enumerate() {
+        assert_eq!(fac_regs.len(), 6);
+        for (ri, d) in fac_regs.iter().enumerate() {
+            if let Err(e) = d.validate() {
+                panic!("Regiment [F{f} R{ri}] {} invalid: {e}", d.name);
+            }
+        }
+    }
+
+    println!("=============================================================================");
+    println!(" NEON ORDER — 2,034-MATCH MULTI-TOURNAMENT ROUND-ROBIN GRAND LEAGUE");
+    println!("=============================================================================");
+
+    // =========================================================================
+    // TOURNAMENT 1: 1,296-Match Double Round-Robin (18 Regiments x 2 Sides x 3 Maps x 2 Leagues)
+    // =========================================================================
+    let mut t1_specs: Vec<MatchSpec> = Vec::with_capacity(1296);
+    let fac_pairs = [(0usize, 1usize), (1, 2), (2, 0)];
+    for league in 0..2u32 {
+        for (pidx, &(fa, fb)) in fac_pairs.iter().enumerate() {
+            for ra in 0..6usize {
+                for rb in 0..6usize {
+                    for map_id in 0..NUM_MAPS {
+                        for side in 0..2usize {
+                            let (b_fac, b_reg, r_fac, r_reg) = if side == 0 {
+                                (fa as u8, ra, fb as u8, rb)
+                            } else {
+                                (fb as u8, rb, fa as u8, ra)
+                            };
+                            let seed = 0x1000_0000u32
+                                + league * 0x0100_0000
+                                + (pidx as u32) * 50_000
+                                + (ra as u32) * 1000
+                                + (rb as u32) * 100
+                                + (map_id as u32) * 10
+                                + (side as u32);
+                            t1_specs.push(MatchSpec {
+                                seed,
+                                map_id,
+                                b_fac,
+                                r_fac,
+                                b_reg,
+                                r_reg,
+                                b_strat: AI_STRAT_AUTO,
+                                r_strat: AI_STRAT_AUTO,
+                                b_axis: AI_AXIS_AUTO,
+                                r_axis: AI_AXIS_AUTO,
+                                b_deck: regs[b_fac as usize][b_reg].clone(),
+                                r_deck: regs[r_fac as usize][r_reg].clone(),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+    eprintln!("[T1] Running {} Double Round-Robin Regiment matches...", t1_specs.len());
+    let t1_t0 = Instant::now();
+    let t1_res = run_parallel_matches(&t1_specs);
+    let t1_el = t1_t0.elapsed().as_secs_f64();
+    eprintln!("[T1] Done in {:.1}s!", t1_el);
+
+    let mut fw = [0i32; 3];
+    let mut fl = [0i32; 3];
+    let mut fd = [0i32; 3];
+    let mut fvp = [0i64; 3];
+    let mut h2h_w = [[0i32; 3]; 3];
+    let mut h2h_d = [[0i32; 3]; 3];
+    let mut h2h_n = [[0i32; 3]; 3];
+    let mut h2h_map_w = [[[0i32; 3]; 3]; NUM_MAPS];
+    let mut h2h_map_n = [[[0i32; 3]; 3]; NUM_MAPS];
+    // Faction x Map x Side
+    let mut fms_w = [[[0i32; 2]; NUM_MAPS]; 3];
+    let mut fms_d = [[[0i32; 2]; NUM_MAPS]; 3];
+    let mut fms_n = [[[0i32; 2]; NUM_MAPS]; 3];
+    let mut fms_vp = [[[0i64; 2]; NUM_MAPS]; 3];
+    let mut t1_side_w = [0i32; 2];
+    let mut t1_side_d = 0i32;
+
+    // 18-Regiment detailed breakdown
+    let mut rw = [[0i32; 6]; 3];
+    let mut rl = [[0i32; 6]; 3];
+    let mut rd = [[0i32; 6]; 3];
+    let mut rvp = [[0i64; 6]; 3];
+    let mut r_side_w = [[[0i32; 2]; 6]; 3];
+    let mut r_side_d = [[[0i32; 2]; 6]; 3];
+    let mut r_side_n = [[[0i32; 2]; 6]; 3];
+    let mut r_map_w = [[[0i32; NUM_MAPS]; 6]; 3];
+    let mut r_map_d = [[[0i32; NUM_MAPS]; 6]; 3];
+    let mut r_map_n = [[[0i32; NUM_MAPS]; 6]; 3];
+    let mut r_vs_w = [[[0i32; 3]; 6]; 3];
+    let mut r_vs_d = [[[0i32; 3]; 6]; 3];
+    let mut r_vs_n = [[[0i32; 3]; 6]; 3];
+    let mut r_dep = [[0i64; 6]; 3];
+    let mut r_res = [[0i64; 6]; 3];
+    let mut r_req = [[0i64; 6]; 3];
+    let mut r_reinf = [[0i64; 6]; 3];
+    let mut r_alive = [[0i64; 6]; 3];
+    let mut r_cvl = [[0i64; 6]; 3];
+    let mut r_strat_last = [[0u8; 6]; 3];
+    let mut ut_tot = [UnitTelemetry::default(); NUM_UNIT_TYPES];
+
+    for r in &t1_res {
+        let bf = r.b_fac as usize;
+        let rf = r.r_fac as usize;
+        let m = r.map_id;
+        let diff = (r.b_vp - r.r_vp) as i64;
+        r_strat_last[bf][r.b_reg] = r.b_strat_eff;
+        r_strat_last[rf][r.r_reg] = r.r_strat_eff;
+
+        fvp[bf] += diff;
+        fvp[rf] -= diff;
+        rvp[bf][r.b_reg] += diff;
+        rvp[rf][r.r_reg] -= diff;
+        h2h_n[bf][rf] += 1;
+        h2h_n[rf][bf] += 1;
+        h2h_map_n[m][bf][rf] += 1;
+        h2h_map_n[m][rf][bf] += 1;
+        fms_n[bf][m][0] += 1;
+        fms_n[rf][m][1] += 1;
+        fms_vp[bf][m][0] += diff;
+        fms_vp[rf][m][1] -= diff;
+
+        r_side_n[bf][r.b_reg][0] += 1;
+        r_side_n[rf][r.r_reg][1] += 1;
+        r_map_n[bf][r.b_reg][m] += 1;
+        r_map_n[rf][r.r_reg][m] += 1;
+        r_vs_n[bf][r.b_reg][rf] += 1;
+        r_vs_n[rf][r.r_reg][bf] += 1;
+
+        r_dep[bf][r.b_reg] += r.deploy_spend_pct[0] as i64;
+        r_dep[rf][r.r_reg] += r.deploy_spend_pct[1] as i64;
+        r_res[bf][r.b_reg] += r.deploy_reserve[0] as i64;
+        r_res[rf][r.r_reg] += r.deploy_reserve[1] as i64;
+        r_req[bf][r.b_reg] += r.avg_unspent_req[0] as i64;
+        r_req[rf][r.r_reg] += r.avg_unspent_req[1] as i64;
+        r_reinf[bf][r.b_reg] += r.reinf_units[0] as i64;
+        r_reinf[rf][r.r_reg] += r.reinf_units[1] as i64;
+        r_alive[bf][r.b_reg] += r.end_alive[0] as i64;
+        r_alive[rf][r.r_reg] += r.end_alive[1] as i64;
+        r_cvl[bf][r.b_reg] += r.cvs_lost[0] as i64;
+        r_cvl[rf][r.r_reg] += r.cvs_lost[1] as i64;
+
+        match r.winner_team {
+            0 => {
+                t1_side_w[0] += 1;
+                fw[bf] += 1; fl[rf] += 1;
+                h2h_w[bf][rf] += 1;
+                h2h_map_w[m][bf][rf] += 1;
+                fms_w[bf][m][0] += 1;
+                rw[bf][r.b_reg] += 1; rl[rf][r.r_reg] += 1;
+                r_side_w[bf][r.b_reg][0] += 1;
+                r_map_w[bf][r.b_reg][m] += 1;
+                r_vs_w[bf][r.b_reg][rf] += 1;
+            }
+            1 => {
+                t1_side_w[1] += 1;
+                fw[rf] += 1; fl[bf] += 1;
+                h2h_w[rf][bf] += 1;
+                h2h_map_w[m][rf][bf] += 1;
+                fms_w[rf][m][1] += 1;
+                rw[rf][r.r_reg] += 1; rl[bf][r.b_reg] += 1;
+                r_side_w[rf][r.r_reg][1] += 1;
+                r_map_w[rf][r.r_reg][m] += 1;
+                r_vs_w[rf][r.r_reg][bf] += 1;
+            }
+            _ => {
+                t1_side_d += 1;
+                fd[bf] += 1; fd[rf] += 1;
+                h2h_d[bf][rf] += 1; h2h_d[rf][bf] += 1;
+                fms_d[bf][m][0] += 1; fms_d[rf][m][1] += 1;
+                rd[bf][r.b_reg] += 1; rd[rf][r.r_reg] += 1;
+                r_side_d[bf][r.b_reg][0] += 1; r_side_d[rf][r.r_reg][1] += 1;
+                r_map_d[bf][r.b_reg][m] += 1; r_map_d[rf][r.r_reg][m] += 1;
+                r_vs_d[bf][r.b_reg][rf] += 1; r_vs_d[rf][r.r_reg][bf] += 1;
+            }
+        }
+        for u in 0..NUM_UNIT_TYPES {
+            ut_tot[u].spawned += r.ut_stats[u].spawned;
+            ut_tot[u].lost += r.ut_stats[u].lost;
+            ut_tot[u].kills_est += r.ut_stats[u].kills_est;
+            ut_tot[u].req_lost += r.ut_stats[u].req_lost;
+            ut_tot[u].req_dealt_val += r.ut_stats[u].req_dealt_val;
+        }
+    }
+
+    println!(
+        "\n[T1] 1,296-MATCH DOUBLE ROUND-ROBIN (18 REGIMENTS x 2 SIDES x 3 MAPS x 2 LEAGUES | {:.1}s)",
+        t1_el
+    );
+    println!(
+        "  SIDE SPLIT: Blue (West) {}W vs Red (East) {}W vs {}D (Blue Score: {}%)",
+        t1_side_w[0], t1_side_w[1], t1_side_d,
+        ((t1_side_w[0] * 100) + (t1_side_d * 50)) / (t1_res.len() as i32).max(1)
+    );
+    println!("\n  OVERALL FACTION STANDINGS (864 side-swapped matches each: 432 Blue + 432 Red):");
+    for f in 0..3usize {
+        let tot = (fw[f] + fl[f] + fd[f]).max(1);
+        let sc = ((fw[f] * 100) + (fd[f] * 50)) / tot;
+        let bw = (0..NUM_MAPS).map(|m| fms_w[f][m][0]).sum::<i32>();
+        let bd = (0..NUM_MAPS).map(|m| fms_d[f][m][0]).sum::<i32>();
+        let bn = (0..NUM_MAPS).map(|m| fms_n[f][m][0]).sum::<i32>().max(1);
+        let r_w = (0..NUM_MAPS).map(|m| fms_w[f][m][1]).sum::<i32>();
+        let r_d = (0..NUM_MAPS).map(|m| fms_d[f][m][1]).sum::<i32>();
+        let r_n = (0..NUM_MAPS).map(|m| fms_n[f][m][1]).sum::<i32>().max(1);
+        let b_sc = ((bw * 100) + (bd * 50)) / bn;
+        let r_sc = ((r_w * 100) + (r_d * 50)) / r_n;
+        let m_sc: [i32; 3] = std::array::from_fn(|m| {
+            let n = (fms_n[f][m][0] + fms_n[f][m][1]).max(1);
+            (((fms_w[f][m][0] + fms_w[f][m][1]) * 100) + ((fms_d[f][m][0] + fms_d[f][m][1]) * 50)) / n
+        });
+        println!(
+            "    {:<9}: {:>3}W - {:>3}L - {:>3}D ({:>2}% Score | VP {:>+4}) | Blue:{:>2}% Red:{:>2}% | Maps [Fulda:{:>2}%, Forest:{:>2}%, Airfld:{:>2}%]",
+            FACTION_META[f].code, fw[f], fl[f], fd[f], sc, fvp[f] / tot as i64,
+            b_sc, r_sc, m_sc[0], m_sc[1], m_sc[2]
+        );
+    }
+
+    println!("\n  FACTION HEAD-TO-HEAD MATRIX (Row Score% & W-L-D across 432 matches/pair):");
+    println!("               AEGIS             FERRUM-9          CHIMERA");
+    for a in 0..3usize {
+        print!("    {:<9}", FACTION_META[a].code);
+        for b in 0..3usize {
+            if a == b {
+                print!("  ---             ");
+            } else {
+                let n = h2h_n[a][b].max(1);
+                let w = h2h_w[a][b];
+                let d = h2h_d[a][b];
+                let l = n - w - d;
+                let sc = ((w * 100) + (d * 50)) / n;
+                print!("  {:>2}%({:>3}-{:>3}-{:>3}) ", sc, w, l, d);
+            }
+        }
+        println!();
+    }
+
+    println!("\n  FACTION x MAP x SIDE SCORE% (AvgVP) — 144 matches per cell:");
+    for m in 0..NUM_MAPS {
+        println!("    --- {} ---", map_labels[m]);
+        for f in 0..3usize {
+            let bn = fms_n[f][m][0].max(1);
+            let rn = fms_n[f][m][1].max(1);
+            let bsc = ((fms_w[f][m][0] * 100) + (fms_d[f][m][0] * 50)) / bn;
+            let rsc = ((fms_w[f][m][1] * 100) + (fms_d[f][m][1] * 50)) / rn;
+            let bvp = fms_vp[f][m][0] / bn as i64;
+            let rvp_m = fms_vp[f][m][1] / rn as i64;
+            println!(
+                "      {:<9} | BLUE(W): {:>2}%({:>+4} VP) | RED(E): {:>2}%({:>+4} VP) | H2H Wins vs [A:{:>2}, F:{:>2}, C:{:>2}]",
+                FACTION_META[f].code, bsc, bvp, rsc, rvp_m,
+                h2h_map_w[m][f][0], h2h_map_w[m][f][1], h2h_map_w[m][f][2]
+            );
+        }
+    }
+
+    println!("\n  ALL 18 REGIMENTS FULL ROUND-ROBIN LEADERBOARD (144 matches each: 72 Blue + 72 Red):");
+    println!("  FAC      REGIMENT               STRAT       W-L-D     WR   VP  B/R%     M0/M1/M2%    vsA/F/C%     REQ RNF END CVL BEST-MAP");
+    for f in 0..3usize {
+        for ri in 0..6usize {
+            let n = (rw[f][ri] + rl[f][ri] + rd[f][ri]).max(1);
+            let wr = ((rw[f][ri] * 100) + (rd[f][ri] * 50)) / n;
+            let b_wr = ((r_side_w[f][ri][0] * 100) + (r_side_d[f][ri][0] * 50)) / r_side_n[f][ri][0].max(1);
+            let r_wr = ((r_side_w[f][ri][1] * 100) + (r_side_d[f][ri][1] * 50)) / r_side_n[f][ri][1].max(1);
+            let m_wr: [i32; 3] = std::array::from_fn(|m| {
+                ((r_map_w[f][ri][m] * 100) + (r_map_d[f][ri][m] * 50)) / r_map_n[f][ri][m].max(1)
+            });
+            let mut best_m = 0usize;
+            for m in 1..NUM_MAPS {
+                if m_wr[m] > m_wr[best_m] { best_m = m; }
+            }
+            let vs_s: [String; 3] = std::array::from_fn(|ef| {
+                if ef == f {
+                    "--".to_string()
+                } else {
+                    let v = ((r_vs_w[f][ri][ef] * 100) + (r_vs_d[f][ri][ef] * 50)) / r_vs_n[f][ri][ef].max(1);
+                    format!("{:>2}", v)
+                }
+            });
+            println!(
+                "  {:<8} {:<22} {:<11} {:>2}-{:>2}-{:>2}  {:>2}% {:>+4}  {:>2}/{:>2}  {:>2}/{:>2}/{:>2}  {}/{}/{}   {:>3} {:>3} {:>3} {:>3.1} {}",
+                FACTION_META[f].code,
+                regs[f][ri].name,
+                AI_STRAT_NAMES[(r_strat_last[f][ri] as usize).min(NUM_AI_STRATS - 1)],
+                rw[f][ri], rl[f][ri], rd[f][ri],
+                wr, rvp[f][ri] / n as i64,
+                b_wr, r_wr,
+                m_wr[0], m_wr[1], m_wr[2],
+                vs_s[0], vs_s[1], vs_s[2],
+                r_req[f][ri] / n as i64,
+                r_reinf[f][ri] / n as i64,
+                r_alive[f][ri] / n as i64,
+                (r_cvl[f][ri] as f64) / (n as f64),
+                map_short[best_m],
+            );
+        }
+    }
+
+    println!("\n  COMBAT UNIT EFFICIENCY AUDIT ACROSS 1,296 MATCHES (Utility Exempt):");
+    let mut urows: Vec<(usize, f64, UnitTelemetry)> = Vec::new();
+    for (ut, st) in ut_tot.iter().enumerate() {
+        let def = &UNIT_DEFS[ut];
+        let is_util = def.is_supply || def.is_command || def.tab == TAB_REC || def.is_jammer
+            || (def.traits & TRAIT_SMOKE_ARTY) != 0 || (def.traits & TRAIT_OVERSEER) != 0
+            || def.transport_cap >= 2;
+        if is_util || st.spawned < 20 { continue; }
+        let eff = (st.req_dealt_val as f64) / (st.req_lost.max(def.cost as i64) as f64);
+        urows.push((ut, eff, *st));
+    }
+    urows.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
+    println!("    TOP 10 PERFORMERS:");
+    for &(ut, eff, st) in urows.iter().take(10) {
+        let d = &UNIT_DEFS[ut];
+        println!(
+            "      [TOP {:>5.2}x] [{:>2}] {:<8} {:<5} {:<20} | Cost:{:>3} | Spw:{:>4} Lost:{:>4} Kill:{:>4}",
+            eff, ut, FACTION_META[d.faction as usize].code, d.code, d.name, d.cost, st.spawned, st.lost, st.kills_est
+        );
+    }
+    println!("    BOTTOM 10 PERFORMERS:");
+    for &(ut, eff, st) in urows.iter().rev().take(10) {
+        let d = &UNIT_DEFS[ut];
+        println!(
+            "      [LOW {:>5.2}x] [{:>2}] {:<8} {:<5} {:<20} | Cost:{:>3} | Spw:{:>4} Lost:{:>4} Kill:{:>4}",
+            eff, ut, FACTION_META[d.faction as usize].code, d.code, d.name, d.cost, st.spawned, st.lost, st.kills_est
+        );
+    }
+
+    // =========================================================================
+    // TOURNAMENT 2: 360-Match Full 5x5 Strategy Round-Robin (3 Factions x 3 Maps x Both Sides)
+    // =========================================================================
+    let mut t2_specs: Vec<MatchSpec> = Vec::with_capacity(360);
+    for (pidx, &(fa, fb)) in fac_pairs.iter().enumerate() {
+        for s1 in 1..NUM_AI_STRATS as u8 {
+            for s2 in 1..NUM_AI_STRATS as u8 {
+                if s1 == s2 { continue; }
+                for map_id in 0..NUM_MAPS {
+                    // Side-swapped across pairs: (fa, s1) as Blue vs (fb, s2) as Red AND (fb, s1) vs (fa, s2)
+                    for side in 0..2usize {
+                        let (bf, rf) = if side == 0 { (fa as u8, fb as u8) } else { (fb as u8, fa as u8) };
+                        let seed = 0x2000_0000u32
+                            + (pidx as u32) * 10_000
+                            + (s1 as u32) * 1000
+                            + (s2 as u32) * 100
+                            + (map_id as u32) * 10
+                            + (side as u32);
+                        t2_specs.push(MatchSpec {
+                            seed,
+                            map_id,
+                            b_fac: bf,
+                            r_fac: rf,
+                            b_reg: 0,
+                            r_reg: 0,
+                            b_strat: s1,
+                            r_strat: s2,
+                            b_axis: AI_AXIS_AUTO,
+                            r_axis: AI_AXIS_AUTO,
+                            b_deck: regs[bf as usize][0].clone(),
+                            r_deck: regs[rf as usize][0].clone(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+    eprintln!("[T2] Running {} 5x5 Strategy Round-Robin matches...", t2_specs.len());
+    let t2_t0 = Instant::now();
+    let t2_res = run_parallel_matches(&t2_specs);
+    let t2_el = t2_t0.elapsed().as_secs_f64();
+    eprintln!("[T2] Done in {:.1}s!", t2_el);
+
+    let mut sw = [0i32; NUM_AI_STRATS];
+    let mut sl = [0i32; NUM_AI_STRATS];
+    let mut sd = [0i32; NUM_AI_STRATS];
+    let mut svp = [0i64; NUM_AI_STRATS];
+    let mut smat_w = [[0i32; NUM_AI_STRATS]; NUM_AI_STRATS];
+    let mut smat_d = [[0i32; NUM_AI_STRATS]; NUM_AI_STRATS];
+    let mut smat_n = [[0i32; NUM_AI_STRATS]; NUM_AI_STRATS];
+    let mut mfss_w = [[[[0i32; NUM_AI_STRATS]; 2]; 3]; NUM_MAPS];
+    let mut mfss_d = [[[[0i32; NUM_AI_STRATS]; 2]; 3]; NUM_MAPS];
+    let mut mfss_n = [[[[0i32; NUM_AI_STRATS]; 2]; 3]; NUM_MAPS];
+    let mut mfss_vp = [[[[0i64; NUM_AI_STRATS]; 2]; 3]; NUM_MAPS];
+    let mut t2_side_w = [0i32; 2];
+
+    for r in &t2_res {
+        let bs = r.b_strat_eff as usize;
+        let rs = r.r_strat_eff as usize;
+        let bf = r.b_fac as usize;
+        let rf = r.r_fac as usize;
+        let m = r.map_id;
+        let diff = (r.b_vp - r.r_vp) as i64;
+        svp[bs] += diff; svp[rs] -= diff;
+        smat_n[bs][rs] += 1; smat_n[rs][bs] += 1;
+        mfss_n[m][bf][0][bs] += 1; mfss_n[m][rf][1][rs] += 1;
+        mfss_vp[m][bf][0][bs] += diff; mfss_vp[m][rf][1][rs] -= diff;
+        match r.winner_team {
+            0 => {
+                t2_side_w[0] += 1;
+                sw[bs] += 1; sl[rs] += 1;
+                smat_w[bs][rs] += 1;
+                mfss_w[m][bf][0][bs] += 1;
+            }
+            1 => {
+                t2_side_w[1] += 1;
+                sw[rs] += 1; sl[bs] += 1;
+                smat_w[rs][bs] += 1;
+                mfss_w[m][rf][1][rs] += 1;
+            }
+            _ => {
+                sd[bs] += 1; sd[rs] += 1;
+                smat_d[bs][rs] += 1; smat_d[rs][bs] += 1;
+                mfss_d[m][bf][0][bs] += 1; mfss_d[m][rf][1][rs] += 1;
+            }
+        }
+    }
+
+    println!("\n[T2] 360-MATCH 5x5 STRATEGY ROUND-ROBIN ({:.1}s | Blue {}W vs Red {}W):", t2_el, t2_side_w[0], t2_side_w[1]);
+    println!("  STRATEGY      W  -  L  -  D    WR   AVG-VP");
+    for s in 1..NUM_AI_STRATS {
+        let n = (sw[s] + sl[s] + sd[s]).max(1);
+        let wr = ((sw[s] * 100) + (sd[s] * 50)) / n;
+        println!("  {:<12} {:>3} - {:>3} - {:>3}   {:>2}%   {:>+5}", AI_STRAT_NAMES[s], sw[s], sl[s], sd[s], wr, svp[s] / n as i64);
+    }
+    println!("\n  5x5 STRATEGY COUNTER-MATRIX (Row Score% vs Col across 36 matches/pair):");
+    println!("                 BAL   BLTZ  ATTR  FLNK  CNTR");
+    for a in 1..NUM_AI_STRATS {
+        print!("    {:<12}", AI_STRAT_NAMES[a]);
+        for b in 1..NUM_AI_STRATS {
+            if a == b { print!("  --- "); } else {
+                let sc = ((smat_w[a][b] * 100) + (smat_d[a][b] * 50)) / smat_n[a][b].max(1);
+                print!(" {:>3}% ", sc);
+            }
+        }
+        println!();
+    }
+    println!("\n  MAP x FACTION x SIDE OPTIMAL STRATEGY (Score% / AvgVP across 12 matches/cell):");
+    for m in 0..NUM_MAPS {
+        println!("    --- {} ---", map_labels[m]);
+        println!("      FAC   SIDE     BALANCED      BLITZ         ATTRITION     FLANK-RAID    COUNTER-TECH  -> BEST");
+        for f in 0..3usize {
+            for side in 0..2usize {
+                let slbl = if side == 0 { "BLUE(W)" } else { "RED (E)" };
+                let mut best_s = 1usize;
+                let mut best_k = i64::MIN;
+                let mut cells = Vec::new();
+                for s in 1..NUM_AI_STRATS {
+                    let n = mfss_n[m][f][side][s].max(1);
+                    let sc = ((mfss_w[m][f][side][s] * 100) + (mfss_d[m][f][side][s] * 50)) / n;
+                    let vp = mfss_vp[m][f][side][s] / n as i64;
+                    let k = (sc as i64) * 10_000 + vp;
+                    if k > best_k { best_k = k; best_s = s; }
+                    cells.push(format!("{:>3}%({:>+4})", sc, vp));
+                }
+                println!(
+                    "      {:<5} {:<7}  {:<12}  {:<12}  {:<12}  {:<12}  {:<12}  -> {}",
+                    FACTION_META[f].code, slbl, cells[0], cells[1], cells[2], cells[3], cells[4], AI_STRAT_NAMES[best_s]
+                );
+            }
+        }
+    }
+
+    // =========================================================================
+    // TOURNAMENT 3: 270-Match Full 6x6 Offensive vs Defensive Maneuver Axis Round-Robin
+    // =========================================================================
+    let mut t3_specs: Vec<MatchSpec> = Vec::with_capacity(270);
+    for a1 in 1..NUM_AI_AXES as u8 {
+        for a2 in 1..NUM_AI_AXES as u8 {
+            if a1 == a2 { continue; }
+            for fac in 0..3u8 {
+                for map_id in 0..NUM_MAPS {
+                    let seed = 0x3000_0000u32
+                        + (a1 as u32) * 10_000
+                        + (a2 as u32) * 1000
+                        + (fac as u32) * 100
+                        + (map_id as u32);
+                    t3_specs.push(MatchSpec {
+                        seed,
+                        map_id,
+                        b_fac: fac,
+                        r_fac: fac,
+                        b_reg: 0,
+                        r_reg: 0,
+                        b_strat: AI_STRAT_BALANCED,
+                        r_strat: AI_STRAT_BALANCED,
+                        b_axis: a1,
+                        r_axis: a2,
+                        b_deck: regs[fac as usize][0].clone(),
+                        r_deck: regs[fac as usize][0].clone(),
+                    });
+                }
+            }
+        }
+    }
+    eprintln!("[T3] Running {} 6x6 Maneuver Axis Round-Robin matches...", t3_specs.len());
+    let t3_t0 = Instant::now();
+    let t3_res = run_parallel_matches(&t3_specs);
+    let t3_el = t3_t0.elapsed().as_secs_f64();
+    eprintln!("[T3] Done in {:.1}s!", t3_el);
+
+    let mut aw = [0i32; NUM_AI_AXES];
+    let mut al = [0i32; NUM_AI_AXES];
+    let mut ad = [0i32; NUM_AI_AXES];
+    let mut avp = [0i64; NUM_AI_AXES];
+    let mut amat_w = [[0i32; NUM_AI_AXES]; NUM_AI_AXES];
+    let mut amat_d = [[0i32; NUM_AI_AXES]; NUM_AI_AXES];
+    let mut amat_n = [[0i32; NUM_AI_AXES]; NUM_AI_AXES];
+    let mut ms_ax_w = [[[0i32; NUM_AI_AXES]; 2]; NUM_MAPS];
+    let mut ms_ax_d = [[[0i32; NUM_AI_AXES]; 2]; NUM_MAPS];
+    let mut ms_ax_n = [[[0i32; NUM_AI_AXES]; 2]; NUM_MAPS];
+    let mut ms_ax_vp = [[[0i64; NUM_AI_AXES]; 2]; NUM_MAPS];
+    let mut mf_ax_w = [[[0i32; NUM_AI_AXES]; 3]; NUM_MAPS];
+    let mut mf_ax_d = [[[0i32; NUM_AI_AXES]; 3]; NUM_MAPS];
+    let mut mf_ax_n = [[[0i32; NUM_AI_AXES]; 3]; NUM_MAPS];
+    let mut mf_ax_vp = [[[0i64; NUM_AI_AXES]; 3]; NUM_MAPS];
+    let mut t3_side_w = [0i32; 2];
+
+    for r in &t3_res {
+        let ba = r.b_axis_eff as usize;
+        let ra = r.r_axis_eff as usize;
+        let m = r.map_id;
+        let f = r.b_fac as usize;
+        let diff = (r.b_vp - r.r_vp) as i64;
+        avp[ba] += diff; avp[ra] -= diff;
+        amat_n[ba][ra] += 1; amat_n[ra][ba] += 1;
+        ms_ax_n[m][0][ba] += 1; ms_ax_n[m][1][ra] += 1;
+        ms_ax_vp[m][0][ba] += diff; ms_ax_vp[m][1][ra] -= diff;
+        mf_ax_n[m][f][ba] += 1; mf_ax_n[m][f][ra] += 1;
+        mf_ax_vp[m][f][ba] += diff; mf_ax_vp[m][f][ra] -= diff;
+        match r.winner_team {
+            0 => {
+                t3_side_w[0] += 1;
+                aw[ba] += 1; al[ra] += 1;
+                amat_w[ba][ra] += 1;
+                ms_ax_w[m][0][ba] += 1;
+                mf_ax_w[m][f][ba] += 1;
+            }
+            1 => {
+                t3_side_w[1] += 1;
+                aw[ra] += 1; al[ba] += 1;
+                amat_w[ra][ba] += 1;
+                ms_ax_w[m][1][ra] += 1;
+                mf_ax_w[m][f][ra] += 1;
+            }
+            _ => {
+                ad[ba] += 1; ad[ra] += 1;
+                amat_d[ba][ra] += 1; amat_d[ra][ba] += 1;
+                ms_ax_d[m][0][ba] += 1; ms_ax_d[m][1][ra] += 1;
+                mf_ax_d[m][f][ba] += 1; mf_ax_d[m][f][ra] += 1;
+            }
+        }
+    }
+
+    println!("\n[T3] 270-MATCH 6x6 OFFENSIVE vs DEFENSIVE MANEUVER ROUND-ROBIN ({:.1}s | Blue {}W vs Red {}W):", t3_el, t3_side_w[0], t3_side_w[1]);
+    println!("  DOCTRINE       TYPE         W  -  L  -  D    WR   AVG-VP");
+    for a in 1..NUM_AI_AXES {
+        let n = (aw[a] + al[a] + ad[a]).max(1);
+        let wr = ((aw[a] * 100) + (ad[a] * 50)) / n;
+        let kind = if a <= 4 { "OFFENSIVE" } else { "DEFENSIVE" };
+        println!("  {:<13}  {:<10}  {:>3} - {:>3} - {:>3}   {:>2}%   {:>+5}", AI_AXIS_NAMES[a], kind, aw[a], al[a], ad[a], wr, avp[a] / n as i64);
+    }
+    println!("\n  6x6 MANEUVER COUNTER-MATRIX (Row Score% vs Col across 18 matches/pair):");
+    println!("                 CTR   L-FLK R-FLK PNCR  DEF-D FLK-D");
+    for a in 1..NUM_AI_AXES {
+        print!("    {:<12}", AI_AXIS_NAMES[a]);
+        for b in 1..NUM_AI_AXES {
+            if a == b { print!("  --- "); } else {
+                let sc = ((amat_w[a][b] * 100) + (amat_d[a][b] * 50)) / amat_n[a][b].max(1);
+                print!(" {:>3}% ", sc);
+            }
+        }
+        println!();
+    }
+    println!("\n  MAP x SIDE & MAP x FACTION OPTIMAL MANEUVER PLAN:");
+    for m in 0..NUM_MAPS {
+        println!("    --- {} ---", map_labels[m]);
+        println!("      KEY         CENTER       LEFT-FLANK   RIGHT-FLANK  PINCER       DEF-DEPTH    FLANK-DENY   -> BEST");
+        for side in 0..2usize {
+            let lbl = if side == 0 { "BLUE (WEST)" } else { "RED  (EAST)" };
+            let mut best_a = 1usize; let mut best_k = i64::MIN;
+            let mut cells = Vec::new();
+            for a in 1..NUM_AI_AXES {
+                let n = ms_ax_n[m][side][a].max(1);
+                let sc = ((ms_ax_w[m][side][a] * 100) + (ms_ax_d[m][side][a] * 50)) / n;
+                let vp = ms_ax_vp[m][side][a] / n as i64;
+                let k = (sc as i64) * 10_000 + vp;
+                if k > best_k { best_k = k; best_a = a; }
+                cells.push(format!("{:>3}%({:>+4})", sc, vp));
+            }
+            println!("      {:<11} {:<12} {:<12} {:<12} {:<12} {:<12} {:<12} -> {}", lbl, cells[0], cells[1], cells[2], cells[3], cells[4], cells[5], AI_AXIS_NAMES[best_a]);
+        }
+        for f in 0..3usize {
+            let mut best_a = 1usize; let mut best_k = i64::MIN;
+            let mut cells = Vec::new();
+            for a in 1..NUM_AI_AXES {
+                let n = mf_ax_n[m][f][a].max(1);
+                let sc = ((mf_ax_w[m][f][a] * 100) + (mf_ax_d[m][f][a] * 50)) / n;
+                let vp = mf_ax_vp[m][f][a] / n as i64;
+                let k = (sc as i64) * 10_000 + vp;
+                if k > best_k { best_k = k; best_a = a; }
+                cells.push(format!("{:>3}%({:>+4})", sc, vp));
+            }
+            println!("      {:<11} {:<12} {:<12} {:<12} {:<12} {:<12} {:<12} -> {}", FACTION_META[f].code, cells[0], cells[1], cells[2], cells[3], cells[4], cells[5], AI_AXIS_NAMES[best_a]);
+        }
+    }
+
+    // =========================================================================
+    // TOURNAMENT 4: 108-Match Pure Mirror Side-Fairness League (All 18 Regiments x 3 Maps x 2 Seeds)
+    // =========================================================================
+    let mut t4_specs: Vec<MatchSpec> = Vec::with_capacity(108);
+    for fac in 0..3u8 {
+        for reg in 0..6usize {
+            for map_id in 0..NUM_MAPS {
+                for rep in 0..2u32 {
+                    let seed = 0x4000_0000u32 + (fac as u32) * 1000 + (reg as u32) * 100 + (map_id as u32) * 10 + rep;
+                    t4_specs.push(MatchSpec {
+                        seed,
+                        map_id,
+                        b_fac: fac,
+                        r_fac: fac,
+                        b_reg: reg,
+                        r_reg: reg,
+                        b_strat: AI_STRAT_BALANCED,
+                        r_strat: AI_STRAT_BALANCED,
+                        b_axis: AI_AXIS_CENTER,
+                        r_axis: AI_AXIS_CENTER,
+                        b_deck: regs[fac as usize][reg].clone(),
+                        r_deck: regs[fac as usize][reg].clone(),
+                    });
+                }
+            }
+        }
+    }
+    eprintln!("[T4] Running {} Pure Mirror Side-Fairness matches...", t4_specs.len());
+    let t4_t0 = Instant::now();
+    let t4_res = run_parallel_matches(&t4_specs);
+    let t4_el = t4_t0.elapsed().as_secs_f64();
+    eprintln!("[T4] Done in {:.1}s!", t4_el);
+
+    let mut mm_bw = [0i32; NUM_MAPS];
+    let mut mm_rw = [0i32; NUM_MAPS];
+    let mut mm_d = [0i32; NUM_MAPS];
+    let mut mm_bvp = [0i64; NUM_MAPS];
+    let mut mm_rvp = [0i64; NUM_MAPS];
+    for r in &t4_res {
+        let m = r.map_id;
+        mm_bvp[m] += r.b_vp as i64;
+        mm_rvp[m] += r.r_vp as i64;
+        match r.winner_team {
+            0 => mm_bw[m] += 1,
+            1 => mm_rw[m] += 1,
+            _ => mm_d[m] += 1,
+        }
+    }
+    let tot_bw: i32 = mm_bw.iter().sum();
+    let tot_rw: i32 = mm_rw.iter().sum();
+    let tot_d: i32 = mm_d.iter().sum();
+    println!("\n[T4] 108-MATCH PURE MIRROR SIDE-FAIRNESS LEAGUE (ALL 18 REGIMENTS x 3 MAPS x 2 SEEDS | {:.1}s):", t4_el);
+    for m in 0..NUM_MAPS {
+        let n = (mm_bw[m] + mm_rw[m] + mm_d[m]).max(1);
+        let bsc = ((mm_bw[m] * 100) + (mm_d[m] * 50)) / n;
+        println!(
+            "  {:<36} | Blue {:>2}W - Red {:>2}W - {:>2}D (Blue Score {:>2}%) | AvgVP B:{:>3} vs R:{:>3}",
+            map_labels[m], mm_bw[m], mm_rw[m], mm_d[m], bsc, mm_bvp[m] / n as i64, mm_rvp[m] / n as i64
+        );
+    }
+    println!(
+        "  COMBINED 108 MIRRORS                 | Blue {:>2}W - Red {:>2}W - {:>2}D (Blue Score {:>2}%)",
+        tot_bw, tot_rw, tot_d,
+        ((tot_bw * 100) + (tot_d * 50)) / (t4_res.len() as i32).max(1)
+    );
+    println!(
+        "\n=== GRAND LEAGUE COMPLETE: {} TOTAL MATCHES IN {:.1}s ===",
+        t1_res.len() + t2_res.len() + t3_res.len() + t4_res.len(),
+        t_start.elapsed().as_secs_f64()
+    );
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--diag-side") {
         run_diag_side();
+        return;
+    }
+    if args.iter().any(|a| a == "--grand-league") {
+        run_grand_league();
         return;
     }
     let has_c = args.iter().any(|a| a == "--stage-c");

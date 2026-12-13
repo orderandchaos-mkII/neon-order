@@ -251,10 +251,10 @@ pub const UNIT_DEFS: [UnitDef; NUM_UNIT_TYPES] = [
         id: 1, faction: FACTION_AEGIS, tab: TAB_INF, code: "JMP", name: "SERAPH JUMPERS",
         role: "FWD VAULT [J]", counterplay: "VAULTS RIVERS & ROOFS | COUNTER: MGS & FLAK",
         squad_size: 3, cost: 55, deploy_tier: DEPLOY_INFILTRATE, move_class: MOVE_INFANTRY,
-        hp: 98, speed_fp: 270, front_armor: 0, side_armor: 0, rear_armor: 0, era: 0,
-        optics: 3800, stealth10: 18, range_px: 145, min_range_px: 0,
+        hp: 112, speed_fp: 275, front_armor: 0, side_armor: 0, rear_armor: 0, era: 0,
+        optics: 3800, stealth10: 18, range_px: 160, min_range_px: 0,
         dmg_family: DMG_SMALL_ARMS, alt_dmg_family: DMG_HE_BLAST,
-        damage: 14, alt_damage: 22, pen: 3, alt_pen: 5, suppress: 75, splash_px: 18, scatter_px: 0,
+        damage: 17, alt_damage: 24, pen: 3, alt_pen: 5, suppress: 82, splash_px: 18, scatter_px: 0,
         aim_ticks: 8, reload_ticks: 15, base_acc: 68, ammo: 48, noise_ticks: 34,
         special: SpecialKind::Jetpack, special_cd: 120, special_range_px: 235, special_energy: 400,
         can_garrison: true, is_air: false, is_command: false, is_supply: false, is_jammer: false,
@@ -266,9 +266,9 @@ pub const UNIT_DEFS: [UnitDef; NUM_UNIT_TYPES] = [
     UnitDef {
         id: 2, faction: FACTION_AEGIS, tab: TAB_INF, code: "PHS", name: "NULL-SEC PHASE",
         role: "FWD BLINK [P]", counterplay: "REAR-ARMOR TANK KILLER | COUNTER: FLAK & SHOCK INF",
-        squad_size: 2, cost: 80, deploy_tier: DEPLOY_INFILTRATE, move_class: MOVE_INFANTRY,
-        hp: 58, speed_fp: 290, front_armor: 0, side_armor: 0, rear_armor: 0, era: 0,
-        optics: 4800, stealth10: 27, range_px: 120, min_range_px: 0,
+        squad_size: 2, cost: 70, deploy_tier: DEPLOY_INFILTRATE, move_class: MOVE_INFANTRY,
+        hp: 76, speed_fp: 295, front_armor: 0, side_armor: 0, rear_armor: 0, era: 0,
+        optics: 4800, stealth10: 27, range_px: 140, min_range_px: 0,
         dmg_family: DMG_EMP_PHASE, alt_dmg_family: DMG_HEAT_AT,
         damage: 18, alt_damage: 36, pen: 12, alt_pen: 16, suppress: 140, splash_px: 0, scatter_px: 0,
         aim_ticks: 6, reload_ticks: 16, base_acc: 78, ammo: 32, noise_ticks: 16,
@@ -372,7 +372,7 @@ pub const UNIT_DEFS: [UnitDef; NUM_UNIT_TYPES] = [
         can_garrison: true, is_air: false, is_command: true, is_supply: false, is_jammer: false,
         transport_cap: 0, target_domain: TARGET_GROUND, terrain_affinity: AFFINITY_URBAN,
         traits: TRAIT_RESOLUTE, chassis_kind: CHASSIS_CMD_MAST,
-        max_cards: 3, avail_by_vet: [6, 5, 4, 2], accent_rgb: 0xf59e0b,
+        max_cards: 3, avail_by_vet: [10, 8, 6, 4], accent_rgb: 0xf59e0b,
     },
     // ID 9 (UTYPE_SUPPLY) — Mule-6 Supply Rig
     UnitDef {
@@ -420,7 +420,7 @@ pub const UNIT_DEFS: [UnitDef; NUM_UNIT_TYPES] = [
         can_garrison: false, is_air: false, is_command: true, is_supply: false, is_jammer: false,
         transport_cap: 0, target_domain: TARGET_GROUND, terrain_affinity: AFFINITY_AMP,
         traits: TRAIT_ERA | TRAIT_RESOLUTE | TRAIT_STABILIZED, chassis_kind: CHASSIS_MECH_STRIDER,
-        max_cards: 2, avail_by_vet: [0, 3, 2, 1], accent_rgb: 0xf59e0b,
+        max_cards: 2, avail_by_vet: [0, 5, 4, 2], accent_rgb: 0xf59e0b,
     },
     // ID 12 — Aegis Heavy FOB Hauler
     UnitDef {
@@ -744,7 +744,7 @@ pub const UNIT_DEFS: [UnitDef; NUM_UNIT_TYPES] = [
         can_garrison: false, is_air: false, is_command: true, is_supply: false, is_jammer: false,
         transport_cap: 0, target_domain: TARGET_GROUND, terrain_affinity: AFFINITY_ALL,
         traits: TRAIT_OVERSEER | TRAIT_AMPHIBIOUS, chassis_kind: CHASSIS_CMD_MAST,
-        max_cards: 3, avail_by_vet: [6, 5, 4, 2], accent_rgb: 0xfb923c,
+        max_cards: 3, avail_by_vet: [10, 8, 6, 4], accent_rgb: 0xfb923c,
     },
     // ID 32 — Foundry Command Heavy-Tank (T-80UK!)
     UnitDef {
@@ -760,7 +760,7 @@ pub const UNIT_DEFS: [UnitDef; NUM_UNIT_TYPES] = [
         can_garrison: false, is_air: false, is_command: true, is_supply: false, is_jammer: false,
         transport_cap: 0, target_domain: TARGET_GROUND, terrain_affinity: AFFINITY_OPEN,
         traits: TRAIT_ERA | TRAIT_RESOLUTE, chassis_kind: CHASSIS_VEH_MBT,
-        max_cards: 2, avail_by_vet: [0, 3, 2, 1], accent_rgb: 0xfb923c,
+        max_cards: 2, avail_by_vet: [0, 5, 4, 2], accent_rgb: 0xfb923c,
     },
     // ID 33 — Hopper Bulk Supply Crawler
     UnitDef {
@@ -878,8 +878,8 @@ pub const UNIT_DEFS: [UnitDef; NUM_UNIT_TYPES] = [
     UnitDef {
         id: 40, faction: FACTION_FERRUM, tab: TAB_INF, code: "EXO", name: "PISTON EXOSUITS",
         role: "ARMORED INFANTRY", counterplay: "SHRUGS OFF SMALL ARMS | COUNTER: AUTOCANNON & KE",
-        squad_size: 3, cost: 80, deploy_tier: DEPLOY_MAIN, move_class: MOVE_INFANTRY,
-        hp: 155, speed_fp: 185, front_armor: 5, side_armor: 3, rear_armor: 2, era: 1,
+        squad_size: 3, cost: 70, deploy_tier: DEPLOY_MAIN, move_class: MOVE_INFANTRY,
+        hp: 175, speed_fp: 205, front_armor: 5, side_armor: 3, rear_armor: 2, era: 1,
         optics: 3000, stealth10: 15, range_px: 175, min_range_px: 0,
         dmg_family: DMG_AUTOCANNON, alt_dmg_family: DMG_HEAT_AT,
         damage: 18, alt_damage: 30, pen: 5, alt_pen: 14, suppress: 90, splash_px: 0, scatter_px: 0,
@@ -1244,7 +1244,7 @@ pub const UNIT_DEFS: [UnitDef; NUM_UNIT_TYPES] = [
         can_garrison: false, is_air: false, is_command: true, is_supply: false, is_jammer: false,
         transport_cap: 0, target_domain: TARGET_GROUND, terrain_affinity: AFFINITY_WOODS,
         traits: TRAIT_FORWARD_DEPLOY, chassis_kind: CHASSIS_CMD_MAST,
-        max_cards: 3, avail_by_vet: [6, 5, 4, 2], accent_rgb: 0xe879f9,
+        max_cards: 3, avail_by_vet: [10, 8, 6, 4], accent_rgb: 0xe879f9,
     },
     // ID 63 — Sovereign Command Spider-Walker
     UnitDef {
@@ -1260,7 +1260,7 @@ pub const UNIT_DEFS: [UnitDef; NUM_UNIT_TYPES] = [
         can_garrison: false, is_air: false, is_command: true, is_supply: false, is_jammer: false,
         transport_cap: 0, target_domain: TARGET_GROUND, terrain_affinity: AFFINITY_WOODS,
         traits: TRAIT_FORWARD_DEPLOY | TRAIT_TERROR_AURA, chassis_kind: CHASSIS_MECH_SPIDER,
-        max_cards: 2, avail_by_vet: [0, 3, 2, 1], accent_rgb: 0xd946ef,
+        max_cards: 2, avail_by_vet: [0, 5, 4, 2], accent_rgb: 0xd946ef,
     },
     // ID 64 — Siphon Stealth Supply Skimmer
     UnitDef {
@@ -1346,9 +1346,9 @@ pub const UNIT_DEFS: [UnitDef; NUM_UNIT_TYPES] = [
     UnitDef {
         id: 69, faction: FACTION_CHIMERA, tab: TAB_INF, code: "VPR", name: "VIPER NEURO-TOXIN",
         role: "GARRISON FLUSHER", counterplay: "BYPASSES BUILDING ARMOR | COUNTER: SEALED MBTS & IFVS",
-        squad_size: 4, cost: 65, deploy_tier: DEPLOY_RECON, move_class: MOVE_INFANTRY,
-        hp: 85, speed_fp: 245, front_armor: 0, side_armor: 0, rear_armor: 0, era: 0,
-        optics: 3400, stealth10: 23, range_px: 155, min_range_px: 0,
+        squad_size: 4, cost: 58, deploy_tier: DEPLOY_RECON, move_class: MOVE_INFANTRY,
+        hp: 105, speed_fp: 255, front_armor: 0, side_armor: 0, rear_armor: 0, era: 0,
+        optics: 3400, stealth10: 23, range_px: 170, min_range_px: 0,
         dmg_family: DMG_NEURO_TOXIN, alt_dmg_family: DMG_NEURO_TOXIN,
         damage: 22, alt_damage: 22, pen: 1, alt_pen: 1, suppress: 175, splash_px: 28, scatter_px: 0,
         aim_ticks: 9, reload_ticks: 18, base_acc: 74, ammo: 38, noise_ticks: 28,
@@ -1554,11 +1554,11 @@ pub const UNIT_DEFS: [UnitDef; NUM_UNIT_TYPES] = [
     UnitDef {
         id: 82, faction: FACTION_CHIMERA, tab: TAB_ARM, code: "FLY", name: "FLAYER SONIC WALKER",
         role: "URBAN TERROR CLEARER", counterplay: "ROUTS & FLUSHES CITY BLOCKS | COUNTER: LONG-RANGE KE",
-        squad_size: 1, cost: 140, deploy_tier: DEPLOY_MAIN, move_class: MOVE_WALKER,
-        hp: 205, speed_fp: 355, front_armor: 9, side_armor: 5, rear_armor: 2, era: 0,
-        optics: 3200, stealth10: 14, range_px: 255, min_range_px: 0,
+        squad_size: 1, cost: 125, deploy_tier: DEPLOY_MAIN, move_class: MOVE_WALKER,
+        hp: 225, speed_fp: 360, front_armor: 10, side_armor: 5, rear_armor: 2, era: 0,
+        optics: 3200, stealth10: 14, range_px: 265, min_range_px: 0,
         dmg_family: DMG_NEURO_TOXIN, alt_dmg_family: DMG_AUTOCANNON,
-        damage: 30, alt_damage: 22, pen: 3, alt_pen: 7, suppress: 245, splash_px: 38, scatter_px: 0,
+        damage: 36, alt_damage: 25, pen: 3, alt_pen: 11, suppress: 255, splash_px: 40, scatter_px: 0,
         aim_ticks: 10, reload_ticks: 18, base_acc: 76, ammo: 45, noise_ticks: 44,
         special: SpecialKind::None, special_cd: 0, special_range_px: 0, special_energy: 0,
         can_garrison: false, is_air: false, is_command: false, is_supply: false, is_jammer: false,
@@ -1666,12 +1666,12 @@ pub const UNIT_DEFS: [UnitDef; NUM_UNIT_TYPES] = [
     UnitDef {
         id: 89, faction: FACTION_CHIMERA, tab: TAB_VTL, code: "NJR", name: "NIGHTJAR STEALTH VTL",
         role: "STEALTH ATGM VTOL", counterplay: "AMBUSHES HEAVY MBTS | COUNTER: CLOSE FLAK & SAMS",
-        squad_size: 1, cost: 170, deploy_tier: DEPLOY_MAIN, move_class: MOVE_AIR_DRONE,
+        squad_size: 1, cost: 185, deploy_tier: DEPLOY_MAIN, move_class: MOVE_AIR_DRONE,
         hp: 78, speed_fp: 515, front_armor: 1, side_armor: 1, rear_armor: 1, era: 0,
         optics: 6200, stealth10: 21, range_px: 325, min_range_px: 0,
         dmg_family: DMG_HEAT_AT, alt_dmg_family: DMG_AUTOCANNON,
         damage: 44, alt_damage: 18, pen: 21, alt_pen: 6, suppress: 125, splash_px: 14, scatter_px: 0,
-        aim_ticks: 12, reload_ticks: 32, base_acc: 78, ammo: 22, noise_ticks: 44,
+        aim_ticks: 12, reload_ticks: 36, base_acc: 78, ammo: 22, noise_ticks: 44,
         special: SpecialKind::None, special_cd: 0, special_range_px: 0, special_energy: 0,
         can_garrison: false, is_air: true, is_command: false, is_supply: false, is_jammer: false,
         transport_cap: 0, target_domain: TARGET_GROUND, terrain_affinity: AFFINITY_ALL,

@@ -4245,6 +4245,25 @@ fn test_32_18_regiments_warno_stealth_recon_strict_cv_contest_and_tactical_doctr
             assert!(cv_avail >= 11, "Regiment {} must have >= 11 reserve CVs (got {cv_avail})", r.name);
             assert_eq!(plt_mask, 0x7f, "Regiment {} must populate all 7 Platoons (mask=0x{plt_mask:02x})", r.name);
             assert!(seen_names.insert(r.name.clone()), "Duplicate Regiment name: {}", r.name);
+            // Zero duplicate same-unit cards differing only by transport vehicle across ALL 18 Regiments!
+            for (ci, ca) in r.cards.iter().enumerate() {
+                for cb in r.cards.iter().skip(ci + 1) {
+                    assert!(
+                        !(ca.unit_type == cb.unit_type && ca.transport_type != cb.transport_type),
+                        "Regiment {} has duplicate unit {} with different vehicles ({} vs {})!",
+                        r.name, UNIT_DEFS[ca.unit_type as usize].code, ca.transport_type, cb.transport_type
+                    );
+                }
+            }
+        }
+        // Starter Regiment (index 0) must have 100% distinct unit types (zero duplicate cards at all!)
+        let mut starter_uts: BTreeSet<u8> = BTreeSet::new();
+        for c in &regs[0].cards {
+            assert!(
+                starter_uts.insert(c.unit_type),
+                "Starter Regiment {} contains duplicate unit {}!",
+                regs[0].name, UNIT_DEFS[c.unit_type as usize].code
+            );
         }
     }
     let tmp_dir = std::env::temp_dir().join("neon_order_test32_empty");

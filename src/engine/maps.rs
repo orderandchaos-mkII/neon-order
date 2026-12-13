@@ -832,8 +832,8 @@ pub const MAPS: [MapSpec; NUM_MAPS] = [
             },
             SectorDef {
                 code: "N", name: "NORTH // TIMBER DEPOT", terrain_tag: "FOREST DEPOT",
-                x_tiles: 120, y_tiles: 46, radius_tiles: 34, vp_weight: 3,
-                poly: &[(84, 14), (166, 14), (170, 72), (86, 72)],
+                x_tiles: 116, y_tiles: 46, radius_tiles: 34, vp_weight: 3,
+                poly: &[(80, 14), (162, 14), (166, 72), (82, 72)],
             },
             SectorDef {
                 code: "B", name: "BRAVO // RUNWAY HUB", terrain_tag: "AIRFIELD APRON",
@@ -842,8 +842,8 @@ pub const MAPS: [MapSpec; NUM_MAPS] = [
             },
             SectorDef {
                 code: "S", name: "SOUTH // CANYON CROSS", terrain_tag: "RIVER CROSSING",
-                x_tiles: 130, y_tiles: 198, radius_tiles: 34, vp_weight: 3,
-                poly: &[(88, 170), (174, 170), (176, 228), (88, 228)],
+                x_tiles: 132, y_tiles: 198, radius_tiles: 34, vp_weight: 3,
+                poly: &[(90, 170), (176, 170), (178, 228), (90, 228)],
             },
             SectorDef {
                 code: "C", name: "CHARLIE // EAST RADAR", terrain_tag: "RADAR SECTOR",
