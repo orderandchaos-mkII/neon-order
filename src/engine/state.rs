@@ -48,6 +48,15 @@ pub struct SimState {
     pub obj_flags: i32,
     pub deploy_ai_done: i32, // bitmask: bit 0 = Blue deploy AI done, bit 1 = Red deploy AI done
 
+    // Active Rogue-AI Factions & WARNO 50-AP Match Battlegroup Pools (zero implicit padding!)
+    pub team_faction: [i32; 2],               // 0=AEGIS, 1=FERRUM-9, 2=CHIMERA
+    pub deck_card_cnt: [i32; 2],              // 0..=MAX_DECK_CARDS active cards per team
+    pub deck_unit: [[u8; MAX_DECK_CARDS]; 2], // card slot -> unit_type (0..NUM_UNIT_TYPES-1)
+    pub deck_trn: [[u8; MAX_DECK_CARDS]; 2],  // card slot -> paired transport unit_type or NO_TRANSPORT (255)
+    pub deck_vet: [[u8; MAX_DECK_CARDS]; 2],  // card slot -> veterancy 0..=3
+    pub deck_rem: [[u8; MAX_DECK_CARDS]; 2],  // live remaining call-in availability per card
+    pub deck_max: [[u8; MAX_DECK_CARDS]; 2],  // initial availability per card
+
     // Destructible terrain + 3-tier elevation + terrain-shaped Control Area masks + O(1) tile->building lookup
     // (57,600 tiles each; divisible by 4, zero implicit padding!)
     pub tile_type: [u8; MAP_TILES],
@@ -88,6 +97,10 @@ pub struct SimState {
     pub u_passenger_cnt: [u8; MAX_UNITS], // active embarked squads inside transport (0..=transport_cap)
     pub u_garrison_slot: [u8; MAX_UNITS], // firing-port slot 0..2 inside garrisoned building
     pub u_stall_ticks: [u8; MAX_UNITS],   // consecutive stalled move ticks (anti-jitter settling!)
+    pub u_radar_off: [u8; MAX_UNITS],     // 1 = Radar AA manually switched OFF ([R] toggle, immune to SEAD!)
+    pub u_sub_depth: [u8; MAX_UNITS],     // 0 = surface, 1..=20 = burrowed subterranean (Mole Drill-APC!)
+    pub u_fire_pos_active: [u8; MAX_UNITS], // 1 = indirect artillery / mortar engaging ground Fire Position!
+    pub u_cb_ping_ttl: [u8; MAX_UNITS],   // >0 = recently fired indirect artillery counter-battery reveal ticks!
 
     pub u_target_bldg: [u16; MAX_UNITS],  // BLDG_NONE (0xFFFF) or 0..479 building to enter/demolish!
     pub u_garrison_bldg: [i16; MAX_UNITS], // -1 outside, 0..479 standing building index
@@ -121,12 +134,15 @@ pub struct SimState {
     pub u_target_y: [i32; MAX_UNITS],
     pub u_jump_start_x: [i32; MAX_UNITS],
     pub u_jump_start_y: [i32; MAX_UNITS],
+    pub u_fire_pos_x: [i32; MAX_UNITS],
+    pub u_fire_pos_y: [i32; MAX_UNITS],
 
     // Projectiles SoA (MAX_PROJ = 1024)
     pub p_active: [u8; MAX_PROJ],
     pub p_team: [u8; MAX_PROJ],
     pub p_dmg_family: [u8; MAX_PROJ],
     pub p_source_type: [u8; MAX_PROJ],
+    pub p_flags: [u8; MAX_PROJ],
     pub p_source_unit: [i16; MAX_PROJ],
     pub p_target_unit: [i16; MAX_PROJ],
     pub p_target_bldg: [i16; MAX_PROJ], // -1 if targeting unit, 0..127 if demolishing building!
@@ -135,12 +151,15 @@ pub struct SimState {
     pub p_suppress: [i16; MAX_PROJ],
     pub p_pen: [i16; MAX_PROJ],
     pub p_ttl: [i16; MAX_PROJ],
+    pub p_splash: [i16; MAX_PROJ],
     pub p_x: [i32; MAX_PROJ],
     pub p_y: [i32; MAX_PROJ],
     pub p_vx: [i32; MAX_PROJ],
     pub p_vy: [i32; MAX_PROJ],
     pub p_start_x: [i32; MAX_PROJ],
     pub p_start_y: [i32; MAX_PROJ],
+    pub p_target_x: [i32; MAX_PROJ],
+    pub p_target_y: [i32; MAX_PROJ],
 
     // Dynamic Smokes SoA (MAX_SMOKES = 64)
     pub s_active: [u8; MAX_SMOKES],
@@ -804,6 +823,12 @@ impl SimState {
         self.winner = -1;
         self.terrain_ver = 1;
         self.deploy_ai_done = 0;
+        self.team_faction = [FACTION_AEGIS as i32, FACTION_FERRUM as i32];
+        self.deck_card_cnt = [0, 0];
+        self.deck_trn[0].fill(NO_TRANSPORT);
+        self.deck_trn[1].fill(NO_TRANSPORT);
+        self.apply_deck(0, &crate::engine::deck::ArmyDeck::starter_deck(FACTION_AEGIS));
+        self.apply_deck(1, &crate::engine::deck::ArmyDeck::starter_deck(FACTION_FERRUM));
         self.tile_zone.fill(-1);
         self.tile_zone_ring.fill(-1);
         self.tile_bldg.fill(BLDG_NONE);
@@ -823,9 +848,53 @@ impl SimState {
         build_map(self);
     }
 
+    #[inline]
+    pub fn team_faction_id(&self, team: u8) -> u8 {
+        let raw = self.team_faction[(team as usize) & 1];
+        if raw >= 0 && (raw as usize) < NUM_LAUNCH_FACTIONS {
+            raw as u8
+        } else {
+            FACTION_AEGIS
+        }
+    }
+
+    pub fn apply_deck(&mut self, team: u8, deck: &crate::engine::deck::ArmyDeck) {
+        let t = (team as usize) & 1;
+        let fac = if (deck.faction as usize) < NUM_LAUNCH_FACTIONS {
+            deck.faction
+        } else {
+            FACTION_AEGIS
+        };
+        self.team_faction[t] = fac as i32;
+        self.deck_unit[t].fill(0);
+        self.deck_trn[t].fill(NO_TRANSPORT);
+        self.deck_vet[t].fill(0);
+        self.deck_rem[t].fill(0);
+        self.deck_max[t].fill(0);
+        let n = deck.cards.len().min(MAX_DECK_CARDS);
+        self.deck_card_cnt[t] = n as i32;
+        for (slot, c) in deck.cards.iter().take(n).enumerate() {
+            let ut = if (c.unit_type as usize) < NUM_UNIT_TYPES { c.unit_type } else { 0 };
+            let vet = c.vet.min(3);
+            let avail = UNIT_DEFS[ut as usize].avail_by_vet[vet as usize].max(1);
+            self.deck_unit[t][slot] = ut;
+            self.deck_trn[t][slot] = c.transport_type;
+            self.deck_vet[t][slot] = vet;
+            self.deck_rem[t][slot] = avail;
+            self.deck_max[t][slot] = avail;
+        }
+    }
+
     pub fn spawn_unit(&mut self, team: u8, unit_type: u8, x_fp: i32, y_fp: i32, vet: u8) -> i16 {
+        let unit_type = if (unit_type as usize) < NUM_UNIT_TYPES { unit_type } else { 0 };
         let def = &UNIT_DEFS[unit_type as usize];
-        let fac = &FACTIONS[(team as usize) & 1];
+        let fac_idx = self.team_faction_id(team) as usize;
+        let fac = &FACTIONS[fac_idx.min(FACTIONS.len() - 1)];
+        let eff_vet = if (def.traits & TRAIT_SPECIAL_FORCES) != 0 {
+            vet.max(2).min(3)
+        } else {
+            vet.min(3)
+        };
         let max_hp = if def.front_armor > 0 {
             (((def.hp as i32) * fac.armor_hp_pct) / 100) as i16
         } else {
@@ -883,7 +952,7 @@ impl SimState {
                 self.u_active[i] = 1;
                 self.u_team[i] = team;
                 self.u_type[i] = unit_type;
-                self.u_vet[i] = vet;
+                self.u_vet[i] = eff_vet;
                 self.u_state[i] = STATE_IDLE;
                 self.u_spotted[i] = 1 << team;
                 self.u_era[i] = def.era;
@@ -893,6 +962,10 @@ impl SimState {
                 self.u_target_bldg[i] = BLDG_NONE;
                 self.u_garrison_slot[i] = 0;
                 self.u_stall_ticks[i] = 0;
+                self.u_radar_off[i] = 0;
+                self.u_sub_depth[i] = 0;
+                self.u_fire_pos_active[i] = 0;
+                self.u_cb_ping_ttl[i] = 0;
                 self.u_garrison_bldg[i] = -1;
                 self.u_passenger[i] = -1;
                 self.u_loaded_in[i] = -1;
@@ -924,6 +997,8 @@ impl SimState {
                 self.u_target_y[i] = sy_fp;
                 self.u_jump_start_x[i] = sx_fp;
                 self.u_jump_start_y[i] = sy_fp;
+                self.u_fire_pos_x[i] = sx_fp;
+                self.u_fire_pos_y[i] = sy_fp;
                 self.unit_alive += 1;
                 return i as i16;
             }

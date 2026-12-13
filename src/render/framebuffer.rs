@@ -3530,7 +3530,7 @@ impl PixelRenderer {
                             let ez = world_elev_z(s, wx, wy);
                             let ut = s.w_unit_type[idx];
                             let team = s.w_team[idx];
-                            let u_zoom = zoom * atlas.units[ut as usize].render_scale;
+                            let u_zoom = zoom * atlas.unit_sheet(ut).render_scale;
                             let wtx = (wx / TILE_PX).clamp(0, MAP_W as i32 - 1) as usize;
                             let wty = (wy / TILE_PX).clamp(0, MAP_H as i32 - 1) as usize;
                             let sunken = s.tile_type[wty * MAP_W + wtx] == TERRAIN_WATER;
@@ -4870,7 +4870,7 @@ impl PixelRenderer {
         let moving = (s.u_vx[i].abs() + s.u_vy[i].abs()) >= 48;
         let firing = s.u_noise_timer[i] > (def.noise_ticks - 8).max(1) || s.u_aim_timer[i] > 0;
         let ghost = if s.u_state[i] == STATE_PHASING { if (tick & 2) != 0 { 185 } else { 115 } } else { 255 };
-        let u_zoom = zoom * atlas.units[ut as usize].render_scale;
+        let u_zoom = zoom * atlas.unit_sheet(ut).render_scale;
 
         let cur_tx = ((wx_f as i32) / TILE_PX).clamp(0, MAP_W as i32 - 1) as usize;
         let cur_ty = ((wy_f as i32) / TILE_PX).clamp(0, MAP_H as i32 - 1) as usize;

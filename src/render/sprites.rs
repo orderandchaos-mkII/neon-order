@@ -975,8 +975,33 @@ impl SpriteAtlas {
     }
 
     #[inline]
+    pub fn unit_sheet(&self, unit_type: u8) -> &UnitSheet {
+        let idx = unit_type as usize;
+        if idx < self.units.len() {
+            &self.units[idx]
+        } else {
+            let def = &UNIT_DEFS[idx.min(NUM_UNIT_TYPES - 1)];
+            let fallback = match def.chassis_kind {
+                CHASSIS_INF_SHIELD => UTYPE_BREACHER,
+                CHASSIS_INF_JETPACK => UTYPE_JETPACK,
+                CHASSIS_INF_PHASE => UTYPE_PHASE,
+                CHASSIS_INF_SNIPER => UTYPE_SNIPER,
+                CHASSIS_AIR_RECON | CHASSIS_AIR_GUNSHIP | CHASSIS_AIR_SEAD | CHASSIS_AIR_SWARM => UTYPE_DRONE,
+                CHASSIS_VEH_EW | CHASSIS_AA_RADAR | CHASSIS_AA_SAM => UTYPE_JAMMER,
+                CHASSIS_VEH_IFV | CHASSIS_VEH_SCOUT | CHASSIS_VEH_HOVER | CHASSIS_VEH_MBT | CHASSIS_VEH_TD | CHASSIS_VEH_FLAME | CHASSIS_ART_MORTAR | CHASSIS_ART_SPH | CHASSIS_ART_MLRS => UTYPE_IFV,
+                CHASSIS_MECH_STRIDER | CHASSIS_MECH_QUAD | CHASSIS_MECH_SPIDER => UTYPE_WALKER,
+                CHASSIS_CMD_MAST | CHASSIS_INF_OVERSEER => UTYPE_COMMAND,
+                CHASSIS_LOG_TRUCK | CHASSIS_LOG_CRANE => UTYPE_SUPPLY,
+                CHASSIS_VEH_APC | CHASSIS_VEH_DRILL => UTYPE_APC,
+                _ => UTYPE_BREACHER,
+            };
+            &self.units[(fallback as usize).min(self.units.len() - 1)]
+        }
+    }
+
+    #[inline]
     pub fn get_body(&self, team: u8, unit_type: u8, heading256: i16, anim: usize) -> &Sprite {
-        let sheet = &self.units[unit_type as usize];
+        let sheet = self.unit_sheet(unit_type);
         let f_cnt = sheet.facings;
         let step = 256 / f_cnt;
         let dir = ((((heading256 as i32) + (step as i32 / 2)) & 255) as usize) / step;
@@ -986,7 +1011,7 @@ impl SpriteAtlas {
 
     #[inline]
     pub fn get_turret(&self, team: u8, unit_type: u8, heading256: i16) -> Option<&Sprite> {
-        let sheet = &self.units[unit_type as usize];
+        let sheet = self.unit_sheet(unit_type);
         let turrets = sheet.turret.as_ref()?;
         let f_cnt = sheet.facings;
         let step = 256 / f_cnt;
@@ -996,11 +1021,12 @@ impl SpriteAtlas {
 
     #[inline]
     pub fn wreck_slot(unit_type: u8) -> Option<usize> {
-        match unit_type {
-            UTYPE_IFV => Some(0),
-            UTYPE_WALKER => Some(1),
-            UTYPE_SUPPLY => Some(2),
-            UTYPE_APC => Some(3),
+        let def = &UNIT_DEFS[(unit_type as usize).min(NUM_UNIT_TYPES - 1)];
+        match def.chassis_kind {
+            CHASSIS_VEH_IFV | CHASSIS_VEH_SCOUT | CHASSIS_VEH_HOVER | CHASSIS_VEH_MBT | CHASSIS_VEH_TD | CHASSIS_VEH_FLAME | CHASSIS_ART_MORTAR | CHASSIS_ART_SPH | CHASSIS_ART_MLRS | CHASSIS_AA_RADAR | CHASSIS_AA_SAM | CHASSIS_VEH_EW => Some(0),
+            CHASSIS_MECH_STRIDER | CHASSIS_MECH_QUAD | CHASSIS_MECH_SPIDER => Some(1),
+            CHASSIS_LOG_TRUCK | CHASSIS_LOG_CRANE => Some(2),
+            CHASSIS_VEH_APC | CHASSIS_VEH_DRILL => Some(3),
             _ => None,
         }
     }

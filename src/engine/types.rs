@@ -136,6 +136,26 @@ pub const TERRAIN_PROPS: [TerrainProps; TERRAIN_COUNT] = [
     TerrainProps { name: "VEHICLE WRECK",       blocks_inf: false, blocks_veh: true,  blocks_walker: true,  blocks_vision: false, optical_height: 0, conceal_mul10: 24, inf_dmg_pct: 58,  speed_inf_pct: 62,  speed_wlk_pct: 0,   speed_whl_pct: 0,   flammability_pct: 20 },
 ];
 
+pub use crate::engine::factions::{
+    FACTION_AEGIS, FACTION_CHIMERA, FACTION_FERRUM, FACTION_META, NUM_FACTIONS_TOTAL,
+    NUM_LAUNCH_FACTIONS, NUM_UNIT_TYPES, UNIT_DEFS,
+};
+
+// WARNO 7-Tab Battlegroup Deck Categories & Activation Point Limits
+pub const NUM_TABS: usize = 7;
+pub const TAB_LOG: u8 = 0;
+pub const TAB_INF: u8 = 1;
+pub const TAB_REC: u8 = 2;
+pub const TAB_ARM: u8 = 3;
+pub const TAB_ART: u8 = 4;
+pub const TAB_AA: u8 = 5;
+pub const TAB_VTL: u8 = 6;
+pub const TAB_NAMES: [&str; NUM_TABS] = ["LOG", "INF", "REC", "ARM", "ART", "AA/EW", "VTL"];
+
+pub const MAX_DECK_AP: u8 = 50;
+pub const MAX_DECK_CARDS: usize = 32; // Divisible by 4 -> zero padding in #[repr(C)] SimState!
+pub const NO_TRANSPORT: u8 = 255;
+
 // Damage families
 pub const DMG_SMALL_ARMS: u8 = 0;
 pub const DMG_AUTOCANNON: u8 = 1;
@@ -144,6 +164,91 @@ pub const DMG_HEAT_AT: u8 = 3;
 pub const DMG_HE_BLAST: u8 = 4;
 pub const DMG_EMP_PHASE: u8 = 5;
 pub const DMG_AA_FLAK: u8 = 6;
+pub const DMG_THERMOBARIC: u8 = 7; // Bypasses cover mitigation, ignites fires, high suppression, near-0 AP!
+pub const DMG_NEURO_TOXIN: u8 = 8; // Flushes garrisoned buildings directly, massive morale shock, 0 vs heavy armor!
+pub const DMG_SEAD_ARM: u8 = 9;    // Anti-radiation homing missile locking active RADAR_AA emitters!
+
+// Target Domain Gating (strict Rock-Paper-Scissors!)
+pub const TARGET_GROUND: u8 = 0; // Ground & surface targets ONLY (cannot shoot flying VTOLs/drones!)
+pub const TARGET_AIR: u8 = 1;    // Airborne targets ONLY (pure SAMs — helpless vs ground!)
+pub const TARGET_BOTH: u8 = 2;   // Both ground & air (Flak autocannons, IFVs, laser point-defense!)
+pub const TARGET_SEAD: u8 = 3;   // Active RADAR_AA emitters ONLY!
+
+// Terrain Mastery / Biome Affinity Tags (displayed on Unit Cards & enforced in sim!)
+pub const AFFINITY_ALL: u8 = 0;
+pub const AFFINITY_WOODS: u8 = 1; // [WDS] +25% woods spd, +35% woods stealth, +20% woods acc, -10% open acc
+pub const AFFINITY_URBAN: u8 = 2; // [URB] +25% urban/bldg dmg & +30% supp, ignores rubble drag
+pub const AFFINITY_OPEN: u8 = 3;  // [OPN] +15% open range/acc, penalized inside woods/rubble
+pub const AFFINITY_AMP: u8 = 4;   // [AMP] Crosses deep water/rivers smoothly (amphibious/wader!)
+pub const AFFINITY_TAGS: [&str; 5] = ["ALL", "WDS", "URB", "OPN", "AMP"];
+
+// WARNO-Inspired Unit Trait Bitmask (`u32`, zero heap overhead!)
+pub const TRAIT_SHOCK: u32          = 1 << 0;  // <=140px: +15% dmg, -15% reload/aim, +20% supp
+pub const TRAIT_RESOLUTE: u32       = 1 << 1;  // -25% supp taken, +50% stress recovery
+pub const TRAIT_SPECIAL_FORCES: u32 = 1 << 2;  // Elite CQB/recon: faster sprint, -20% supp, +optics
+pub const TRAIT_SECURITY: u32       = 1 << 3;  // Stationary optics boosted +25%
+pub const TRAIT_GSR: u32            = 1 << 4;  // Stationary ground radar: +45% optics & pierces foliage
+pub const TRAIT_SNIPER: u32         = 1 << 5;  // Bonus dmg vs CMD & OVERSEER, exceptional stealth
+pub const TRAIT_EXPENDABLE: u32     = 1 << 6;  // +50% supp & -10% acc UNLESS within 160px of OVERSEER!
+pub const TRAIT_OVERSEER: u32       = 1 << 7;  // Military Police aura: cancels EXPENDABLE & boosts stress regen
+pub const TRAIT_FORWARD_DEPLOY: u32 = 1 << 8;  // Forward deployable in PHASE_DEPLOY (36% / 43% belt)
+pub const TRAIT_ERA: u32            = 1 << 9;  // Reactive armor halves/absorbs HEAT/ATGM hits (refillable!)
+pub const TRAIT_STABILIZED: u32     = 1 << 10; // 0% moving accuracy penalty (vs -25% unstabilized!)
+pub const TRAIT_THERMOBARIC: u32    = 1 << 11; // Bypasses cover & ignites persistent fires
+pub const TRAIT_NEURO_TOXIN: u32    = 1 << 12; // Flushes garrisoned infantry & drains cohesion
+pub const TRAIT_TERROR_AURA: u32    = 1 << 13; // Drains morale of enemies within 120px!
+pub const TRAIT_RADAR_AA: u32       = 1 << 14; // Extended AA lock range, toggleable [R], vulnerable to SEAD!
+pub const TRAIT_SEAD: u32           = 1 << 15; // Detects & snipes active RADAR_AA from outside radar range
+pub const TRAIT_EW_JAMMER: u32      = 1 << 16; // Disrupts enemy optics, RoF & artillery scatter
+pub const TRAIT_AMPHIBIOUS: u32     = 1 << 17; // Swims deep water/rivers directly without bridges/fords!
+pub const TRAIT_SALVAGE: u32        = 1 << 18; // Reclaims nearby destroyed wrecks for +REQ & clears lanes!
+pub const TRAIT_AIRBORNE_VTL: u32   = 1 << 19; // Flies over terrain/rivers/buildings
+pub const TRAIT_INDIRECT_ARTY: u32  = 1 << 20; // Indirect arcing fire, min_range, Recon Corrected Shot & CB ping
+pub const TRAIT_SMOKE_ARTY: u32     = 1 << 21; // Fires smoke curtains on impact!
+pub const TRAIT_SUBTERRANEAN: u32   = 1 << 22; // Burrows under open soil/meadow (blocked by concrete/tarmac/water!)
+
+// 24 Dota-2-Distinct 3D SDF Silhouette Chassis Archetypes (`iso_baker.rs`)
+pub const CHASSIS_INF_LINE: u8     = 0;  // 4 slender rifle figures
+pub const CHASSIS_INF_SHIELD: u8   = 1;  // 3-4 broad ballistic riot-shield breachers
+pub const CHASSIS_INF_ATGM: u8     = 2;  // 2-figure prominent shoulder/tripod launcher tube
+pub const CHASSIS_INF_MG: u8       = 3;  // 2-3 figure heavy tripod rotary-MG nest
+pub const CHASSIS_INF_JETPACK: u8  = 4;  // Twin angled V-wing dorsal thruster packs
+pub const CHASSIS_INF_PHASE: u8    = 5;  // Crouched sleek phase-blade stalkers
+pub const CHASSIS_INF_SNIPER: u8   = 6;  // Prone ghillie cloak + extra-long thin rail barrel
+pub const CHASSIS_INF_EXOSUIT: u8  = 7;  // Broad hunched heavy mining-exosuit frames
+pub const CHASSIS_INF_OVERSEER: u8 = 8;  // Squad with elevated floating command/sonic ring-halo
+pub const CHASSIS_CMD_MAST: u8     = 9;  // Tall twin whip-antennas + pulsing CV radar/star mast
+pub const CHASSIS_LOG_TRUCK: u8    = 10; // Flatbed cargo crates & fuel drums (zero barrel)
+pub const CHASSIS_LOG_CRANE: u8    = 11; // Heavy depot hauler / articulated salvage crane boom
+pub const CHASSIS_VEH_APC: u8      = 12; // Boxy 8x8 high-roof troop carrier wedge
+pub const CHASSIS_VEH_IFV: u8      = 13; // Lower hull + offset 30mm autocannon + side ATGM pod
+pub const CHASSIS_VEH_SCOUT: u8    = 14; // Sleek fast armored 4x4/6x6 scout buggy + mast
+pub const CHASSIS_VEH_HOVER: u8    = 15; // Wide low amphibious hover-skirt tank/skiff
+pub const CHASSIS_VEH_MBT: u8      = 16; // Broad tracked main battle tank + long central cannon + ERA
+pub const CHASSIS_VEH_TD: u8       = 17; // Low turretless casemate wedge + oversized rail barrel
+pub const CHASSIS_VEH_FLAME: u8    = 18; // Heavy dozer-blade tank + pressurized napalm fuel tanks
+pub const CHASSIS_VEH_DRILL: u8    = 19; // Iconic conical rotating mining-drill nose APC!
+pub const CHASSIS_MECH_STRIDER: u8 = 20; // Tall bipedal assault strider + independent torso
+pub const CHASSIS_MECH_QUAD: u8    = 21; // Massive 4-legged heavy foundry siege walker
+pub const CHASSIS_MECH_SPIDER: u8  = 22; // Agile insectoid tri-leg stealth hunter-walker
+pub const CHASSIS_ART_MORTAR: u8   = 23; // Open-top armored mortar carrier bay
+pub const CHASSIS_ART_SPH: u8      = 24; // Huge rear-mounted box turret + elevated long howitzer
+pub const CHASSIS_ART_MLRS: u8     = 25; // Unmistakable tilted multi-tube rocket launcher rack!
+pub const CHASSIS_AA_RADAR: u8     = 26; // Elevated curved spinning radar dish + twin/quad upturned guns
+pub const CHASSIS_AA_SAM: u8       = 27; // Quad angled SAM canister tubes (zero radar dish!)
+pub const CHASSIS_VEH_EW: u8       = 28; // Vertical glowing radome/spiral EW jammer mast
+pub const CHASSIS_AIR_RECON: u8    = 29; // Compact ducted VTOL scout drone
+pub const CHASSIS_AIR_GUNSHIP: u8  = 30; // Wide stub-wing rocket-pod attack gunship VTOL
+pub const CHASSIS_AIR_SEAD: u8     = 31; // Sleek delta-wing anti-radiation hunter drone
+pub const CHASSIS_AIR_SWARM: u8    = 32; // Tight V-formation trio of screaming micro killer-drones
+pub const NUM_CHASSIS_KINDS: usize = 33;
+
+// Projectile flags (`SimState::p_flags`)
+pub const PFLAG_INDIRECT: u8  = 1 << 0;
+pub const PFLAG_SMOKE: u8     = 1 << 1;
+pub const PFLAG_SPLASH: u8    = 1 << 2;
+pub const PFLAG_CORRECTED: u8 = 1 << 3;
+pub const PFLAG_SEAD: u8      = 1 << 4;
 
 // Movement classes
 pub const MOVE_INFANTRY: u8 = 0;
@@ -162,12 +267,14 @@ pub const STATE_GARRISONED: u8 = 6;
 pub const STATE_EMBARKED: u8 = 7;
 
 // Order flag bitmask
+pub const FLAG_OVERSEER_BUFF: u8 = 1 << 0; // Active Overseer MP aura suppressing EXPENDABLE penalties!
 pub const FLAG_REVERSE: u8 = 1 << 1;
 pub const FLAG_LEADER_AURA: u8 = 1 << 2;
 pub const FLAG_JAMMED: u8 = 1 << 3;
 pub const FLAG_HIGH_GROUND: u8 = 1 << 4;
 pub const FLAG_ATTACK_BLDG: u8 = 1 << 5;
 pub const FLAG_UNLOAD_AT_DEST: u8 = 1 << 6;
+pub const FLAG_RADAR_OFF: u8 = 1 << 7;     // Radar AA muted ([R]) to evade incoming SEAD missiles!
 
 // Tactical formation shapes (used by CMD_MOVE_FORM & CMD_DEPLOY_PLACE)
 pub const FORM_AUTO: u8 = 0;
@@ -208,14 +315,18 @@ pub enum SpecialKind {
     Strider,
     Command,
     Supply,
+    Subterranean,
 }
 
 #[derive(Clone, Copy)]
 pub struct UnitDef {
     pub id: u8,
+    pub faction: u8,
+    pub tab: u8,
     pub code: &'static str,
     pub name: &'static str,
     pub role: &'static str,
+    pub counterplay: &'static str,
     pub squad_size: u8,
     pub cost: i32,
     pub deploy_tier: u8,
@@ -229,6 +340,7 @@ pub struct UnitDef {
     pub optics: i32,
     pub stealth10: i32,
     pub range_px: i32,
+    pub min_range_px: i32,
     pub dmg_family: u8,
     pub alt_dmg_family: u8,
     pub damage: i16,
@@ -236,6 +348,8 @@ pub struct UnitDef {
     pub pen: i16,
     pub alt_pen: i16,
     pub suppress: i16,
+    pub splash_px: i16,
+    pub scatter_px: i16,
     pub aim_ticks: i16,
     pub reload_ticks: i16,
     pub base_acc: i32,
@@ -251,148 +365,16 @@ pub struct UnitDef {
     pub is_supply: bool,
     pub is_jammer: bool,
     pub transport_cap: u8,
+    pub target_domain: u8,
+    pub terrain_affinity: u8,
+    pub traits: u32,
+    pub chassis_kind: u8,
+    pub max_cards: u8,
+    pub avail_by_vet: [u8; 4],
     pub accent_rgb: u32,
 }
 
-// Re-proportioned to WARNO 128x80 (2048px) battlefield scale!
-// Golden Optics Law: Walker spots covered Inf at ~105px (inside Breacher AT 155px!),
-// while Sniper (7067) / UAV (8834) spot covered Inf at 245-305px!
-pub const UNIT_DEFS: [UnitDef; 11] = [
-    UnitDef {
-        id: 0, code: "BRC", name: "BREACHER SQUAD", role: "GARRISON & CQB",
-        squad_size: 5, cost: 40, deploy_tier: DEPLOY_MAIN, move_class: MOVE_INFANTRY,
-        hp: 100, speed_fp: 225, front_armor: 0, side_armor: 0, rear_armor: 0, era: 0,
-        optics: 3180, stealth10: 20, range_px: 155,
-        dmg_family: DMG_SMALL_ARMS, alt_dmg_family: DMG_HEAT_AT,
-        damage: 11, alt_damage: 25, pen: 2, alt_pen: 9,
-        suppress: 48, aim_ticks: 10, reload_ticks: 18, base_acc: 64, ammo: 60, noise_ticks: 30,
-        special: SpecialKind::Shock, special_cd: 0, special_range_px: 0, special_energy: 0,
-        can_garrison: true, is_air: false, is_command: false, is_supply: false, is_jammer: false,
-        transport_cap: 0, accent_rgb: 0x38bdf8,
-    },
-    UnitDef {
-        id: 1, code: "JMP", name: "VALKYRIE JUMPERS", role: "FWD VAULT [J]",
-        squad_size: 3, cost: 65, deploy_tier: DEPLOY_INFILTRATE, move_class: MOVE_INFANTRY,
-        hp: 80, speed_fp: 270, front_armor: 0, side_armor: 0, rear_armor: 0, era: 0,
-        optics: 3800, stealth10: 18, range_px: 145,
-        dmg_family: DMG_SMALL_ARMS, alt_dmg_family: DMG_HE_BLAST,
-        damage: 14, alt_damage: 22, pen: 3, alt_pen: 5,
-        suppress: 75, aim_ticks: 8, reload_ticks: 15, base_acc: 68, ammo: 48, noise_ticks: 34,
-        special: SpecialKind::Jetpack, special_cd: 120, special_range_px: 235, special_energy: 400,
-        can_garrison: true, is_air: false, is_command: false, is_supply: false, is_jammer: false,
-        transport_cap: 0, accent_rgb: 0xfb923c,
-    },
-    UnitDef {
-        id: 2, code: "PHS", name: "WRAITH PHASE-CELL", role: "FWD BLINK [P]",
-        squad_size: 2, cost: 80, deploy_tier: DEPLOY_INFILTRATE, move_class: MOVE_INFANTRY,
-        hp: 58, speed_fp: 290, front_armor: 0, side_armor: 0, rear_armor: 0, era: 0,
-        optics: 4800, stealth10: 25, range_px: 120,
-        dmg_family: DMG_EMP_PHASE, alt_dmg_family: DMG_HEAT_AT,
-        damage: 18, alt_damage: 36, pen: 12, alt_pen: 15,
-        suppress: 140, aim_ticks: 6, reload_ticks: 16, base_acc: 78, ammo: 32, noise_ticks: 20,
-        special: SpecialKind::Phase, special_cd: 140, special_range_px: 195, special_energy: 450,
-        can_garrison: true, is_air: false, is_command: false, is_supply: false, is_jammer: false,
-        transport_cap: 0, accent_rgb: 0x22d3ee,
-    },
-    UnitDef {
-        id: 3, code: "SNP", name: "GHOST SPOTTERS", role: "RECON SNIPER",
-        squad_size: 2, cost: 50, deploy_tier: DEPLOY_RECON, move_class: MOVE_INFANTRY,
-        hp: 48, speed_fp: 250, front_armor: 0, side_armor: 0, rear_armor: 0, era: 0,
-        optics: 7067, stealth10: 28, range_px: 340,
-        dmg_family: DMG_SMALL_ARMS, alt_dmg_family: DMG_SMALL_ARMS,
-        damage: 28, alt_damage: 28, pen: 4, alt_pen: 4,
-        suppress: 95, aim_ticks: 16, reload_ticks: 34, base_acc: 84, ammo: 30, noise_ticks: 12,
-        special: SpecialKind::Sniper, special_cd: 0, special_range_px: 0, special_energy: 0,
-        can_garrison: true, is_air: false, is_command: false, is_supply: false, is_jammer: false,
-        transport_cap: 0, accent_rgb: 0xa78bfa,
-    },
-    UnitDef {
-        id: 4, code: "UAV", name: "KESTREL DRONE", role: "RECON OPTICS",
-        squad_size: 1, cost: 45, deploy_tier: DEPLOY_RECON, move_class: MOVE_AIR_DRONE,
-        hp: 38, speed_fp: 520, front_armor: 0, side_armor: 0, rear_armor: 0, era: 0,
-        optics: 8834, stealth10: 15, range_px: 195,
-        dmg_family: DMG_SMALL_ARMS, alt_dmg_family: DMG_SMALL_ARMS,
-        damage: 4, alt_damage: 4, pen: 1, alt_pen: 1,
-        suppress: 24, aim_ticks: 8, reload_ticks: 16, base_acc: 70, ammo: 80, noise_ticks: 16,
-        special: SpecialKind::ReconAir, special_cd: 0, special_range_px: 0, special_energy: 0,
-        can_garrison: false, is_air: true, is_command: false, is_supply: false, is_jammer: false,
-        transport_cap: 0, accent_rgb: 0x4ade80,
-    },
-    UnitDef {
-        id: 5, code: "ECM", name: "STATIC EW TEAM", role: "AA FLAK & JAM",
-        squad_size: 2, cost: 55, deploy_tier: DEPLOY_MAIN, move_class: MOVE_INFANTRY,
-        hp: 60, speed_fp: 220, front_armor: 0, side_armor: 0, rear_armor: 0, era: 0,
-        optics: 5300, stealth10: 22, range_px: 265,
-        dmg_family: DMG_AA_FLAK, alt_dmg_family: DMG_EMP_PHASE,
-        damage: 17, alt_damage: 13, pen: 3, alt_pen: 3,
-        suppress: 115, aim_ticks: 9, reload_ticks: 15, base_acc: 74, ammo: 50, noise_ticks: 24,
-        special: SpecialKind::Jammer, special_cd: 0, special_range_px: 0, special_energy: 0,
-        can_garrison: true, is_air: false, is_command: false, is_supply: false, is_jammer: true,
-        transport_cap: 0, accent_rgb: 0xf472b6,
-    },
-    UnitDef {
-        id: 6, code: "IFV", name: "RAZORBACK IFV", role: "SMOKE[G]/DROP[U]",
-        squad_size: 1, cost: 90, deploy_tier: DEPLOY_MAIN, move_class: MOVE_WHEEL,
-        hp: 150, speed_fp: 470, front_armor: 6, side_armor: 3, rear_armor: 2, era: 0,
-        optics: 3180, stealth10: 14, range_px: 255,
-        dmg_family: DMG_AUTOCANNON, alt_dmg_family: DMG_AA_FLAK,
-        damage: 19, alt_damage: 18, pen: 6, alt_pen: 4,
-        suppress: 85, aim_ticks: 9, reload_ticks: 14, base_acc: 66, ammo: 80, noise_ticks: 40,
-        special: SpecialKind::Smoke, special_cd: 150, special_range_px: 150, special_energy: 300,
-        can_garrison: false, is_air: false, is_command: false, is_supply: false, is_jammer: false,
-        transport_cap: 1, accent_rgb: 0xfacc15,
-    },
-    UnitDef {
-        id: 7, code: "MCH", name: "VANGUARD STRIDER", role: "MECH ARMOR+WADE",
-        squad_size: 1, cost: 160, deploy_tier: DEPLOY_MAIN, move_class: MOVE_WALKER,
-        hp: 250, speed_fp: 295, front_armor: 14, side_armor: 7, rear_armor: 3, era: 2,
-        optics: 2473, stealth10: 10, range_px: 315,
-        dmg_family: DMG_KINETIC_AP, alt_dmg_family: DMG_HE_BLAST,
-        damage: 36, alt_damage: 40, pen: 13, alt_pen: 15,
-        suppress: 125, aim_ticks: 14, reload_ticks: 24, base_acc: 70, ammo: 45, noise_ticks: 50,
-        special: SpecialKind::Strider, special_cd: 0, special_range_px: 0, special_energy: 0,
-        can_garrison: false, is_air: false, is_command: false, is_supply: false, is_jammer: false,
-        transport_cap: 0, accent_rgb: 0xef4444,
-    },
-    UnitDef {
-        id: 8, code: "CMD", name: "COMMAND LINK CV", role: "CAP & +1 VET",
-        squad_size: 3, cost: 95, deploy_tier: DEPLOY_MAIN, move_class: MOVE_INFANTRY,
-        hp: 90, speed_fp: 235, front_armor: 0, side_armor: 0, rear_armor: 0, era: 0,
-        optics: 4500, stealth10: 20, range_px: 135,
-        dmg_family: DMG_SMALL_ARMS, alt_dmg_family: DMG_SMALL_ARMS,
-        damage: 9, alt_damage: 9, pen: 2, alt_pen: 2,
-        suppress: 35, aim_ticks: 10, reload_ticks: 18, base_acc: 62, ammo: 40, noise_ticks: 24,
-        special: SpecialKind::Command, special_cd: 0, special_range_px: 0, special_energy: 0,
-        can_garrison: true, is_air: false, is_command: true, is_supply: false, is_jammer: false,
-        transport_cap: 0, accent_rgb: 0xf59e0b,
-    },
-    UnitDef {
-        id: 9, code: "SUP", name: "MULE SUPPLY RIG", role: "AMMO & REPAIR",
-        squad_size: 1, cost: 50, deploy_tier: DEPLOY_MAIN, move_class: MOVE_WHEEL,
-        hp: 75, speed_fp: 390, front_armor: 1, side_armor: 1, rear_armor: 1, era: 0,
-        optics: 1590, stealth10: 12, range_px: 0,
-        dmg_family: DMG_SMALL_ARMS, alt_dmg_family: DMG_SMALL_ARMS,
-        damage: 0, alt_damage: 0, pen: 0, alt_pen: 0,
-        suppress: 0, aim_ticks: 0, reload_ticks: 0, base_acc: 0, ammo: 700, noise_ticks: 0,
-        special: SpecialKind::Supply, special_cd: 0, special_range_px: 0, special_energy: 0,
-        can_garrison: false, is_air: false, is_command: false, is_supply: true, is_jammer: false,
-        transport_cap: 0, accent_rgb: 0x2dd4bf,
-    },
-    UnitDef {
-        id: 10, code: "APC", name: "STRYKER APC", role: "CARRY 2X INF",
-        squad_size: 1, cost: 40, deploy_tier: DEPLOY_MAIN, move_class: MOVE_WHEEL,
-        hp: 115, speed_fp: 500, front_armor: 4, side_armor: 2, rear_armor: 1, era: 0,
-        optics: 2850, stealth10: 14, range_px: 195,
-        dmg_family: DMG_SMALL_ARMS, alt_dmg_family: DMG_SMALL_ARMS,
-        damage: 10, alt_damage: 10, pen: 2, alt_pen: 2,
-        suppress: 52, aim_ticks: 8, reload_ticks: 14, base_acc: 66, ammo: 90, noise_ticks: 30,
-        special: SpecialKind::None, special_cd: 0, special_range_px: 0, special_energy: 0,
-        can_garrison: false, is_air: false, is_command: false, is_supply: false, is_jammer: false,
-        transport_cap: 2, accent_rgb: 0x34d399,
-    },
-];
-
-// Asymmetric Factions (AEGIS CORP vs IRON SYNDICATE)
+// Legacy compatibility wrapper backed by `FACTION_META` (kept so existing faction bonus lookups compile seamlessly)
 #[derive(Clone, Copy)]
 pub struct FactionBonus {
     pub code: &'static str,
@@ -402,9 +384,10 @@ pub struct FactionBonus {
     pub inf_cost_pct: i32,
 }
 
-pub const FACTIONS: [FactionBonus; 2] = [
-    FactionBonus { code: "AEGIS", optics_bonus_pct: 112, energy_regen_add: 1, armor_hp_pct: 100, inf_cost_pct: 100 },
-    FactionBonus { code: "IRON",  optics_bonus_pct: 100, energy_regen_add: 0, armor_hp_pct: 112, inf_cost_pct: 90 },
+pub const FACTIONS: [FactionBonus; 3] = [
+    FactionBonus { code: "AEGIS",   optics_bonus_pct: 108, energy_regen_add: 1, armor_hp_pct: 100, inf_cost_pct: 100 },
+    FactionBonus { code: "FERRUM",  optics_bonus_pct: 100, energy_regen_add: 0, armor_hp_pct: 108, inf_cost_pct: 100 },
+    FactionBonus { code: "CHIMERA", optics_bonus_pct: 105, energy_regen_add: 2, armor_hp_pct: 94,  inf_cost_pct: 100 },
 ];
 
 // Guided Mission Objectives bitmask
@@ -466,6 +449,9 @@ pub const CMD_ATTACK_BLDG: u8 = 13;   // Direct fire / demolish target building 
 pub const CMD_UNLOAD_AT: u8 = 14;     // Transport drives to (x_fp, y_fp) or target_bldg & auto-disembarks!
 pub const CMD_DEPLOY_PLACE: u8 = 15;  // Pre-battle PHASE_DEPLOY formation repositioning inside legal belt!
 pub const CMD_MOVE_FORM: u8 = 16;     // Oriented formation move (facing256 in target_id, shape in (flags>>2)&7)!
+pub const CMD_TOGGLE_RADAR: u8 = 17;  // Toggle active RADAR_AA emitter on/off ([R]) to evade SEAD!
+pub const CMD_SPAWN_CARD: u8 = 18;    // Deploy unit (+ optional paired transport) from deck card slot `unit_type`!
+pub const CMD_FIRE_POS: u8 = 19;      // Ground/indirect artillery fire-position order (flags bit 0 = smoke shell)!
 
 impl Command {
     pub fn move_units(team: u8, unit_ids: Vec<u16>, x_fp: i32, y_fp: i32, flags: u8) -> Self {
@@ -516,6 +502,15 @@ impl Command {
     pub fn move_formation(team: u8, unit_ids: Vec<u16>, x_fp: i32, y_fp: i32, facing256: i16, flags: u8) -> Self {
         Self { op: CMD_MOVE_FORM, team, unit_ids, x_fp, y_fp, flags, target_id: facing256, unit_type: 0, count: 0 }
     }
+    pub fn toggle_radar(team: u8, unit_ids: Vec<u16>) -> Self {
+        Self { op: CMD_TOGGLE_RADAR, team, unit_ids, x_fp: 0, y_fp: 0, flags: 0, target_id: -1, unit_type: 0, count: 0 }
+    }
+    pub fn spawn_card(team: u8, card_slot: u8, x_fp: i32, y_fp: i32) -> Self {
+        Self { op: CMD_SPAWN_CARD, team, unit_ids: Vec::new(), x_fp, y_fp, flags: 0, target_id: -1, unit_type: card_slot, count: 0 }
+    }
+    pub fn fire_pos(team: u8, unit_ids: Vec<u16>, x_fp: i32, y_fp: i32, smoke: bool) -> Self {
+        Self { op: CMD_FIRE_POS, team, unit_ids, x_fp, y_fp, flags: if smoke { 1 } else { 0 }, target_id: -1, unit_type: 0, count: 0 }
+    }
 }
 
 // Visual-only event types (NEVER hashed or snapshotted)
@@ -551,3 +546,5 @@ pub const VEV_UNLOAD: u8 = 11;
 pub const VEV_BLDG_HIT: u8 = 12;
 pub const VEV_GARRISON: u8 = 13;
 pub const VEV_RESUPPLY: u8 = 14;
+pub const VEV_CB_PING: u8 = 15;
+pub const VEV_SALVAGE: u8 = 16;

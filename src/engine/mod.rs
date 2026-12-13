@@ -1,4 +1,6 @@
 pub mod ai;
+pub mod deck;
+pub mod factions;
 pub mod formation;
 pub mod maps;
 pub mod math;
