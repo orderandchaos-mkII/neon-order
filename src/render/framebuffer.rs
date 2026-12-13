@@ -1,0 +1,7150 @@
+// ============================================================================
+// NEON ORDER (Rust) — Dynamic-Resolution Smooth-Zoom 2:1 Isometric Renderer
+//
+// Features:
+//   - Arbitrary dynamic render resolution (AUTO matches window aspect 1:1 with
+//     ZERO stretching, or explicit presets 1024x704 .. 2560x1440 + pixel scale)
+//   - Responsive UiLayout::compute(fb_w, fb_h) supporting narrow tiled panes
+//     through 1080p/1440p/ultrawide without widget overlap or distortion
+//   - Continuous smooth cursor-anchored floating-point zoom (0.28x .. 2.50x)
+//     & inertial frame-rate-independent WASD/Arrow/Edge/MMB camera panning
+//   - 16.16 fixed-point DDA terrain & sprite blitters (zero per-pixel division,
+//     60+ FPS even at native 1920x1080!)
+//   - Built-in [VIDEO] (V) Resolution, Pixel Scale, Aspect Fit & Fullscreen UI
+// ============================================================================
+
+use std::cell::UnsafeCell;
+use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+
+use crate::engine::formation::{plan_deploy_formation, plan_oriented_formation};
+use crate::engine::maps::{deploy_max_x, map_road_splines, MAPS};
+use crate::engine::math::{cos_256, sin_256, FP_SHIFT};
+use crate::engine::replay::{GameSession, SessionMode};
+use crate::engine::sim::Simulation;
+use crate::engine::state::SimState;
+use crate::engine::types::*;
+use crate::render::contours::{build_contested_seam_contours, build_zone_contours, world_elev_z_smooth, CachedContour};
+use crate::render::font::{draw_text, draw_text_centered, draw_text_shadow};
+use crate::render::iso_baker::{OPAQUE_FLAG, SHADOW_FLAG};
+use crate::render::landscape::{patch_rubble_tile_2x, render_continuous_iso_terrain};
+use crate::render::png_io::write_rgb_png;
+use crate::render::smoke_fx::{self, ActiveExplosion};
+use crate::render::sprites::{elev_z_px, tile_hash, Sprite, SpriteAtlas};
+use crate::render::textures::GroundTextureBank;
+
+pub const DEFAULT_FB_W: usize = 1280;
+pub const DEFAULT_FB_H: usize = 720;
+pub const MIN_FB_W: usize = 760;
+pub const MIN_FB_H: usize = 520;
+pub const MAX_FB_W: usize = 2560;
+pub const MAX_FB_H: usize = 1440;
+
+pub const TOP_H: i32 = 28;
+pub const REPLAY_H: i32 = 28;
+pub const DOCK_H: i32 = 72;
+
+// 2:1 Isometric Canvas Constants for 240x240 Square WARNO Battlefield (3840x3840 world px -> true 2:1 landscape diamond!)
+pub const ISO_ORIGIN_X: i32 = WORLD_H_PX; // 3840
+pub const ISO_ORIGIN_Y: i32 = 72;
+pub const ISO_W: usize = (WORLD_W_PX + WORLD_H_PX) as usize; // 7680
+pub const ISO_H: usize = ((WORLD_W_PX + WORLD_H_PX) / 2 + 128) as usize; // 3968
+pub const ISO_W_HI: usize = ISO_W * 2; // 15360 (2x Hi-Res Supersampled Ground!)
+pub const ISO_H_HI: usize = ISO_H * 2; // 7936
+
+pub const MIN_ZOOM: f32 = 0.14;
+pub const MAX_ZOOM: f32 = 2.50;
+
+#[inline(always)]
+pub fn world_to_iso(wx: i32, wy: i32) -> (i32, i32) {
+    ((wx - wy) + ISO_ORIGIN_X, ((wx + wy) >> 1) + ISO_ORIGIN_Y)
+}
+
+#[inline(always)]
+pub fn iso_to_world(ix: i32, iy: i32) -> (i32, i32) {
+    let dx = ix - ISO_ORIGIN_X;
+    let dy = iy - ISO_ORIGIN_Y;
+    let wx = ((dy << 1) + dx) >> 1;
+    let wy = ((dy << 1) - dx) >> 1;
+    (wx, wy)
+}
+
+#[inline(always)]
+pub fn world_elev_z(s: &SimState, wx: i32, wy: i32) -> i32 {
+    let tx = (wx / TILE_PX).clamp(0, MAP_W as i32 - 1) as usize;
+    let ty = (wy / TILE_PX).clamp(0, MAP_H as i32 - 1) as usize;
+    elev_z_px(s.tile_elev[ty * MAP_W + tx])
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Rect {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+impl Rect {
+    pub const fn new(x: i32, y: i32, w: i32, h: i32) -> Self { Self { x, y, w, h } }
+    #[inline]
+    pub fn contains(&self, px: i32, py: i32) -> bool {
+        self.w > 0 && self.h > 0 && px >= self.x && px < self.x + self.w && py >= self.y && py < self.y + self.h
+    }
+}
+
+// ============================================================================
+// Resolution, Aspect-Ratio & Display Settings
+// ============================================================================
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ResolutionPreset {
+    AutoWindow,
+    R1024x704,
+    R1280x720,
+    R1600x900,
+    R1920x1080,
+}
+
+pub const ALL_RES_PRESETS: [ResolutionPreset; 5] = [
+    ResolutionPreset::AutoWindow,
+    ResolutionPreset::R1024x704,
+    ResolutionPreset::R1280x720,
+    ResolutionPreset::R1600x900,
+    ResolutionPreset::R1920x1080,
+];
+
+impl ResolutionPreset {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::AutoWindow => "AUTO (NATIVE)",
+            Self::R1024x704  => "1024 X 704",
+            Self::R1280x720  => "1280 X 720",
+            Self::R1600x900  => "1600 X 900",
+            Self::R1920x1080 => "1920 X 1080",
+        }
+    }
+    pub fn fixed_size(self) -> Option<(usize, usize)> {
+        match self {
+            Self::AutoWindow => None,
+            Self::R1024x704  => Some((1024, 704)),
+            Self::R1280x720  => Some((1280, 720)),
+            Self::R1600x900  => Some((1600, 900)),
+            Self::R1920x1080 => Some((1920, 1080)),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FitMode {
+    AspectFit, // Exact square pixels (letterbox/pillarbox if aspect differs — NEVER stretches!)
+    Integer,   // Crisp integer multiple (1x, 2x, 3x) centered inside window!
+}
+
+impl FitMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::AspectFit => "ASPECT-LOCK",
+            Self::Integer   => "INTEGER PX",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PixelScale {
+    Full,   // 1.0x native pixel sharpness
+    Medium, // 0.75x crisp upscaled pixels (larger UI on 1440p/4K!)
+    Retro,  // 0.5x chunky 2x retro D.O.R.F. pixels (2x larger UI on 4K!)
+}
+
+pub const ALL_PIXEL_SCALES: [PixelScale; 3] = [PixelScale::Full, PixelScale::Medium, PixelScale::Retro];
+
+impl PixelScale {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Full   => "1.0X SHARP",
+            Self::Medium => "0.75X BIG UI",
+            Self::Retro  => "0.5X RETRO 2X",
+        }
+    }
+    pub fn factor(self) -> f32 {
+        match self {
+            Self::Full   => 1.0,
+            Self::Medium => 0.75,
+            Self::Retro  => 0.5,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct DisplaySettings {
+    pub preset: ResolutionPreset,
+    pub fit_mode: FitMode,
+    pub pixel_scale: PixelScale,
+    pub fullscreen: bool,
+    pub edge_pan: bool,
+    pub win_w: usize,
+    pub win_h: usize,
+}
+
+impl Default for DisplaySettings {
+    fn default() -> Self {
+        Self {
+            preset: ResolutionPreset::AutoWindow,
+            fit_mode: FitMode::AspectFit,
+            pixel_scale: PixelScale::Full,
+            fullscreen: false,
+            edge_pan: false,
+            win_w: DEFAULT_FB_W,
+            win_h: DEFAULT_FB_H,
+        }
+    }
+}
+
+impl DisplaySettings {
+    /// Compute the exact internal render buffer size `(fb_w, fb_h)` for the current window & preset.
+    pub fn target_fb_size(&self) -> (usize, usize) {
+        if let Some((fw, fh)) = self.preset.fixed_size() {
+            return (fw, fh);
+        }
+        let s = self.pixel_scale.factor();
+        let w = ((self.win_w as f32) * s).round() as usize;
+        let h = ((self.win_h as f32) * s).round() as usize;
+        // Clamp safely while preserving window aspect ratio when above MIN_FB_W/H!
+        let mut rw = w.clamp(MIN_FB_W, MAX_FB_W);
+        let mut rh = h.clamp(MIN_FB_H, MAX_FB_H);
+        // Keep even dimensions for crisp pixel alignment
+        rw &= !1;
+        rh &= !1;
+        (rw.max(MIN_FB_W), rh.max(MIN_FB_H))
+    }
+
+    /// Compute exact aspect-preserving presentation rect `(dst_x, dst_y, dst_w, dst_h)` inside window.
+    /// Guarantees ZERO non-uniform stretching at ANY window aspect ratio!
+    pub fn present_rect(&self, fb_w: usize, fb_h: usize) -> (usize, usize, usize, usize) {
+        let ww = self.win_w.max(1);
+        let wh = self.win_h.max(1);
+        let fw = fb_w.max(1);
+        let fh = fb_h.max(1);
+
+        if ww == fw && wh == fh {
+            return (0, 0, ww, wh);
+        }
+
+        match self.fit_mode {
+            FitMode::Integer => {
+                let k = (ww / fw).min(wh / fh);
+                if k >= 1 {
+                    let dw = fw * k;
+                    let dh = fh * k;
+                    return ((ww - dw) / 2, (wh - dh) / 2, dw, dh);
+                }
+                // Window smaller than internal fb -> fall back to exact aspect-lock shrink!
+                Self::aspect_fit(ww, wh, fw, fh)
+            }
+            FitMode::AspectFit => Self::aspect_fit(ww, wh, fw, fh),
+        }
+    }
+
+    fn aspect_fit(ww: usize, wh: usize, fw: usize, fh: usize) -> (usize, usize, usize, usize) {
+        let sx = (ww as f64) / (fw as f64);
+        let sy = (wh as f64) / (fh as f64);
+        let scale = sx.min(sy);
+        let dw = (((fw as f64) * scale).round() as usize).clamp(1, ww);
+        let dh = (((fh as f64) * scale).round() as usize).clamp(1, wh);
+        ((ww - dw) / 2, (wh - dh) / 2, dw, dh)
+    }
+
+    /// Convert raw physical window pixel `(wx, wy)` to exact framebuffer `(fx, fy)` using `present_rect`.
+    pub fn window_to_fb(&self, wx: f64, wy: f64, fb_w: usize, fb_h: usize) -> (i32, i32) {
+        let (dx, dy, dw, dh) = self.present_rect(fb_w, fb_h);
+        let rx = ((wx - dx as f64) / (dw.max(1) as f64)).clamp(0.0, 0.9999);
+        let ry = ((wy - dy as f64) / (dh.max(1) as f64)).clamp(0.0, 0.9999);
+        ((rx * fb_w as f64) as i32, (ry * fb_h as f64) as i32)
+    }
+}
+
+// ============================================================================
+// Dynamic Responsive UI Layout (adapts cleanly from 760px to 2560px!)
+// ============================================================================
+
+#[derive(Clone, Copy)]
+pub struct UiLayout {
+    pub fb_w: i32,
+    pub fb_h: i32,
+    pub map_y0: i32,
+    pub map_y1: i32,
+    pub view_w: i32,
+    pub view_h: i32,
+    pub replay_y0: i32,
+    pub replay_y1: i32,
+    pub dock_y0: i32,
+
+    // Replay / Utility bar buttons
+    pub btn_pause: Rect,
+    pub btn_replay: Rect,
+    pub btn_speed: Rect,
+    pub tick_text_x: i32,
+    pub scrub_rect: Rect,
+    pub btn_ai: Rect,
+    pub btn_rollback: Rect,
+    pub btn_verify: Rect,
+    pub btn_stress: Rect,
+    pub btn_los: Rect,
+    pub btn_fog: Rect,
+    pub btn_music: Rect,
+    pub btn_mute: Rect,
+    pub btn_keys: Rect,
+    pub btn_video: Rect,
+    pub btn_save: Rect,
+    pub btn_load: Rect,
+    pub btn_menu: Rect,
+
+    // Bottom Dock boxes
+    pub inspector_rect: Rect,
+    pub deck_rect: Rect,
+    pub deck_btns: [Rect; 11],
+    pub btn_formation: Rect,
+    pub controls_rect: Rect, // w == 0 if narrow tiled pane (< 1060px)
+    pub minimap_rect: Rect,
+
+    // Live Squad Control Group pills along bottom-left of viewport (updated each frame!)
+    pub group_pills: [Rect; 10],
+
+    // Dynamic centered overlays
+    pub btn_launch_battle: Rect,
+    pub launch_card: Rect,
+    pub launch_map_tabs: [Rect; 3],
+    pub launch_modes: [Rect; 4],
+    pub launch_btn_video: Rect,
+    pub launch_btn_keys: Rect,
+
+    // [VIDEO] Settings modal rects
+    pub video_card: Rect,
+    pub video_res_btns: [Rect; 5],
+    pub video_scale_btns: [Rect; 3],
+    pub video_fit_btns: [Rect; 2],
+    pub video_fullscreen_btn: Rect,
+    pub video_edgepan_btn: Rect,
+    pub video_close_btn: Rect,
+
+    // [KEYS] Keyboard & Mouse Controls Reference overlay
+    pub keys_card: Rect,
+    pub keys_close_btn: Rect,
+
+    // Victory / Defeat End-Game Overlay
+    pub end_card: Rect,
+    pub btn_end_replay: Rect,
+    pub btn_end_rematch: Rect,
+    pub btn_end_menu: Rect,
+}
+
+impl UiLayout {
+    pub fn compute(fb_w: usize, fb_h: usize) -> Self {
+        let w = fb_w as i32;
+        let h = fb_h as i32;
+        let dock_y0 = h - DOCK_H;
+        let replay_y1 = dock_y0;
+        let replay_y0 = replay_y1 - REPLAY_H;
+        let map_y0 = TOP_H;
+        let map_y1 = replay_y0;
+        let view_w = w;
+        let view_h = (map_y1 - map_y0).max(120);
+
+        // Replay bar: Left fixed controls, Right fixed controls, Flexible scrubber in between!
+        let by = replay_y0 + 4;
+        let btn_pause  = Rect::new(6, by, 48, 20);
+        let btn_replay = Rect::new(58, by, 48, 20);
+        let btn_speed  = Rect::new(110, by, 26, 20);
+        let tick_text_x = 140;
+
+        // Pack right-side utility buttons cleanly right-to-left (compact mode below 960px!)
+        let compact = w < 960;
+        let btn_gap = if compact { 2 } else { 3 };
+        let mut rx = w - 6;
+        let mut rbtn = |bw: i32| -> Rect {
+            rx -= bw;
+            let r = Rect::new(rx, by, bw, 20);
+            rx -= btn_gap;
+            r
+        };
+        let btn_menu     = rbtn(if compact { 32 } else { 38 });
+        let btn_video    = rbtn(if compact { 32 } else { 40 });
+        let btn_keys     = rbtn(if compact { 34 } else { 38 });
+        let btn_load     = rbtn(if compact { 32 } else { 36 });
+        let btn_save     = rbtn(if compact { 32 } else { 36 });
+        let btn_mute     = rbtn(if compact { 30 } else { 34 });
+        let btn_music    = rbtn(if compact { 30 } else { 38 });
+        let btn_fog      = rbtn(if compact { 28 } else { 34 });
+        let btn_los      = rbtn(if compact { 28 } else { 34 });
+        let btn_stress   = rbtn(if compact { 30 } else { 34 });
+        let btn_verify   = rbtn(if compact { 32 } else { 40 });
+        let btn_rollback = rbtn(if compact { 32 } else { 40 });
+        let btn_ai       = rbtn(if compact { 36 } else { 42 });
+
+        let scrub_x = 194;
+        let scrub_w = (rx - scrub_x - 4).max(40);
+        let scrub_rect = Rect::new(scrub_x, by, scrub_w, 20);
+
+        // Bottom Dock responsive 4-box layout
+        let dy = dock_y0 + 4;
+        let dh = DOCK_H - 8;
+        let mini_w = 132;
+        let minimap_rect = Rect::new(w - mini_w - 6, dy, mini_w, dh);
+
+        let show_ctrl = w >= 1060;
+        let ctrl_w = if show_ctrl { 164.min((w - 890).max(132)) } else { 0 };
+        let controls_rect = if show_ctrl {
+            Rect::new(minimap_rect.x - ctrl_w - 4, dy, ctrl_w, dh)
+        } else {
+            Rect::new(0, 0, 0, 0)
+        };
+
+        let right_edge = if show_ctrl { controls_rect.x - 4 } else { minimap_rect.x - 4 };
+        let insp_w = if w >= 1160 { 236 } else if w >= 920 { 204 } else { 176 };
+        let inspector_rect = Rect::new(6, dy, insp_w, dh);
+
+        let deck_x = inspector_rect.x + inspector_rect.w + 4;
+        let deck_w = (right_edge - deck_x).max(360);
+        let deck_rect = Rect::new(deck_x, dy, deck_w, dh);
+
+        // 6x2 tactical deck grid: 11 unit cards (incl. APC!) + 12th slot [T] Formation selector!
+        let card_gap = if deck_w >= 540 { 4 } else { 3 };
+        let card_w = ((deck_w - 8 - card_gap * 5) / 6).clamp(58, 118);
+        let total_cards_w = card_w * 6 + card_gap * 5;
+        let card_x0 = deck_x + (deck_w - total_cards_w) / 2;
+        let mut deck_btns = [Rect::new(0, 0, 0, 0); 11];
+        for i in 0..11 {
+            let col = (i % 6) as i32;
+            let row = (i / 6) as i32;
+            deck_btns[i] = Rect::new(card_x0 + col * (card_w + card_gap), dy + 6 + row * 28, card_w, 25);
+        }
+        let btn_formation = Rect::new(card_x0 + 5 * (card_w + card_gap), dy + 6 + 28, card_w, 25);
+        let group_pills = [Rect::new(0, 0, 0, 0); 10];
+
+        // Pre-game Deploy Launch button centered top of viewport
+        let btn_launch_battle = Rect::new((w - 376).max(16) / 2, map_y0 + 10, 376.min(w - 16), 28);
+
+        // Launch Overlay centered dynamically inside viewport!
+        let lcw = 660.min(w - 24);
+        let lch = 356.min(view_h - 16);
+        let lcx = (w - lcw) / 2;
+        let lcy = map_y0 + (view_h - lch) / 2;
+        let launch_card = Rect::new(lcx, lcy, lcw, lch);
+
+        let tab_w = (lcw - 56) / 3;
+        let launch_map_tabs = [
+            Rect::new(lcx + 20, lcy + 70, tab_w, 32),
+            Rect::new(lcx + 28 + tab_w, lcy + 70, tab_w, 32),
+            Rect::new(lcx + 36 + tab_w * 2, lcy + 70, tab_w, 32),
+        ];
+        let mw = (lcw - 52) / 2;
+        let mh = 82.min((lch - 170) / 2).max(60);
+        let launch_modes = [
+            Rect::new(lcx + 20, lcy + 112, mw, mh),
+            Rect::new(lcx + 32 + mw, lcy + 112, mw, mh),
+            Rect::new(lcx + 20, lcy + 120 + mh, mw, mh),
+            Rect::new(lcx + 32 + mw, lcy + 120 + mh, mw, mh),
+        ];
+        let launch_btn_video = Rect::new(lcx + lcw - 140, lcy + 14, 120, 22);
+        let launch_btn_keys  = Rect::new(lcx + lcw - 228, lcy + 14, 82, 22);
+
+        // [VIDEO] Display & Resolution Modal centered cleanly!
+        let vcw = 540.min(w - 24);
+        let vch = 296.min(view_h - 16);
+        let vcx = (w - vcw) / 2;
+        let vcy = map_y0 + (view_h - vch) / 2;
+        let video_card = Rect::new(vcx, vcy, vcw, vch);
+
+        let rbw = (vcw - 48 - 16) / 5;
+        let mut video_res_btns = [Rect::new(0, 0, 0, 0); 5];
+        for i in 0..5 {
+            video_res_btns[i] = Rect::new(vcx + 20 + (i as i32) * (rbw + 5), vcy + 78, rbw, 26);
+        }
+        let sbw = (vcw - 48 - 10) / 3;
+        let mut video_scale_btns = [Rect::new(0, 0, 0, 0); 3];
+        for i in 0..3 {
+            video_scale_btns[i] = Rect::new(vcx + 20 + (i as i32) * (sbw + 5), vcy + 132, sbw, 26);
+        }
+        let fbw = (vcw - 48 - 15) / 4;
+        let video_fit_btns = [
+            Rect::new(vcx + 20, vcy + 186, fbw, 26),
+            Rect::new(vcx + 25 + fbw, vcy + 186, fbw, 26),
+        ];
+        let video_fullscreen_btn = Rect::new(vcx + 30 + fbw * 2, vcy + 186, fbw, 26);
+        let video_edgepan_btn    = Rect::new(vcx + 35 + fbw * 3, vcy + 186, fbw, 26);
+        let video_close_btn      = Rect::new(vcx + (vcw - 140) / 2, vcy + vch - 38, 140, 26);
+
+        // [KEYS] Keyboard & Mouse Reference Overlay centered cleanly!
+        let kcw = 684.min(w - 24);
+        let kch = 358.min(view_h - 16);
+        let kcx = (w - kcw) / 2;
+        let kcy = map_y0 + (view_h - kch) / 2;
+        let keys_card = Rect::new(kcx, kcy, kcw, kch);
+        let keys_close_btn = Rect::new(kcx + (kcw - 156) / 2, kcy + kch - 34, 156, 24);
+
+        // Victory / Defeat End-Game Card centered cleanly!
+        let ecw = 508.min(w - 24);
+        let ech = 264.min(view_h - 16);
+        let ecx = (w - ecw) / 2;
+        let ecy = map_y0 + (view_h - ech) / 2;
+        let end_card = Rect::new(ecx, ecy, ecw, ech);
+        let ebw = (ecw - 48 - 16) / 3;
+        let btn_end_replay  = Rect::new(ecx + 24, ecy + ech - 38, ebw, 26);
+        let btn_end_rematch = Rect::new(ecx + 32 + ebw, ecy + ech - 38, ebw, 26);
+        let btn_end_menu    = Rect::new(ecx + 40 + ebw * 2, ecy + ech - 38, ebw, 26);
+
+        Self {
+            fb_w: w, fb_h: h, map_y0, map_y1, view_w, view_h, replay_y0, replay_y1, dock_y0,
+            btn_pause, btn_replay, btn_speed, tick_text_x, scrub_rect,
+            btn_ai, btn_rollback, btn_verify, btn_stress, btn_los, btn_fog,
+            btn_music, btn_mute, btn_keys, btn_video, btn_save, btn_load, btn_menu,
+            inspector_rect, deck_rect, deck_btns, btn_formation, controls_rect, minimap_rect,
+            group_pills,
+            btn_launch_battle, launch_card, launch_map_tabs, launch_modes, launch_btn_video, launch_btn_keys,
+            video_card, video_res_btns, video_scale_btns, video_fit_btns,
+            video_fullscreen_btn, video_edgepan_btn, video_close_btn,
+            keys_card, keys_close_btn,
+            end_card, btn_end_replay, btn_end_rematch, btn_end_menu,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum AbilityMode {
+    None,
+    AttackMove,
+    Jetpack,
+    Phase,
+    Smoke,
+    Load,
+    UnloadAt,
+    Spawn(u8),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct RmbFormationPreview {
+    pub anchor_wx: i32,
+    pub anchor_wy: i32,
+    pub cur_wx: i32,
+    pub cur_wy: i32,
+    pub start_fb_x: i32,
+    pub start_fb_y: i32,
+    pub facing256: i16,
+    pub dragged: bool,
+    pub queue_order: bool,
+}
+
+pub fn formation_label(shape: u8) -> &'static str {
+    match shape {
+        FORM_LINE => "LINE",
+        FORM_WEDGE => "WEDGE",
+        FORM_COLUMN => "COL",
+        FORM_SPREAD => "SPREAD",
+        FORM_PRESERVE => "KEEP",
+        _ => "AUTO",
+    }
+}
+
+pub fn next_formation(shape: u8) -> u8 {
+    match shape {
+        FORM_PRESERVE => FORM_LINE,
+        FORM_LINE => FORM_WEDGE,
+        FORM_WEDGE => FORM_COLUMN,
+        FORM_COLUMN => FORM_SPREAD,
+        _ => FORM_PRESERVE,
+    }
+}
+
+struct Particle {
+    wx: f32, wy: f32, wz: f32,
+    vwx: f32, vwy: f32, vwz: f32,
+    r: f32, col: u32, life: i32, max_life: i32, ring: bool,
+}
+struct Beam {
+    wx0: i32, wy0: i32, wz0: i32,
+    wx1: i32, wy1: i32, wz1: i32,
+    col: u32, life: i32, max_life: i32,
+}
+struct FloatTxt {
+    wx: i32, wy: i32, wz: f32, text: &'static str, col: u32, life: i32,
+}
+
+#[derive(Clone, Copy)]
+struct RibbonStyle {
+    core_r: f32,
+    core_aa: f32,
+    core_alpha: u32,
+    outer_dark_r: f32,
+    outer_dark_alpha: u32,
+    inner_glow_w: f32,
+    inner_glow_alpha: u32,
+    outer_col_r: f32,
+    outer_col: u32,
+    outer_col_alpha: u32,
+    inner_col_override: Option<u32>,
+    dash_period: f32,
+    dash_duty: f32,
+}
+
+#[derive(Clone, Copy)]
+enum RenderKind {
+    Prop { sx: i16, sy: i16, prop_idx: u8, alpha: u8 },
+    Building { sx: i16, sy: i16, prop_slot: u16, alpha: u8 },
+    Unit { idx: u16 },
+    Wreck { idx: u16 },
+    Fire { idx: u16 },
+}
+
+#[derive(Clone, Copy)]
+struct DepthItem {
+    depth: i32,
+    y_min: i16,
+    y_max: i16,
+    kind: RenderKind,
+}
+
+const FOV_RAYS: usize = 128;
+
+#[derive(Clone, Copy)]
+struct FovRayCache {
+    unit_id: usize,
+    map_id: i32,
+    is_air: bool,
+    ox: i32,
+    oy: i32,
+    base_ez: i32,
+    obs_el: u8,
+    obs_bldg: i16,
+    max_r: i32,
+    terrain_ver: i32,
+    smoke_alive: i32,
+    smoke_hash: u64,
+    vis_r: i32,
+    eff_rng: i32,
+    cov_r: i32,
+    facing_256: i32,
+    origin_fb: (i32, i32),
+    clear_d: [i32; FOV_RAYS],
+    fov_pts: [(i32, i32); FOV_RAYS],
+    rng_pts: [(i32, i32); FOV_RAYS],
+    clr_rng_pts: [(i32, i32); FOV_RAYS],
+    in_cone: [bool; FOV_RAYS],
+}
+
+#[derive(Clone, Copy)]
+struct AlphaTri {
+    p0: (i32, i32),
+    p1: (i32, i32),
+    p2: (i32, i32),
+    col: u32,
+    alpha: u32,
+    y_min: i16,
+    y_max: i16,
+}
+
+#[derive(Clone, Copy)]
+struct PreparedRibbonStyle {
+    core_r: f32,
+    core_outer: f32,
+    core_alpha_f: f32,
+    inv_core_aa: f32,
+    outer_dark_r: f32,
+    outer_dark_alpha_f: f32,
+    inv_dark_r: f32,
+    inner_glow_w: f32,
+    inner_glow_alpha_f: f32,
+    inv_inner_w: f32,
+    outer_col_r: f32,
+    outer_col: u32,
+    outer_col_alpha_f: f32,
+    inv_outer_c: f32,
+    pos_reach: f32,
+    neg_reach: f32,
+    pos_reach_sq: f32,
+    neg_reach_sq: f32,
+    max_reach: f32,
+    use_dash: bool,
+    dash_period: f32,
+    inv_dash_period: f32,
+    dash_on_len: f32,
+}
+
+impl PreparedRibbonStyle {
+    fn from_style(s: RibbonStyle) -> Self {
+        let core_outer = s.core_r + s.core_aa;
+        let pos_reach = core_outer.max(s.inner_glow_w);
+        let neg_reach = core_outer.max(s.outer_dark_r).max(s.outer_col_r);
+        let max_reach = pos_reach.max(neg_reach);
+        let use_dash = s.dash_period > 2.0;
+        Self {
+            core_r: s.core_r,
+            core_outer,
+            core_alpha_f: s.core_alpha as f32,
+            inv_core_aa: if s.core_aa > 1e-4 { 1.0 / s.core_aa } else { 1.0 },
+            outer_dark_r: s.outer_dark_r,
+            outer_dark_alpha_f: s.outer_dark_alpha as f32,
+            inv_dark_r: if s.outer_dark_r > 1e-4 { 1.0 / s.outer_dark_r } else { 0.0 },
+            inner_glow_w: s.inner_glow_w,
+            inner_glow_alpha_f: s.inner_glow_alpha as f32,
+            inv_inner_w: if s.inner_glow_w > 1e-4 { 1.0 / s.inner_glow_w } else { 0.0 },
+            outer_col_r: s.outer_col_r,
+            outer_col: s.outer_col,
+            outer_col_alpha_f: s.outer_col_alpha as f32,
+            inv_outer_c: if s.outer_col_r > 1e-4 { 1.0 / s.outer_col_r } else { 0.0 },
+            pos_reach,
+            neg_reach,
+            pos_reach_sq: pos_reach * pos_reach,
+            neg_reach_sq: neg_reach * neg_reach,
+            max_reach,
+            use_dash,
+            dash_period: s.dash_period,
+            inv_dash_period: if use_dash { 1.0 / s.dash_period } else { 0.0 },
+            dash_on_len: s.dash_period * s.dash_duty,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PreparedRibbonSeg {
+    x0: f32,
+    y0: f32,
+    dx: f32,
+    dy: f32,
+    len: f32,
+    tx: f32,
+    ty: f32,
+    arc0: f32,
+    m0x: f32,
+    m0y: f32,
+    m1x: f32,
+    m1y: f32,
+    has_prev: bool,
+    has_next: bool,
+    core_col: u32,
+    inner_col: u32,
+    style_idx: u8,
+    y_min: i16,
+    y_max: i16,
+}
+
+#[derive(Default)]
+struct RibbonScratch {
+    seg_dx: Vec<f32>,
+    seg_dy: Vec<f32>,
+    seg_len: Vec<f32>,
+    seg_tx: Vec<f32>,
+    seg_ty: Vec<f32>,
+    seg_arc0: Vec<f32>,
+    bisectors: Vec<(f32, f32)>,
+    prepared: Vec<PreparedRibbonSeg>,
+}
+
+// ============================================================================
+// Persistent Zero-Dependency Work-Stealing Worker Thread Pool
+// Eliminates ~400us/frame OS pthread spawn/join overhead & balances dense
+// combat strips dynamically across all CPU cores!
+// ============================================================================
+
+struct JobDesc {
+    trampoline: fn(*const (), usize),
+    data: *const (),
+    n_jobs: usize,
+}
+
+struct PoolShared {
+    job: UnsafeCell<JobDesc>,
+    next_job: AtomicUsize,
+    epoch: AtomicUsize,
+    done_count: AtomicUsize,
+    sleep_mtx: Mutex<usize>,
+    wake_cv: Condvar,
+    done_mtx: Mutex<()>,
+    done_cv: Condvar,
+}
+
+// SAFETY: `job` is written exclusively under `RenderPool::dispatch_lock` while all workers
+// are quiescent (`done_count == n_workers` from the previous epoch). Workers read `job`
+// strictly after acquiring a new `epoch` and finish all reads before releasing `done_count`.
+unsafe impl Sync for PoolShared {}
+unsafe impl Send for PoolShared {}
+
+struct RenderPool {
+    n_workers: usize,
+    dispatch_lock: Mutex<()>,
+    shared: Arc<PoolShared>,
+}
+
+impl RenderPool {
+    fn global() -> &'static Self {
+        static POOL: OnceLock<RenderPool> = OnceLock::new();
+        POOL.get_or_init(RenderPool::new)
+    }
+
+    fn new() -> Self {
+        let total = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4)
+            .clamp(1, 8);
+        let n_workers = total.saturating_sub(1);
+        let shared = Arc::new(PoolShared {
+            job: UnsafeCell::new(JobDesc {
+                trampoline: |_, _| {},
+                data: std::ptr::null(),
+                n_jobs: 0,
+            }),
+            next_job: AtomicUsize::new(0),
+            epoch: AtomicUsize::new(0),
+            done_count: AtomicUsize::new(n_workers),
+            sleep_mtx: Mutex::new(0),
+            wake_cv: Condvar::new(),
+            done_mtx: Mutex::new(()),
+            done_cv: Condvar::new(),
+        });
+
+        for wi in 0..n_workers {
+            let sh = Arc::clone(&shared);
+            let _ = std::thread::Builder::new()
+                .name(format!("neon-rnd-{}", wi))
+                .spawn(move || {
+                    let mut my_epoch = 0usize;
+                    loop {
+                        // Brief hybrid spin for ultra-low inter-pass latency (~1-2us) during active frames,
+                        // then park cleanly on Condvar (0% idle CPU between frames!).
+                        let mut cur_ep = sh.epoch.load(Ordering::Acquire);
+                        if cur_ep == my_epoch {
+                            for _ in 0..250 {
+                                std::hint::spin_loop();
+                                cur_ep = sh.epoch.load(Ordering::Acquire);
+                                if cur_ep != my_epoch {
+                                    break;
+                                }
+                            }
+                        }
+                        if cur_ep == my_epoch {
+                            let mut g = sh.sleep_mtx.lock().unwrap_or_else(|e| e.into_inner());
+                            while *g == my_epoch {
+                                g = sh.wake_cv.wait(g).unwrap_or_else(|e| e.into_inner());
+                            }
+                            cur_ep = sh.epoch.load(Ordering::Acquire);
+                        }
+                        my_epoch = cur_ep;
+
+                        let (trampoline, data, n_jobs) = unsafe {
+                            let j = &*sh.job.get();
+                            (j.trampoline, j.data, j.n_jobs)
+                        };
+                        loop {
+                            let idx = sh.next_job.fetch_add(1, Ordering::Relaxed);
+                            if idx >= n_jobs {
+                                break;
+                            }
+                            trampoline(data, idx);
+                        }
+                        let prev = sh.done_count.fetch_add(1, Ordering::AcqRel);
+                        if prev + 1 == n_workers {
+                            let _dg = sh.done_mtx.lock().unwrap_or_else(|e| e.into_inner());
+                            sh.done_cv.notify_one();
+                        }
+                    }
+                });
+        }
+
+        Self {
+            n_workers,
+            dispatch_lock: Mutex::new(()),
+            shared,
+        }
+    }
+
+    fn parallel_for<F>(&self, n_jobs: usize, f: F)
+    where
+        F: Fn(usize) + Sync,
+    {
+        if n_jobs <= 1 || self.n_workers == 0 {
+            for i in 0..n_jobs {
+                f(i);
+            }
+            return;
+        }
+        // If another thread (e.g., concurrent cargo test) currently holds the pool, execute inline!
+        let Ok(_guard) = self.dispatch_lock.try_lock() else {
+            for i in 0..n_jobs {
+                f(i);
+            }
+            return;
+        };
+
+        fn call_fn<F: Fn(usize) + Sync>(ptr: *const (), idx: usize) {
+            unsafe { (&*(ptr as *const F))(idx) }
+        }
+
+        let sh = &self.shared;
+        unsafe {
+            *sh.job.get() = JobDesc {
+                trampoline: call_fn::<F>,
+                data: (&f as *const F) as *const (),
+                n_jobs,
+            };
+        }
+        sh.next_job.store(0, Ordering::Relaxed);
+        sh.done_count.store(0, Ordering::Relaxed);
+
+        {
+            let mut g = sh.sleep_mtx.lock().unwrap_or_else(|e| e.into_inner());
+            let next_ep = g.wrapping_add(1);
+            *g = next_ep;
+            sh.epoch.store(next_ep, Ordering::Release);
+            sh.wake_cv.notify_all();
+        }
+
+        // Main thread participates in dynamic work-stealing!
+        loop {
+            let idx = sh.next_job.fetch_add(1, Ordering::Relaxed);
+            if idx >= n_jobs {
+                break;
+            }
+            f(idx);
+        }
+
+        // Wait for all workers to finish before releasing stack borrow of `f`
+        let nw = self.n_workers;
+        for _ in 0..800 {
+            if sh.done_count.load(Ordering::Acquire) == nw {
+                return;
+            }
+            std::hint::spin_loop();
+        }
+        let mut dg = sh.done_mtx.lock().unwrap_or_else(|e| e.into_inner());
+        while sh.done_count.load(Ordering::Acquire) < nw {
+            dg = sh.done_cv.wait(dg).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+}
+
+/// Execute `f(strip_slice, strip_y0, strip_y1)` in parallel over disjoint horizontal framebuffer
+/// strips using dynamic work-stealing across persistent worker threads.
+/// `strip_slice` corresponds to rows `[strip_y0..strip_y1)` of `fb` (width `fb_w`).
+pub(crate) fn parallel_strips<F>(
+    fb: &mut [u32],
+    fb_w: usize,
+    y_start: usize,
+    y_end: usize,
+    n_strips: usize,
+    f: F,
+) where
+    F: Fn(&mut [u32], usize, usize) + Sync,
+{
+    if fb_w == 0 || y_start >= y_end {
+        return;
+    }
+    assert!(y_end * fb_w <= fb.len());
+    let total_rows = y_end - y_start;
+    let strips = n_strips.min(total_rows).max(1);
+    if strips <= 1 {
+        let slice = &mut fb[(y_start * fb_w)..(y_end * fb_w)];
+        f(slice, y_start, y_end);
+        return;
+    }
+
+    #[derive(Clone, Copy)]
+    struct SendMutPtr(*mut u32);
+    unsafe impl Send for SendMutPtr {}
+    unsafe impl Sync for SendMutPtr {}
+    impl SendMutPtr {
+        #[inline(always)]
+        fn ptr(self) -> *mut u32 { self.0 }
+    }
+
+    let base = SendMutPtr(fb.as_mut_ptr());
+    RenderPool::global().parallel_for(strips, move |ci| {
+        let sy0 = y_start + (ci * total_rows) / strips;
+        let sy1 = y_start + ((ci + 1) * total_rows) / strips;
+        if sy0 < sy1 {
+            // SAFETY: Each `ci in 0..strips` is claimed by at most one thread via `next_job`,
+            // partitioning `[y_start..y_end)` into strictly disjoint row slices inside `fb`.
+            let slice = unsafe {
+                std::slice::from_raw_parts_mut(base.ptr().add(sy0 * fb_w), (sy1 - sy0) * fb_w)
+            };
+            f(slice, sy0, sy1);
+        }
+    });
+}
+
+const SQUAD_OFFSETS: [&[(i32, i32)]; 5] = [
+    &[(0, 0)],
+    &[(-4, -3), (4, 3)],
+    &[(0, -5), (-5, 4), (5, 4)],
+    &[(-5, -4), (5, -4), (-5, 4), (5, 4)],
+    &[(0, -6), (-6, -1), (6, -1), (-4, 5), (4, 5)],
+];
+
+/// SWAR Packed 2-Channel Alpha Blend (R+B simultaneously + G) — 100% bit-exact, 2x fewer multiplies!
+#[inline(always)]
+pub(crate) fn blend_alpha(dst: u32, src: u32, alpha: u32) -> u32 {
+    let inv = 256 - alpha;
+    let rb = (((dst & 0x00FF_00FF) * inv + (src & 0x00FF_00FF) * alpha) >> 8) & 0x00FF_00FF;
+    let g = (((dst & 0x0000_FF00) * inv + (src & 0x0000_FF00) * alpha) >> 8) & 0x0000_FF00;
+    rb | g
+}
+
+/// SWAR Pre-Scaled Constant-Color Alpha Blend (ONLY 2 multiplies per pixel — auto-vectorizes!)
+#[inline(always)]
+pub(crate) fn blend_alpha_prescaled(dst: u32, inv: u32, src_rb_a: u32, src_g_a: u32) -> u32 {
+    let rb = (((dst & 0x00FF_00FF) * inv + src_rb_a) >> 8) & 0x00FF_00FF;
+    let g = (((dst & 0x0000_FF00) * inv + src_g_a) >> 8) & 0x0000_FF00;
+    rb | g
+}
+
+/// SWAR Packed Pure-Black Shadow Darkening (`src == 0`, `inv = 256 - alpha`) — 2 multiplies, 0 adds!
+#[inline(always)]
+fn blend_black(dst: u32, inv: u32) -> u32 {
+    let rb = (((dst & 0x00FF_00FF) * inv) >> 8) & 0x00FF_00FF;
+    let g = (((dst & 0x0000_FF00) * inv) >> 8) & 0x0000_FF00;
+    rb | g
+}
+
+/// SWAR Branchless Saturating Additive Blend — 100% bit-exact, ZERO branches, ONLY 2 multiplies!
+#[inline(always)]
+pub(crate) fn blend_add(dst: u32, src: u32, alpha: u32) -> u32 {
+    let add_rb = (((src & 0x00FF_00FF) * alpha) >> 8) & 0x00FF_00FF;
+    let add_g = (((src & 0x0000_FF00) * alpha) >> 8) & 0x0000_FF00;
+    let sum_rb = (dst & 0x00FF_00FF) + add_rb;
+    let ov_rb = sum_rb & 0x0100_0100;
+    let sat_rb = (sum_rb | (ov_rb - (ov_rb >> 8))) & 0x00FF_00FF;
+    let sum_g = (dst & 0x0000_FF00) + add_g;
+    let ov_g = sum_g & 0x0001_0000;
+    let sat_g = (sum_g | (ov_g - (ov_g >> 8))) & 0x0000_FF00;
+    sat_rb | sat_g
+}
+
+pub struct AudioHudState {
+    pub muted: bool,
+    pub music_on: bool,
+    pub active_voices: u32,
+}
+
+impl Default for AudioHudState {
+    fn default() -> Self {
+        Self { muted: false, music_on: true, active_voices: 0 }
+    }
+}
+
+pub struct PixelRenderer {
+    pub fb_w: usize,
+    pub fb_h: usize,
+    pub fb: Vec<u32>,
+    pub layout: UiLayout,
+
+    iso_ground_hi: Vec<u32>,    // 2x Hi-Res (9728x5120) world-space textured ground (lazy-alloc!)
+    iso_ground_cache: Vec<u32>, // 1x Anti-Aliased Box-Filtered Mipmap (4864x2560)
+    iso_zone_mask: Vec<i8>,     // 1/2-iso exact 3D elevation-draped WARNO Command Zone mask!
+    zone_mask_row_bounds: Vec<(u16, u16)>, // Per-row non-negative `(mx0, mx1)` span in `iso_zone_mask`!
+    ground_tex: GroundTextureBank,
+    mini_cache: Vec<u32>,
+    cached_tile_type: Vec<u8>,  // Diffed on terrain_ver bumps for <0.05ms dirty rubble patching!
+    cached_terrain_ver: i32,
+    cached_map_id: i32,
+    pub last_render_ms: f32,    // Smoothed frame render telemetry (ms)
+    scorch_marks: Vec<(i32, i32, i32)>,
+    pub atlas: SpriteAtlas,
+
+    // Smooth continuous sub-pixel isometric camera & cursor-anchored zoom!
+    pub cam_x: f32,
+    pub cam_y: f32,
+    pub cam_vx: f32,
+    pub cam_vy: f32,
+    pub zoom: f32,
+    pub target_zoom: f32,
+    pub render_alpha: f32, // sub-tick interpolation [0.0..=1.0] for silky 60-144 FPS motion!
+    zoom_anchor_fb: Option<(f32, f32)>,
+    zoom_anchor_iso: Option<(f32, f32)>,
+    cam_glide_target: Option<(f32, f32)>,
+
+    pub selected_map_id: i32,
+    pub fog_of_war: bool,
+    pub zone_fill_on: bool, // WARNO "Fill Command Zones with Colors" translucent tint + contested stripes!
+    pub rain_fx: bool,
+    pub show_los_tool: bool,
+    pub show_launch_menu: bool,
+    pub show_video_menu: bool,
+    pub show_keys_overlay: bool,
+    pub show_objectives: bool,
+    pub active_formation: u8,
+    pub reverse_move_mode: bool,
+    pub control_groups: [Vec<usize>; 10],
+    pub rmb_drag_preview: Option<RmbFormationPreview>,
+    pub mouse_fb_x: i32,
+    pub mouse_fb_y: i32,
+    pub mouse_world_x: i32,
+    pub mouse_world_y: i32,
+    pub drag_box_fb: Option<(i32, i32, i32, i32)>,
+    pub ability_mode: AbilityMode,
+    pub toast_text: String,
+    pub toast_timer: i32,
+    /// Per-building smooth cutaway opacity [0.25..=1.0] (fades buildings occluding units or in direct camera focus!)
+    pub bldg_fade: [f32; MAX_BUILDINGS],
+    /// O(1) generation-stamped tree canopy cutaway mask so friendly units in dense woods stay 100% visible!
+    tree_cutaway: Vec<u16>,
+    tree_cutaway_gen: u16,
+    /// Cached smooth high-fidelity Strategic Control Area contour loops (rebuilt ONCE per map load!)
+    zone_border_loops: Vec<CachedContour>,
+    zone_border_map_id: i32,
+    /// Cached smooth Blue-vs-Red clash seam contours (clipped strictly inside contested Control Zones!)
+    aoc_hot_loops: Vec<CachedContour>,
+    aoc_cache_map: i32,
+    aoc_cache_tick: i32,
+    /// Cached 1 Hz SimState checksum so HUD never hashes 565 KB of state 60x/sec!
+    last_checksum_tick: i32,
+    last_checksum_val: u32,
+    /// 3-state Fog of War tile grid: 0=Unexplored Shroud, 1=Explored Memory, 2=Active 3D LOS Vision!
+    pub fog_vis: Vec<u8>,
+    fog_smooth: Vec<u16>,
+    fog_blur: Vec<u16>,
+    fog_h_scratch: Vec<u16>,
+    fog_occ_thresh: Vec<u8>,
+    fog_occ_map: i32,
+    fog_occ_ver: i32,
+    fog_occ_bldg_cnt: i32,
+    fog_dirty_x0: usize,
+    fog_dirty_x1: usize,
+    fog_dirty_y0: usize,
+    fog_dirty_y1: usize,
+    fog_smoke_gen_map: Vec<u16>,
+    fog_smoke_gen: u16,
+    fog_last_tick: i32,
+    fog_last_map: i32,
+    fog_last_ver: i32,
+
+    fov_cache: [Option<FovRayCache>; 4],
+    ribbon_scratch: RibbonScratch,
+    frame_bldg_keys: Vec<(u8, u8, u8, u8, u8)>,
+
+    depth_list: Vec<DepthItem>,
+    particles: Vec<Particle>,
+    beams: Vec<Beam>,
+    floats: Vec<FloatTxt>,
+    pub explosions: Vec<ActiveExplosion>,
+}
+
+impl PixelRenderer {
+    pub fn new() -> Self {
+        Self::with_size(DEFAULT_FB_W, DEFAULT_FB_H)
+    }
+
+    pub fn with_size(fb_w: usize, fb_h: usize) -> Self {
+        let w = fb_w.clamp(MIN_FB_W, MAX_FB_W);
+        let h = fb_h.clamp(MIN_FB_H, MAX_FB_H);
+        let layout = UiLayout::compute(w, h);
+        let mut r = Self {
+            fb_w: w,
+            fb_h: h,
+            fb: vec![0x070a10; w * h],
+            layout,
+            iso_ground_hi: Vec::new(),
+            iso_ground_cache: vec![0x080c13; ISO_W * ISO_H],
+            iso_zone_mask: Vec::new(),
+            zone_mask_row_bounds: Vec::new(),
+            ground_tex: GroundTextureBank::build(),
+            mini_cache: vec![0x141922; MAP_W * MAP_H],
+            cached_tile_type: vec![0u8; MAP_TILES],
+            cached_terrain_ver: -1,
+            cached_map_id: -1,
+            last_render_ms: 0.0,
+            scorch_marks: Vec::with_capacity(240),
+            atlas: SpriteAtlas::new(),
+            cam_x: 0.0,
+            cam_y: 0.0,
+            cam_vx: 0.0,
+            cam_vy: 0.0,
+            zoom: 1.0,
+            target_zoom: 1.0,
+            render_alpha: 1.0,
+            zoom_anchor_fb: None,
+            zoom_anchor_iso: None,
+            cam_glide_target: None,
+            selected_map_id: 0,
+            fog_of_war: true, // Authentic WARNO 3-state Fog of War ON by default (toggle w/ [F]!)
+            zone_fill_on: true, // Authentic WARNO translucent Command Zone fill + diagonal contested stripes!
+            rain_fx: true,    // Blade Runner diagonal acid-rain atmosphere pass
+            show_los_tool: false,
+            show_launch_menu: true,
+            show_video_menu: false,
+            show_keys_overlay: false,
+            show_objectives: false,
+            active_formation: FORM_PRESERVE,
+            reverse_move_mode: false,
+            control_groups: std::array::from_fn(|_| Vec::new()),
+            rmb_drag_preview: None,
+            mouse_fb_x: (w / 2) as i32,
+            mouse_fb_y: (h / 2) as i32,
+            mouse_world_x: WORLD_W_PX / 2,
+            mouse_world_y: WORLD_H_PX / 2,
+            drag_box_fb: None,
+            ability_mode: AbilityMode::None,
+            toast_text: String::new(),
+            toast_timer: 0,
+            bldg_fade: [1.0; MAX_BUILDINGS],
+            tree_cutaway: vec![0u16; MAP_TILES],
+            tree_cutaway_gen: 1,
+            zone_border_loops: Vec::with_capacity(12),
+            zone_border_map_id: -1,
+            aoc_hot_loops: Vec::new(),
+            aoc_cache_map: -1,
+            aoc_cache_tick: -999,
+            last_checksum_tick: -999,
+            last_checksum_val: 0,
+            fog_vis: vec![0u8; MAP_TILES],
+            fog_smooth: vec![64u16; MAP_TILES],
+            fog_blur: vec![64u16; MAP_TILES],
+            fog_h_scratch: vec![256u16; MAP_TILES],
+            fog_occ_thresh: vec![0u8; MAP_TILES],
+            fog_occ_map: -1,
+            fog_occ_ver: -1,
+            fog_occ_bldg_cnt: -1,
+            fog_dirty_x0: MAP_W,
+            fog_dirty_x1: 0,
+            fog_dirty_y0: MAP_H,
+            fog_dirty_y1: 0,
+            fog_smoke_gen_map: vec![0u16; MAP_TILES],
+            fog_smoke_gen: 1,
+            fog_last_tick: -999,
+            fog_last_map: -1,
+            fog_last_ver: -1,
+            fov_cache: [None; 4],
+            ribbon_scratch: RibbonScratch::default(),
+            frame_bldg_keys: Vec::with_capacity(256),
+            depth_list: Vec::with_capacity(2048),
+            particles: Vec::with_capacity(420),
+            beams: Vec::with_capacity(192),
+            floats: Vec::with_capacity(64),
+            explosions: Vec::with_capacity(64),
+        };
+        r.center_camera_on_world(WORLD_W_PX / 2, WORLD_H_PX / 2);
+        r
+    }
+
+    /// Resize render framebuffer dynamically while keeping the exact center of the battlefield locked!
+    pub fn resize_fb(&mut self, new_w: usize, new_h: usize) {
+        let w = new_w.clamp(MIN_FB_W, MAX_FB_W);
+        let h = new_h.clamp(MIN_FB_H, MAX_FB_H);
+        if w == self.fb_w && h == self.fb_h {
+            return;
+        }
+        // Preserve current viewport center in isometric coordinates across resizes!
+        let center_ix = self.cam_x + (self.layout.view_w as f32) * 0.5 / self.zoom;
+        let center_iy = self.cam_y + (self.layout.view_h as f32) * 0.5 / self.zoom;
+
+        self.fb_w = w;
+        self.fb_h = h;
+        self.fb.resize(w * h, 0x070a10);
+        self.layout = UiLayout::compute(w, h);
+
+        self.cam_x = center_ix - (self.layout.view_w as f32) * 0.5 / self.zoom;
+        self.cam_y = center_iy - (self.layout.view_h as f32) * 0.5 / self.zoom;
+        self.zoom_anchor_fb = None;
+        self.zoom_anchor_iso = None;
+        self.clamp_camera();
+    }
+
+    pub fn toast(&mut self, msg: impl Into<String>, frames: i32) {
+        self.toast_text = msg.into();
+        self.toast_timer = frames;
+    }
+
+    pub fn clear_cosmetics(&mut self) {
+        self.particles.clear();
+        self.beams.clear();
+        self.floats.clear();
+        self.explosions.clear();
+        self.scorch_marks.clear();
+        self.rmb_drag_preview = None;
+        self.bldg_fade.fill(1.0);
+        self.fog_vis.fill(0);
+        self.fog_smooth.fill(64);
+        self.fog_blur.fill(64);
+        self.fog_dirty_x0 = MAP_W;
+        self.fog_dirty_x1 = 0;
+        self.fog_dirty_y0 = MAP_H;
+        self.fog_dirty_y1 = 0;
+        self.fog_last_tick = -999;
+        self.fog_last_map = -1;
+        self.fog_occ_map = -1;
+        self.fov_cache = [None; 4];
+        self.aoc_cache_tick = -999;
+        self.aoc_cache_map = -1;
+        self.cached_terrain_ver = -1;
+    }
+
+    /// Compute the exact zoom level where the full 128x80 isometric diamond fits comfortably inside the viewport.
+    pub fn fit_overview_zoom(&self) -> f32 {
+        let zx = (self.layout.view_w as f32) / (ISO_W as f32 * 1.03);
+        let zy = (self.layout.view_h as f32) / (ISO_H as f32 * 1.03);
+        zx.min(zy).clamp(MIN_ZOOM, 1.0)
+    }
+
+    pub fn set_zoom_instant(&mut self, z: f32) {
+        let clamped = z.clamp(MIN_ZOOM, MAX_ZOOM);
+        let cx = self.cam_x + (self.layout.view_w as f32) * 0.5 / self.zoom;
+        let cy = self.cam_y + (self.layout.view_h as f32) * 0.5 / self.zoom;
+        self.zoom = clamped;
+        self.target_zoom = clamped;
+        self.zoom_anchor_fb = None;
+        self.zoom_anchor_iso = None;
+        self.cam_x = cx - (self.layout.view_w as f32) * 0.5 / self.zoom;
+        self.cam_y = cy - (self.layout.view_h as f32) * 0.5 / self.zoom;
+        self.clamp_camera();
+    }
+
+    /// Smooth continuous cursor-anchored scroll zoom (WARNO IRISZOOM feel!)
+    pub fn apply_scroll_zoom(&mut self, scroll_steps: f32, cursor_fx: i32, cursor_fy: i32) {
+        if scroll_steps.abs() < 1e-4 { return; }
+        let fx = (cursor_fx as f32).clamp(0.0, self.layout.view_w as f32);
+        let fy = ((cursor_fy - self.layout.map_y0) as f32).clamp(0.0, self.layout.view_h as f32);
+
+        // Anchor the exact isometric point currently under the cursor!
+        let anchor_ix = self.cam_x + fx / self.zoom;
+        let anchor_iy = self.cam_y + fy / self.zoom;
+        self.zoom_anchor_fb = Some((fx, fy));
+        self.zoom_anchor_iso = Some((anchor_ix, anchor_iy));
+        self.cam_glide_target = None;
+
+        let factor = 1.18f32.powf(scroll_steps.clamp(-3.0, 3.0));
+        self.target_zoom = (self.target_zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
+    }
+
+    /// 1:1 sub-pixel middle-mouse drag panning with zero latency!
+    pub fn drag_camera_pixels(&mut self, dfx: f32, dfy: f32) {
+        self.cam_x -= dfx / self.zoom;
+        self.cam_y -= dfy / self.zoom;
+        self.cam_vx = 0.0;
+        self.cam_vy = 0.0;
+        self.zoom_anchor_fb = None;
+        self.zoom_anchor_iso = None;
+        self.cam_glide_target = None;
+        self.clamp_camera();
+    }
+
+    pub fn center_camera_on_world(&mut self, wx: i32, wy: i32) {
+        let (ix, iy) = world_to_iso(wx, wy);
+        let vw = (self.layout.view_w as f32) / self.zoom;
+        let vh = (self.layout.view_h as f32) / self.zoom;
+        self.cam_x = (ix as f32) - vw * 0.5;
+        self.cam_y = (iy as f32) - vh * 0.5;
+        self.cam_vx = 0.0;
+        self.cam_vy = 0.0;
+        self.zoom_anchor_fb = None;
+        self.zoom_anchor_iso = None;
+        self.cam_glide_target = None;
+        self.clamp_camera();
+    }
+
+    /// Smoothly glide camera center to a world position (used by minimap click & Home key!)
+    pub fn glide_camera_to_world(&mut self, wx: i32, wy: i32) {
+        let (ix, iy) = world_to_iso(wx, wy);
+        self.cam_glide_target = Some((ix as f32, iy as f32));
+        self.zoom_anchor_fb = None;
+        self.zoom_anchor_iso = None;
+    }
+
+    /// Frame-rate-independent smooth camera physics (inertial pan + damped cursor-anchored zoom!)
+    pub fn update_camera(&mut self, dt_sec: f32, pan_in_x: f32, pan_in_y: f32) {
+        let dt = dt_sec.clamp(0.001, 0.05);
+
+        // 1. Smooth exponential zoom damping pinned to cursor anchor!
+        let dz = self.target_zoom - self.zoom;
+        if dz.abs() > 0.0004 {
+            let alpha = 1.0 - (-15.0 * dt).exp();
+            let old_zoom = self.zoom;
+            self.zoom = (self.zoom + dz * alpha).clamp(MIN_ZOOM, MAX_ZOOM);
+
+            if let (Some((afx, afy)), Some((aix, aiy))) = (self.zoom_anchor_fb, self.zoom_anchor_iso) {
+                self.cam_x = aix - afx / self.zoom;
+                self.cam_y = aiy - afy / self.zoom;
+            } else {
+                let cx = self.cam_x + (self.layout.view_w as f32) * 0.5 / old_zoom;
+                let cy = self.cam_y + (self.layout.view_h as f32) * 0.5 / old_zoom;
+                self.cam_x = cx - (self.layout.view_w as f32) * 0.5 / self.zoom;
+                self.cam_y = cy - (self.layout.view_h as f32) * 0.5 / self.zoom;
+            }
+        } else if dz != 0.0 {
+            self.zoom = self.target_zoom;
+            self.zoom_anchor_fb = None;
+            self.zoom_anchor_iso = None;
+        }
+
+        // 2. Smooth inertial keyboard / edge panning (constant screen-space feel across all zooms!)
+        if pan_in_x.abs() > 0.01 || pan_in_y.abs() > 0.01 {
+            self.cam_glide_target = None;
+            self.zoom_anchor_fb = None;
+            self.zoom_anchor_iso = None;
+        }
+        let max_speed_iso = 860.0 / self.zoom.max(0.28);
+        let len = (pan_in_x * pan_in_x + pan_in_y * pan_in_y).sqrt();
+        let (tx_v, ty_v) = if len > 0.01 {
+            ((pan_in_x / len) * max_speed_iso, (pan_in_y / len) * max_speed_iso)
+        } else {
+            (0.0, 0.0)
+        };
+        let vel_alpha = 1.0 - (-16.0 * dt).exp();
+        self.cam_vx += (tx_v - self.cam_vx) * vel_alpha;
+        self.cam_vy += (ty_v - self.cam_vy) * vel_alpha;
+        if self.cam_vx.abs() < 1.0 && tx_v == 0.0 { self.cam_vx = 0.0; }
+        if self.cam_vy.abs() < 1.0 && ty_v == 0.0 { self.cam_vy = 0.0; }
+
+        self.cam_x += self.cam_vx * dt;
+        self.cam_y += self.cam_vy * dt;
+
+        // 3. Smooth minimap / recenter glide
+        if let Some((gx, gy)) = self.cam_glide_target {
+            let want_x = gx - (self.layout.view_w as f32) * 0.5 / self.zoom;
+            let want_y = gy - (self.layout.view_h as f32) * 0.5 / self.zoom;
+            let g_alpha = 1.0 - (-14.0 * dt).exp();
+            self.cam_x += (want_x - self.cam_x) * g_alpha;
+            self.cam_y += (want_y - self.cam_y) * g_alpha;
+            if (want_x - self.cam_x).abs() < 1.0 && (want_y - self.cam_y).abs() < 1.0 {
+                self.cam_x = want_x;
+                self.cam_y = want_y;
+                self.cam_glide_target = None;
+            }
+        }
+
+        self.clamp_camera();
+    }
+
+    pub fn clamp_camera(&mut self) {
+        let vw = (self.layout.view_w as f32) / self.zoom;
+        let vh = (self.layout.view_h as f32) / self.zoom;
+        if vw >= ISO_W as f32 {
+            self.cam_x = ((ISO_W as f32) - vw) * 0.5;
+        } else {
+            self.cam_x = self.cam_x.clamp(-90.0, (ISO_W as f32 - vw) + 90.0);
+        }
+        if vh >= ISO_H as f32 {
+            self.cam_y = ((ISO_H as f32) - vh) * 0.5;
+        } else {
+            self.cam_y = self.cam_y.clamp(-70.0, (ISO_H as f32 - vh) + 70.0);
+        }
+    }
+
+    #[inline(always)]
+    pub fn iso_to_fb(&self, ix: i32, iy: i32) -> (i32, i32) {
+        let sx = (((ix as f32) - self.cam_x) * self.zoom).round() as i32;
+        let sy = self.layout.map_y0 + ((((iy as f32) - self.cam_y) * self.zoom).round() as i32);
+        (sx, sy)
+    }
+
+    #[inline(always)]
+    pub fn world_to_fb(&self, wx: i32, wy: i32) -> (i32, i32) {
+        let (ix, iy) = world_to_iso(wx, wy);
+        self.iso_to_fb(ix, iy)
+    }
+
+    #[inline(always)]
+    pub fn world3_to_fb(&self, wx: i32, wy: i32, wz: i32) -> (i32, i32) {
+        let (ix, iy) = world_to_iso(wx, wy);
+        self.iso_to_fb(ix, iy - wz)
+    }
+
+    #[inline(always)]
+    pub fn world3_to_fb_f32(&self, wx: f32, wy: f32, wz: f32) -> (i32, i32) {
+        let ix = (wx - wy) + (ISO_ORIGIN_X as f32);
+        let iy = (wx + wy) * 0.5 + (ISO_ORIGIN_Y as f32) - wz;
+        let sx = ((ix - self.cam_x) * self.zoom).round() as i32;
+        let sy = self.layout.map_y0 + (((iy - self.cam_y) * self.zoom).round() as i32);
+        (sx, sy)
+    }
+
+    /// Exact sub-pixel floating-point isometric projection for razor-smooth AA vector ribbons!
+    #[inline(always)]
+    pub fn world3_to_fb_subpx(&self, wx: f32, wy: f32, wz: f32) -> (f32, f32) {
+        let ix = (wx - wy) + (ISO_ORIGIN_X as f32);
+        let iy = (wx + wy) * 0.5 + (ISO_ORIGIN_Y as f32) - wz;
+        let sx = (ix - self.cam_x) * self.zoom;
+        let sy = (self.layout.map_y0 as f32) + (iy - self.cam_y) * self.zoom;
+        (sx, sy)
+    }
+
+    /// Sub-tick interpolated world position `(wx, wy)` in pixels (100% rock-solid when static!)
+    #[inline(always)]
+    fn unit_interp_world(&self, s: &SimState, i: usize) -> (f32, f32) {
+        let cx = (s.u_x[i] as f32) * (1.0 / 256.0);
+        let cy = (s.u_y[i] as f32) * (1.0 / 256.0);
+        let px = (s.u_prev_x[i] as f32) * (1.0 / 256.0);
+        let py = (s.u_prev_y[i] as f32) * (1.0 / 256.0);
+        let dx = cx - px;
+        let dy = cy - py;
+        // Dead-zone sub-0.05px micro-deltas & skip huge teleports (Phase Blink / Evacuate)
+        let d = dx.abs() + dy.abs();
+        if d < 0.05 || d > 24.0 {
+            (cx, cy)
+        } else {
+            let a = self.render_alpha.clamp(0.0, 1.0);
+            (px + dx * a, py + dy * a)
+        }
+    }
+
+    #[inline(always)]
+    pub fn fb_to_world(&self, fx: i32, fy: i32) -> (i32, i32) {
+        let ix = (self.cam_x + (fx as f32) / self.zoom).round() as i32;
+        let iy = (self.cam_y + ((fy - self.layout.map_y0) as f32) / self.zoom).round() as i32;
+        let (wx, wy) = iso_to_world(ix, iy);
+        (wx.clamp(0, WORLD_W_PX - 1), wy.clamp(0, WORLD_H_PX - 1))
+    }
+
+    fn rebuild_terrain_cache(&mut self, s: &SimState) {
+        // High-fidelity 2x HI-RES multi-threaded continuous WARNO x Blade Runner landscape pass
+        // (256x256 seamless procedural materials + 2x supersampled detail + 1x anti-aliased mipmap!)
+        if self.iso_ground_hi.len() != ISO_W_HI * ISO_H_HI {
+            self.iso_ground_hi.resize(ISO_W_HI * ISO_H_HI, 0x080c13);
+        }
+        let mask_len = (ISO_W / 2) * (ISO_H / 2);
+        if self.iso_zone_mask.len() != mask_len {
+            self.iso_zone_mask.resize(mask_len, -1);
+        }
+        let splines = map_road_splines(s.map_id);
+        render_continuous_iso_terrain(
+            &mut self.iso_ground_hi,
+            &mut self.iso_ground_cache,
+            &mut self.iso_zone_mask,
+            ISO_W,
+            ISO_H,
+            ISO_ORIGIN_X,
+            ISO_ORIGIN_Y,
+            s.map_id,
+            &s.tile_type,
+            &s.tile_elev,
+            &s.tile_zone,
+            &splines,
+            &self.ground_tex,
+        );
+
+        for ty in 0..MAP_H {
+            for tx in 0..MAP_W {
+                let idx = ty * MAP_W + tx;
+                let base_c = match s.tile_type[idx] {
+                    TERRAIN_OPEN => match s.tile_elev[idx] { 0 => 0x0f181c, 2 => 0x263532, 3 => 0x35463e, _ => 0x182324 },
+                    TERRAIN_TARMAC => 0x1c2330,
+                    TERRAIN_RAMP => 0x5c4c2e,
+                    TERRAIN_ROAD => 0x354358,
+                    TERRAIN_LIGHT_COVER => 0x1a332b,
+                    TERRAIN_DENSE_COVER => 0x102620,
+                    TERRAIN_BUILDING => {
+                        let bid = s.tile_bldg[idx];
+                        if bid != BLDG_NONE && (bid as usize) < MAX_BUILDINGS {
+                            match s.b_variant[bid as usize] {
+                                BVAR_HYDROPONIC => 0x1e8a74,
+                                BVAR_FACTORY | BVAR_SILO => 0x6b4e3c,
+                                BVAR_TENEMENT => 0x6b5c4d,
+                                BVAR_COMMERCIAL => 0x6b3a66,
+                                _ => 0x455a75,
+                            }
+                        } else {
+                            0x455a75
+                        }
+                    }
+                    TERRAIN_RUIN => 0x38302c,
+                    TERRAIN_WRECK => 0x4a3326, // Charred blocking vehicle hulk marker on minimap
+                    TERRAIN_WATER => 0x0b3a4f,
+                    TERRAIN_FORD => 0x2ca2b8, // Crisp aqua-stone marker for every Shallow River Ford!
+                    TERRAIN_WALL => 0x7c6828,
+                    TERRAIN_HYDRO_FARM => {
+                        let parcel = ((tx / 9).wrapping_mul(3) ^ (ty / 7).wrapping_mul(5)) & 3;
+                        match parcel {
+                            0 => 0x184d34,
+                            1 => 0x2e2440,
+                            2 => 0x3f4722,
+                            _ => 0x15404a,
+                        }
+                    }
+                    TERRAIN_INDUSTRIAL => 0x292729,
+                    TERRAIN_PLAZA => 0x242e3f,
+                    _ => 0x141a24,
+                };
+                // Directional NW slope hill-shading directly on minimap so 4-tier hills & valleys pop!
+                let el_c = s.tile_elev[idx] as i32;
+                let el_w = if tx > 0 { s.tile_elev[idx - 1] as i32 } else { el_c };
+                let el_n = if ty > 0 { s.tile_elev[idx - MAP_W] as i32 } else { el_c };
+                let slope_d = (el_c - el_w) + (el_c - el_n);
+                let shade_256 = (256 + slope_d * 44 + (el_c - 1) * 18).clamp(165, 345) as u32;
+                let mr = ((((base_c >> 16) & 0xff) * shade_256) >> 8).min(255);
+                let mg = ((((base_c >> 8) & 0xff) * shade_256) >> 8).min(255);
+                let mb = (((base_c & 0xff) * shade_256) >> 8).min(255);
+                self.mini_cache[idx] = (mr << 16) | (mg << 8) | mb;
+            }
+        }
+
+        let c0 = world_to_iso(0, 0);
+        let c1 = world_to_iso(WORLD_W_PX, 0);
+        let c2 = world_to_iso(WORLD_W_PX, WORLD_H_PX);
+        let c3 = world_to_iso(0, WORLD_H_PX);
+        Self::draw_iso_cache_line(&mut self.iso_ground_cache, ISO_W, ISO_H, c0, c1, 0x1e3a52);
+        Self::draw_iso_cache_line(&mut self.iso_ground_cache, ISO_W, ISO_H, c1, c2, 0x1e3a52);
+        Self::draw_iso_cache_line(&mut self.iso_ground_cache, ISO_W, ISO_H, c2, c3, 0x1e3a52);
+        Self::draw_iso_cache_line(&mut self.iso_ground_cache, ISO_W, ISO_H, c3, c0, 0x1e3a52);
+        let h0 = (c0.0 * 2, c0.1 * 2);
+        let h1 = (c1.0 * 2, c1.1 * 2);
+        let h2 = (c2.0 * 2, c2.1 * 2);
+        let h3 = (c3.0 * 2, c3.1 * 2);
+        Self::draw_iso_cache_line(&mut self.iso_ground_hi, ISO_W_HI, ISO_H_HI, h0, h1, 0x1e3a52);
+        Self::draw_iso_cache_line(&mut self.iso_ground_hi, ISO_W_HI, ISO_H_HI, h1, h2, 0x1e3a52);
+        Self::draw_iso_cache_line(&mut self.iso_ground_hi, ISO_W_HI, ISO_H_HI, h2, h3, 0x1e3a52);
+        Self::draw_iso_cache_line(&mut self.iso_ground_hi, ISO_W_HI, ISO_H_HI, h3, h0, 0x1e3a52);
+
+        for &(sx, sy, sr) in &self.scorch_marks {
+            let (ix, iy) = world_to_iso(sx, sy);
+            let ez = world_elev_z(s, sx, sy);
+            Self::stamp_scorch_iso(&mut self.iso_ground_cache, ISO_W, ISO_H, ix, iy - ez, sr);
+            Self::stamp_scorch_iso(&mut self.iso_ground_hi, ISO_W_HI, ISO_H_HI, ix * 2, (iy - ez) * 2, sr * 2);
+        }
+        self.atlas.prewarm_map_buildings(s);
+        // Precompute per-row active `(mx0, mx1)` spans in `iso_zone_mask` so `blit_iso_ground`
+        // skips zone-mask reads completely outside command zones!
+        let mw = ISO_W / 2;
+        let mh = ISO_H / 2;
+        self.zone_mask_row_bounds.clear();
+        self.zone_mask_row_bounds.resize(mh, (0, 0));
+        if self.iso_zone_mask.len() == mw * mh {
+            for my in 0..mh {
+                let row = &self.iso_zone_mask[(my * mw)..((my + 1) * mw)];
+                let mut x0 = 0usize;
+                while x0 < mw && row[x0] < 0 {
+                    x0 += 1;
+                }
+                if x0 < mw {
+                    let mut x1 = mw;
+                    while x1 > x0 && row[x1 - 1] < 0 {
+                        x1 -= 1;
+                    }
+                    self.zone_mask_row_bounds[my] = (x0 as u16, x1 as u16);
+                }
+            }
+        }
+        self.cached_tile_type.copy_from_slice(&s.tile_type);
+        self.cached_terrain_ver = s.terrain_ver;
+        self.cached_map_id = s.map_id;
+    }
+
+    /// Ultra-fast (<0.05 ms!) localized dirty-tile terrain patch when a building collapses mid-battle!
+    /// Avoids re-rendering the entire 50-million-pixel 2x ground cache -> ZERO explosion stutter!
+    fn patch_changed_terrain_tiles(&mut self, s: &SimState) {
+        if self.iso_ground_hi.len() != ISO_W_HI * ISO_H_HI {
+            self.rebuild_terrain_cache(s);
+            return;
+        }
+        let mut changed = 0usize;
+        for idx in 0..MAP_TILES {
+            let nt = s.tile_type[idx];
+            if nt != self.cached_tile_type[idx] {
+                changed += 1;
+                if changed > 48 {
+                    // Massive map-wide terrain mutation (e.g., synthetic test rewrite) -> do clean full rebuild
+                    self.rebuild_terrain_cache(s);
+                    return;
+                }
+            }
+        }
+        for idx in 0..MAP_TILES {
+            let nt = s.tile_type[idx];
+            if nt != self.cached_tile_type[idx] {
+                self.cached_tile_type[idx] = nt;
+                let tx = idx % MAP_W;
+                let ty = idx / MAP_W;
+                if nt == TERRAIN_RUIN {
+                    patch_rubble_tile_2x(
+                        &mut self.iso_ground_hi,
+                        &mut self.iso_ground_cache,
+                        ISO_W,
+                        ISO_H,
+                        ISO_ORIGIN_X,
+                        ISO_ORIGIN_Y,
+                        tx,
+                        ty,
+                        s.tile_elev[idx],
+                        &self.ground_tex,
+                    );
+                    self.mini_cache[idx] = 0x38302c;
+                } else if nt == TERRAIN_WRECK {
+                    let wx = (tx as i32) * TILE_PX + 8;
+                    let wy = (ty as i32) * TILE_PX + 8;
+                    let (ix, iy) = world_to_iso(wx, wy);
+                    let ez = elev_z_px(s.tile_elev[idx]);
+                    Self::stamp_scorch_iso(&mut self.iso_ground_cache, ISO_W, ISO_H, ix, iy - ez, 11);
+                    Self::stamp_scorch_iso(&mut self.iso_ground_hi, ISO_W_HI, ISO_H_HI, ix * 2, (iy - ez) * 2, 22);
+                    self.mini_cache[idx] = 0x4a3326;
+                } else {
+                    self.mini_cache[idx] = match nt {
+                        TERRAIN_ROAD => 0x384354,
+                        TERRAIN_FORD => 0x2ca2b8,
+                        TERRAIN_TARMAC => 0x232d3b,
+                        TERRAIN_PLAZA => 0x242e3f,
+                        TERRAIN_INDUSTRIAL => 0x292729,
+                        _ => 0x141a24,
+                    };
+                }
+            }
+        }
+        self.cached_terrain_ver = s.terrain_ver;
+    }
+
+    fn draw_iso_cache_line(buf: &mut [u32], bw: usize, bh: usize, p0: (i32, i32), p1: (i32, i32), col: u32) {
+        let (mut x0, mut y0) = p0;
+        let (x1, y1) = p1;
+        let dx = (x1 - x0).abs();
+        let dy = -(y1 - y0).abs();
+        let sx = if x0 < x1 { 1 } else { -1 };
+        let sy = if y0 < y1 { 1 } else { -1 };
+        let mut err = dx + dy;
+        for _ in 0..10000 {
+            if x0 >= 0 && x0 < bw as i32 && y0 >= 0 && y0 < bh as i32 {
+                buf[(y0 as usize) * bw + (x0 as usize)] = col;
+            }
+            if x0 == x1 && y0 == y1 { break; }
+            let e2 = err << 1;
+            if e2 >= dy { err += dy; x0 += sx; }
+            if e2 <= dx { err += dx; y0 += sy; }
+        }
+    }
+
+    fn stamp_scorch_iso(buf: &mut [u32], bw: usize, bh: usize, ix: i32, iy: i32, r: i32) {
+        let rx = (r * 14) / 10;
+        let ry = (r * 7) / 10;
+        if rx <= 0 || ry <= 0 { return; }
+        for py in (iy - ry).max(0)..=(iy + ry).min(bh as i32 - 1) {
+            let dy = py - iy;
+            let off = (py as usize) * bw;
+            for px in (ix - rx).max(0)..=(ix + rx).min(bw as i32 - 1) {
+                let dx = px - ix;
+                let norm = (dx * dx * 100) / (rx * rx) + (dy * dy * 100) / (ry * ry);
+                if norm <= 100 {
+                    let a = if norm <= 35 { 185 } else { 110 };
+                    buf[off + (px as usize)] = blend_alpha(buf[off + (px as usize)], 0x0b0a09, a);
+                }
+            }
+        }
+    }
+
+    pub fn ingest_events(&mut self, sim: &Simulation, s: &SimState) {
+        for i in 0..sim.ev_count {
+            let ev = &sim.events[i];
+            let (x0, y0, x1, y1) = (ev.x0 as i32, ev.y0 as i32, ev.x1 as i32, ev.y1 as i32);
+            let ez0 = world_elev_z(s, x0, y0);
+            let ez1 = world_elev_z(s, x1, y1);
+            match ev.kind {
+                VEV_MUZZLE => {
+                    let col = match ev.val as u8 {
+                        DMG_EMP_PHASE => 0x22d3ee,
+                        DMG_KINETIC_AP => 0xfde047,
+                        DMG_HEAT_AT => 0xfb923c,
+                        DMG_AA_FLAK => 0xf472b6,
+                        _ => if ev.team == 0 { 0x7dd3fc } else { 0xfca5a5 },
+                    };
+                    let b0 = s.building_at_world(x0, y0);
+                    let roof_add0 = if b0 >= 0 { BLDG_ROOF_Z_PX[s.b_stories[b0 as usize].min(3) as usize] } else { 10 };
+                    let b1 = s.building_at_world(x1, y1);
+                    let roof_add1 = if b1 >= 0 { BLDG_ROOF_Z_PX[s.b_stories[b1 as usize].min(3) as usize] / 2 } else { 8 };
+                    self.beams.push(Beam { wx0: x0, wy0: y0, wz0: ez0 + roof_add0, wx1: x1, wy1: y1, wz1: ez1 + roof_add1, col, life: 4, max_life: 4 });
+                    self.particles.push(Particle { wx: x0 as f32, wy: y0 as f32, wz: (ez0 + roof_add0) as f32, vwx: 0.0, vwy: 0.0, vwz: 0.4, r: 5.0, col, life: 4, max_life: 4, ring: false });
+                }
+                VEV_HIT => {
+                    self.particles.push(Particle { wx: x0 as f32, wy: y0 as f32, wz: (ez0 + 8) as f32, vwx: 1.0, vwy: -0.6, vwz: 1.4, r: 2.5, col: 0xfbbf24, life: 8, max_life: 8, ring: false });
+                    self.particles.push(Particle { wx: x0 as f32, wy: y0 as f32, wz: (ez0 + 8) as f32, vwx: -0.9, vwy: 0.8, vwz: 1.1, r: 2.5, col: 0xf97316, life: 8, max_life: 8, ring: false });
+                }
+                VEV_BLDG_HIT => {
+                    for k in 0..4 {
+                        let ang = (k as f32) * 1.57 + 0.4;
+                        self.particles.push(Particle {
+                            wx: x0 as f32, wy: y0 as f32, wz: (ez0 + 16) as f32,
+                            vwx: ang.cos() * 1.3, vwy: ang.sin() * 1.3, vwz: 1.4 + (k as f32) * 0.25,
+                            r: 2.6, col: if k % 2 == 0 { 0x94a3b8 } else { 0xfb923c },
+                            life: 11, max_life: 11, ring: false,
+                        });
+                    }
+                }
+                VEV_GARRISON => {
+                    let col = if ev.team == 0 { 0x22d3ee } else { 0xf87171 };
+                    self.particles.push(Particle { wx: x0 as f32, wy: y0 as f32, wz: (ez0 + 6) as f32, vwx: 0.0, vwy: 0.0, vwz: 0.0, r: 24.0, col, life: 12, max_life: 12, ring: true });
+                }
+                VEV_RESUPPLY => {
+                    self.beams.push(Beam { wx0: x0, wy0: y0, wz0: ez0 + 12, wx1: x1, wy1: y1, wz1: ez1 + 10, col: 0x2dd4bf, life: 7, max_life: 7 });
+                    self.particles.push(Particle { wx: x1 as f32, wy: y1 as f32, wz: (ez1 + 12) as f32, vwx: 0.0, vwy: 0.0, vwz: 0.9, r: 2.5, col: 0x4ade80, life: 10, max_life: 10, ring: false });
+                }
+                VEV_EXPLOSION | VEV_BUILDING_COLLAPSE => {
+                    let is_col = ev.kind == VEV_BUILDING_COLLAPSE;
+                    let is_walker = !is_col && (ev.y1 as u8) == UTYPE_WALKER;
+                    let is_veh = !is_col && matches!(ev.y1 as u8, UTYPE_WALKER | UTYPE_IFV | UTYPE_APC | UTYPE_SUPPLY);
+                    let rad = if is_col { 38.0 } else { (ev.x1.max(14)) as f32 };
+                    if self.scorch_marks.len() < 240 {
+                        let sr = if is_col { 18 } else if is_walker { 13 } else if ev.x1 > 16 { 10 } else { 6 };
+                        self.scorch_marks.push((x0, y0, sr));
+                        let (ix, iy) = world_to_iso(x0, y0);
+                        Self::stamp_scorch_iso(&mut self.iso_ground_cache, ISO_W, ISO_H, ix, iy - ez0, sr);
+                        if self.iso_ground_hi.len() == ISO_W_HI * ISO_H_HI {
+                            Self::stamp_scorch_iso(&mut self.iso_ground_hi, ISO_W_HI, ISO_H_HI, ix * 2, (iy - ez0) * 2, sr * 2);
+                        }
+                    }
+                    // Gritty 12-frame WARNO / Brigador volumetric military HE detonation plumes!
+                    let flip = ((x0 ^ y0) & 1) != 0;
+                    if is_col {
+                        self.explosions.push(ActiveExplosion { wx: x0, wy: y0, wz: ez0 + 4, scale: 1.24, age: 0, max_age: 26, flip_x: flip });
+                        self.explosions.push(ActiveExplosion { wx: x0 - 13, wy: y0 + 7, wz: ez0 + 8, scale: 0.86, age: -3, max_age: 22, flip_x: !flip });
+                        self.explosions.push(ActiveExplosion { wx: x0 + 12, wy: y0 - 8, wz: ez0 + 10, scale: 0.78, age: -6, max_age: 20, flip_x: flip });
+                    } else if is_veh || ev.x1 >= 22 {
+                        let sc = if is_walker { 1.04 } else { 0.86 };
+                        self.explosions.push(ActiveExplosion { wx: x0, wy: y0, wz: ez0 + 2, scale: sc, age: 0, max_age: 22, flip_x: flip });
+                        // Secondary ammo / reactor cookoff sub-detonation!
+                        self.explosions.push(ActiveExplosion { wx: x0 + if flip { 6 } else { -6 }, wy: y0 - 4, wz: ez0 + 6, scale: sc * 0.62, age: -3, max_age: 18, flip_x: !flip });
+                    } else {
+                        self.explosions.push(ActiveExplosion { wx: x0, wy: y0, wz: ez0 + 2, scale: 0.52, age: 0, max_age: 15, flip_x: flip });
+                    }
+                    self.particles.push(Particle { wx: x0 as f32, wy: y0 as f32, wz: (ez0 + 3) as f32, vwx: 0.0, vwy: 0.0, vwz: 0.0, r: rad, col: if is_col { 0xcbd5e1 } else { 0xfb923c }, life: 14, max_life: 14, ring: true });
+                    let cnt = if is_col { 14 } else if is_veh { 10 } else { 6 };
+                    for k in 0..cnt {
+                        let ang = (k as f32) * (std::f32::consts::TAU / cnt as f32);
+                        let spd = if is_col { 1.5 + ((k % 4) as f32) * 0.7 } else { 1.2 + ((k % 3) as f32) * 0.65 };
+                        self.particles.push(Particle {
+                            wx: x0 as f32, wy: y0 as f32, wz: (ez0 + if is_col { 12 } else { 7 }) as f32,
+                            vwx: ang.cos() * spd, vwy: ang.sin() * spd, vwz: 1.8 + (k % 3) as f32 * 0.7,
+                            r: if k % 3 == 0 { 3.0 } else { 2.0 },
+                            col: if is_col && k % 3 == 0 { 0x64748b } else if k % 2 == 0 { 0xfef08a } else { 0xf97316 },
+                            life: if is_col { 18 } else { 14 }, max_life: if is_col { 18 } else { 14 }, ring: false,
+                        });
+                    }
+                }
+                VEV_PHASE_BLINK => {
+                    self.beams.push(Beam { wx0: x0, wy0: y0, wz0: ez0 + 10, wx1: x1, wy1: y1, wz1: ez1 + 10, col: 0x22d3ee, life: 14, max_life: 14 });
+                    self.particles.push(Particle { wx: x0 as f32, wy: y0 as f32, wz: (ez0 + 4) as f32, vwx: 0.0, vwy: 0.0, vwz: 0.0, r: 16.0, col: 0x22d3ee, life: 12, max_life: 12, ring: true });
+                    self.particles.push(Particle { wx: x1 as f32, wy: y1 as f32, wz: (ez1 + 4) as f32, vwx: 0.0, vwy: 0.0, vwz: 0.0, r: 18.0, col: 0x67e8f9, life: 14, max_life: 14, ring: true });
+                }
+                VEV_JUMP_TAKEOFF | VEV_JUMP_LAND => {
+                    let r = if ev.kind == VEV_JUMP_LAND { 28.0 } else { 14.0 };
+                    self.particles.push(Particle { wx: x0 as f32, wy: y0 as f32, wz: (ez0 + 2) as f32, vwx: 0.0, vwy: 0.0, vwz: 0.0, r, col: 0xfb923c, life: 12, max_life: 12, ring: true });
+                }
+                VEV_FLOAT_TEXT => {
+                    self.floats.push(FloatTxt { wx: x0, wy: y0, wz: (ez0 + 24) as f32, text: ev.text, col: if ev.team == 0 { 0x67e8f9 } else { 0xfca5a5 }, life: 36 });
+                }
+                _ => {}
+            }
+        }
+        if self.particles.len() > 400 { self.particles.drain(0..(self.particles.len() - 400)); }
+        if self.beams.len() > 160 { self.beams.drain(0..(self.beams.len() - 160)); }
+        if self.floats.len() > 40 { self.floats.drain(0..(self.floats.len() - 40)); }
+        if self.explosions.len() > 64 { self.explosions.drain(0..(self.explosions.len() - 64)); }
+    }
+
+    pub fn step_fx(&mut self) {
+        if self.toast_timer > 0 { self.toast_timer -= 1; }
+        self.particles.retain_mut(|p| {
+            p.wx += p.vwx; p.wy += p.vwy; p.wz += p.vwz;
+            p.vwx *= 0.90; p.vwy *= 0.90; p.vwz -= 0.16;
+            p.life -= 1;
+            p.life > 0
+        });
+        self.beams.retain_mut(|b| { b.life -= 1; b.life > 0 });
+        self.floats.retain_mut(|f| { f.wz += 0.65; f.life -= 1; f.life > 0 });
+        self.explosions.retain_mut(|e| { e.age += 1; e.age < e.max_age });
+    }
+
+    // ---- Dynamic-width low-level pixel primitives ----
+    fn fill_rect(&mut self, x: i32, y: i32, w: i32, h: i32, col: u32) {
+        let x0 = x.max(0) as usize;
+        let y0 = y.max(0) as usize;
+        let x1 = (x + w).min(self.fb_w as i32).max(0) as usize;
+        let y1 = (y + h).min(self.fb_h as i32).max(0) as usize;
+        if x0 >= x1 || y0 >= y1 { return; }
+        let fw = self.fb_w;
+        for py in y0..y1 {
+            let off = py * fw;
+            self.fb[(off + x0)..(off + x1)].fill(col);
+        }
+    }
+
+    fn fill_rect_alpha(&mut self, x: i32, y: i32, w: i32, h: i32, col: u32, alpha: u32) {
+        if alpha == 0 { return; }
+        if alpha >= 255 {
+            self.fill_rect(x, y, w, h, col);
+            return;
+        }
+        let x0 = x.max(0) as usize;
+        let y0 = y.max(0) as usize;
+        let x1 = (x + w).min(self.fb_w as i32).max(0) as usize;
+        let y1 = (y + h).min(self.fb_h as i32).max(0) as usize;
+        if x0 >= x1 || y0 >= y1 { return; }
+        let fw = self.fb_w;
+        let inv = 256 - alpha;
+        let src_rb_a = (col & 0x00FF_00FF) * alpha;
+        let src_g_a = (col & 0x0000_FF00) * alpha;
+        for py in y0..y1 {
+            let off = py * fw;
+            for dst in &mut self.fb[(off + x0)..(off + x1)] {
+                *dst = blend_alpha_prescaled(*dst, inv, src_rb_a, src_g_a);
+            }
+        }
+    }
+
+    /// Ultra-fast clipped 2D screen-space SWAR alpha triangle rasterizer (strip-compatible!).
+    #[allow(clippy::too_many_arguments)]
+    fn fill_triangle_alpha_strip(
+        fb: &mut [u32],
+        fw: usize,
+        y_off: i32,
+        clip_y0: i32,
+        clip_y1: i32,
+        p0: (i32, i32),
+        p1: (i32, i32),
+        p2: (i32, i32),
+        col: u32,
+        alpha: u32,
+    ) {
+        if alpha == 0 || fw == 0 { return; }
+        let mut pts = [p0, p1, p2];
+        if pts[1].1 < pts[0].1 { pts.swap(0, 1); }
+        if pts[2].1 < pts[1].1 { pts.swap(1, 2); }
+        if pts[1].1 < pts[0].1 { pts.swap(0, 1); }
+        let (ax, ay) = pts[0];
+        let (bx, by) = pts[1];
+        let (cx, cy) = pts[2];
+        if cy == ay { return; }
+
+        let fw_i = fw as i32;
+        let y_start = ay.max(clip_y0);
+        let y_end = cy.min(clip_y1 - 1);
+        if y_start > y_end { return; }
+
+        let inv = 256 - alpha;
+        let src_rb_a = (col & 0x00FF_00FF) * alpha;
+        let src_g_a = (col & 0x0000_FF00) * alpha;
+
+        let inv_ac = (cx - ax) as f32 / (cy - ay).max(1) as f32;
+        let dy_ab = by - ay;
+        let dy_bc = cy - by;
+        let inv_ab = if dy_ab > 0 { (bx - ax) as f32 / dy_ab as f32 } else { 0.0 };
+        let inv_bc = if dy_bc > 0 { (cx - bx) as f32 / dy_bc as f32 } else { 0.0 };
+
+        let ax_f = ax as f32;
+        let bx_f = bx as f32;
+        for y in y_start..=y_end {
+            let x_long = (ax_f + inv_ac * (y - ay) as f32) as i32;
+            let x_short = if y < by {
+                if dy_ab > 0 { (ax_f + inv_ab * (y - ay) as f32) as i32 } else { bx }
+            } else if dy_bc > 0 {
+                (bx_f + inv_bc * (y - by) as f32) as i32
+            } else {
+                cx
+            };
+            let lx = x_long.min(x_short).max(0) as usize;
+            let rx = x_long.max(x_short).min(fw_i - 1).max(0) as usize;
+            if lx >= rx { continue; }
+            let row = ((y - y_off) as usize) * fw;
+            for dst in &mut fb[(row + lx)..(row + rx)] {
+                *dst = blend_alpha_prescaled(*dst, inv, src_rb_a, src_g_a);
+            }
+        }
+    }
+
+    fn fill_triangle_alpha(&mut self, p0: (i32, i32), p1: (i32, i32), p2: (i32, i32), col: u32, alpha: u32) {
+        Self::fill_triangle_alpha_strip(
+            &mut self.fb, self.fb_w, 0, self.layout.map_y0, self.layout.map_y1,
+            p0, p1, p2, col, alpha,
+        );
+    }
+
+    /// Blit a pre-baked volumetric ARGB pixel-art sprite with optional horizontal mirror (`flip_x`),
+    /// per-row non-transparent span clipping (`sp.row_bounds`), SWAR blending, and strip-offset support!
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn blit_alpha_sprite_ex_strip(
+        fb: &mut [u32],
+        fb_w: usize,
+        y_off: i32,
+        clip_y0: i32,
+        clip_y1: i32,
+        sp: &Sprite,
+        dst_ax: i32,
+        dst_ay: i32,
+        scale: f32,
+        global_alpha: u32,
+        flip_x: bool,
+    ) {
+        if global_alpha < 4 || scale <= 0.05 || fb_w == 0 || sp.w == 0 || sp.h == 0 { return; }
+        let dw = ((sp.w as f32) * scale).round() as i32;
+        let dh = ((sp.h as f32) * scale).round() as i32;
+        if dw <= 0 || dh <= 0 { return; }
+        let ax = if flip_x { (sp.w as i32) - 1 - sp.anchor_x } else { sp.anchor_x };
+        let x0 = dst_ax - ((ax as f32) * scale).round() as i32;
+        let y0 = dst_ay - ((sp.anchor_y as f32) * scale).round() as i32;
+
+        let py_start = y0.max(clip_y0);
+        let py_end = (y0 + dh).min(clip_y1);
+        let px_start = x0.max(0);
+        let px_end = (x0 + dw).min(fb_w as i32);
+        if py_start >= py_end || px_start >= px_end { return; }
+
+        let step_fp = (65536.0 / scale).round().max(1.0) as i32;
+        let max_sx = (sp.w - 1) as i32;
+        let max_sy = (sp.h - 1) as i32;
+        let mut sy_fp = (py_start - y0) * step_fp;
+        let has_bounds = sp.row_bounds.len() == sp.h;
+        let full_alpha = global_alpha >= 255;
+
+        if !flip_x {
+            for py in py_start..py_end {
+                let sy = ((sy_fp >> 16).min(max_sy)) as usize;
+                sy_fp += step_fp;
+                let (rx0, rx1) = if has_bounds {
+                    let (bx0, bx1) = sp.row_bounds[sy];
+                    if bx0 >= bx1 { continue; }
+                    let a = (x0 + ((bx0 as f32) * scale).floor() as i32 - 1).max(px_start);
+                    let b = (x0 + ((bx1 as f32) * scale).ceil() as i32 + 1).min(px_end);
+                    if a >= b { continue; }
+                    (a, b)
+                } else {
+                    (px_start, px_end)
+                };
+                let srow = &sp.pixels[(sy * sp.w)..((sy + 1) * sp.w)];
+                let drow = ((py - y_off) as usize) * fb_w;
+                let dst_slice = &mut fb[(drow + rx0 as usize)..(drow + rx1 as usize)];
+                let mut sx_fp = (rx0 - x0) * step_fp;
+                if full_alpha {
+                    for dst in dst_slice {
+                        let sx = ((sx_fp >> 16).min(max_sx)) as usize;
+                        sx_fp += step_fp;
+                        let p = srow[sx];
+                        let sa = p >> 24;
+                        if sa < 6 { continue; }
+                        let rgb = p & 0x00ff_ffff;
+                        if sa >= 254 {
+                            *dst = rgb;
+                        } else {
+                            *dst = blend_alpha(*dst, rgb, sa);
+                        }
+                    }
+                } else {
+                    for dst in dst_slice {
+                        let sx = ((sx_fp >> 16).min(max_sx)) as usize;
+                        sx_fp += step_fp;
+                        let p = srow[sx];
+                        let sa = p >> 24;
+                        if sa < 6 { continue; }
+                        let eff_a = (sa * global_alpha) >> 8;
+                        if eff_a < 4 { continue; }
+                        *dst = blend_alpha(*dst, p & 0x00ff_ffff, eff_a.min(255));
+                    }
+                }
+            }
+        } else {
+            let sp_w_i = sp.w as i32;
+            for py in py_start..py_end {
+                let sy = ((sy_fp >> 16).min(max_sy)) as usize;
+                sy_fp += step_fp;
+                let (rx0, rx1) = if has_bounds {
+                    let (bx0, bx1) = sp.row_bounds[sy];
+                    if bx0 >= bx1 { continue; }
+                    let fbx0 = sp_w_i - bx1 as i32;
+                    let fbx1 = sp_w_i - bx0 as i32;
+                    let a = (x0 + ((fbx0 as f32) * scale).floor() as i32 - 1).max(px_start);
+                    let b = (x0 + ((fbx1 as f32) * scale).ceil() as i32 + 1).min(px_end);
+                    if a >= b { continue; }
+                    (a, b)
+                } else {
+                    (px_start, px_end)
+                };
+                let srow = &sp.pixels[(sy * sp.w)..((sy + 1) * sp.w)];
+                let drow = ((py - y_off) as usize) * fb_w;
+                let dst_slice = &mut fb[(drow + rx0 as usize)..(drow + rx1 as usize)];
+                let mut sx_fp = (rx0 - x0) * step_fp;
+                if full_alpha {
+                    for dst in dst_slice {
+                        let raw_sx = (sx_fp >> 16).min(max_sx);
+                        sx_fp += step_fp;
+                        let sx = (max_sx - raw_sx) as usize;
+                        let p = srow[sx];
+                        let sa = p >> 24;
+                        if sa < 6 { continue; }
+                        let rgb = p & 0x00ff_ffff;
+                        if sa >= 254 {
+                            *dst = rgb;
+                        } else {
+                            *dst = blend_alpha(*dst, rgb, sa);
+                        }
+                    }
+                } else {
+                    for dst in dst_slice {
+                        let raw_sx = (sx_fp >> 16).min(max_sx);
+                        sx_fp += step_fp;
+                        let sx = (max_sx - raw_sx) as usize;
+                        let p = srow[sx];
+                        let sa = p >> 24;
+                        if sa < 6 { continue; }
+                        let eff_a = (sa * global_alpha) >> 8;
+                        if eff_a < 4 { continue; }
+                        *dst = blend_alpha(*dst, p & 0x00ff_ffff, eff_a.min(255));
+                    }
+                }
+            }
+        }
+    }
+
+    fn stroke_rect(&mut self, x: i32, y: i32, w: i32, h: i32, col: u32) {
+        if w <= 0 || h <= 0 { return; }
+        self.fill_rect(x, y, w, 1, col);
+        self.fill_rect(x, y + h - 1, w, 1, col);
+        self.fill_rect(x, y, 1, h, col);
+        self.fill_rect(x + w - 1, y, 1, h, col);
+    }
+
+    fn draw_line_clipped(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, col: u32, alpha: u32, additive: bool) {
+        let dx = (x1 - x0).abs();
+        let dy = -(y1 - y0).abs();
+        let sx = if x0 < x1 { 1 } else { -1 };
+        let sy = if y0 < y1 { 1 } else { -1 };
+        let mut err = dx + dy;
+        let (mut x, mut y) = (x0, y0);
+        let fw = self.fb_w;
+        let fw_i = fw as i32;
+        let my0 = self.layout.map_y0;
+        let my1 = self.layout.map_y1;
+        for _ in 0..3200 {
+            if x >= 0 && x < fw_i && y >= my0 && y < my1 {
+                let idx = (y as usize) * fw + (x as usize);
+                self.fb[idx] = if additive { blend_add(self.fb[idx], col, alpha) }
+                    else if alpha >= 255 { col }
+                    else { blend_alpha(self.fb[idx], col, alpha) };
+            }
+            if x == x1 && y == y1 { break; }
+            let e2 = err << 1;
+            if e2 >= dy { err += dy; x += sx; }
+            if e2 <= dx { err += dx; y += sy; }
+        }
+    }
+
+    fn draw_dashed_line_clipped(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, col: u32, alpha: u32, dash_len: i32) {
+        let dx = (x1 - x0).abs();
+        let dy = -(y1 - y0).abs();
+        let sx = if x0 < x1 { 1 } else { -1 };
+        let sy = if y0 < y1 { 1 } else { -1 };
+        let mut err = dx + dy;
+        let (mut x, mut y) = (x0, y0);
+        let fw = self.fb_w;
+        let fw_i = fw as i32;
+        let my0 = self.layout.map_y0;
+        let my1 = self.layout.map_y1;
+        let dlen = dash_len.max(2);
+        for step in 0..3200 {
+            if ((step / dlen) & 1) == 0 && x >= 0 && x < fw_i && y >= my0 && y < my1 {
+                let idx = (y as usize) * fw + (x as usize);
+                self.fb[idx] = if alpha >= 255 { col } else { blend_alpha(self.fb[idx], col, alpha) };
+            }
+            if x == x1 && y == y1 { break; }
+            let e2 = err << 1;
+            if e2 >= dy { err += dy; x += sx; }
+            if e2 <= dx { err += dx; y += sy; }
+        }
+    }
+
+    fn draw_arrow_clipped(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, col: u32, alpha: u32, dashed: bool) {
+        if dashed {
+            self.draw_dashed_line_clipped(x0, y0, x1, y1, col, alpha, 5);
+        } else {
+            self.draw_line_clipped(x0, y0, x1, y1, col, alpha, false);
+        }
+        let vx = (x1 - x0) as f32;
+        let vy = (y1 - y0) as f32;
+        let len = (vx * vx + vy * vy).sqrt();
+        if len >= 10.0 {
+            let ux = vx / len;
+            let uy = vy / len;
+            let head = 8.0f32;
+            let wing = 4.5f32;
+            let bx = (x1 as f32) - ux * head;
+            let by = (y1 as f32) - uy * head;
+            let lx = (bx - uy * wing).round() as i32;
+            let ly = (by + ux * wing).round() as i32;
+            let rx = (bx + uy * wing).round() as i32;
+            let ry = (by - ux * wing).round() as i32;
+            self.draw_line_clipped(x1, y1, lx, ly, col, alpha, false);
+            self.draw_line_clipped(x1, y1, rx, ry, col, alpha, false);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_iso_world_circle_outline_strip(
+        fb: &mut [u32],
+        fb_w: usize,
+        y_off: i32,
+        clip_y0: i32,
+        clip_y1: i32,
+        map_y0: i32,
+        cam_x: f32,
+        cam_y: f32,
+        zoom: f32,
+        wx: i32,
+        wy: i32,
+        wz: i32,
+        r_world: i32,
+        col: u32,
+        alpha: u32,
+        dashed: bool,
+    ) {
+        if r_world <= 0 || alpha == 0 { return; }
+        let steps = (r_world * 4).clamp(28, 160);
+        let fw_i = fb_w as i32;
+        let inv = 256 - alpha;
+        let src_rb_a = (col & 0x00FF_00FF) * alpha;
+        let src_g_a = (col & 0x0000_FF00) * alpha;
+        let opaque = alpha >= 255;
+        for k in 0..steps {
+            if dashed && ((k / 3) & 1) == 1 { continue; }
+            let a = ((k * 256) / steps) as i16;
+            let pxw = wx + ((cos_256(a) as i32 * r_world) >> 8);
+            let pyw = wy + ((sin_256(a) as i32 * r_world) >> 8);
+            let (ix, iy) = world_to_iso(pxw, pyw);
+            let px = (((ix as f32) - cam_x) * zoom).round() as i32;
+            let py = map_y0 + ((((iy - wz) as f32) - cam_y) * zoom).round() as i32;
+            if px >= 0 && px < fw_i && py >= clip_y0 && py < clip_y1 {
+                let idx = ((py - y_off) as usize) * fb_w + (px as usize);
+                fb[idx] = if opaque { col } else { blend_alpha_prescaled(fb[idx], inv, src_rb_a, src_g_a) };
+            }
+        }
+    }
+
+    fn draw_iso_world_circle_outline(&mut self, wx: i32, wy: i32, wz: i32, r_world: i32, col: u32, alpha: u32, dashed: bool) {
+        Self::draw_iso_world_circle_outline_strip(
+            &mut self.fb, self.fb_w, 0, self.layout.map_y0, self.layout.map_y1,
+            self.layout.map_y0, self.cam_x, self.cam_y, self.zoom,
+            wx, wy, wz, r_world, col, alpha, dashed,
+        );
+    }
+
+    /// Zero-div analytic-span additive radial light pool on the isometric ground plane (SWAR blend_add!).
+    /// Used for Blade Runner sodium-vapor streetlamps, storefront neon reflections & combat flash pools!
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn draw_iso_world_circle_add_strip(
+        fb: &mut [u32],
+        fb_w: usize,
+        y_off: i32,
+        clip_y0: i32,
+        clip_y1: i32,
+        map_y0: i32,
+        cam_x: f32,
+        cam_y: f32,
+        zoom: f32,
+        wx: i32,
+        wy: i32,
+        wz: i32,
+        r_world: i32,
+        col: u32,
+        max_alpha: u32,
+    ) {
+        if max_alpha < 3 || r_world <= 0 || fb_w == 0 { return; }
+        let (ix, iy) = world_to_iso(wx, wy);
+        let cx = (((ix as f32) - cam_x) * zoom).round() as i32;
+        let cy = map_y0 + ((((iy - wz) as f32) - cam_y) * zoom).round() as i32;
+        let rx = ((r_world as f32) * 1.414 * zoom).round() as i32;
+        let ry = ((r_world as f32) * 0.707 * zoom).round() as i32;
+        if rx <= 1 || ry <= 1 { return; }
+        let y0 = (cy - ry).max(clip_y0);
+        let y1 = (cy + ry).min(clip_y1 - 1);
+        if y0 > y1 { return; }
+        let fw_i = fb_w as i32;
+        let x_min = (cx - rx).max(0);
+        let x_max = (cx + rx).min(fw_i - 1);
+        if x_min > x_max { return; }
+
+        let rx_f = rx as f32;
+        let inv_rx2 = 1.0f32 / (rx_f * rx_f);
+        let inv_ry2 = 1.0f32 / ((ry as f32) * (ry as f32));
+        let max_a_f = max_alpha as f32;
+
+        for py in y0..=y1 {
+            let dy = (py - cy) as f32;
+            let ny2 = dy * dy * inv_ry2;
+            let rem_y = 1.0 - ny2;
+            if rem_y <= 0.0 { continue; }
+            let dx_max = (rem_y.sqrt() * rx_f) as i32;
+            let sx0 = (cx - dx_max).max(x_min);
+            let sx1 = (cx + dx_max).min(x_max);
+            if sx0 > sx1 { continue; }
+            let off = ((py - y_off) as usize) * fb_w;
+            let row = &mut fb[(off + sx0 as usize)..=(off + sx1 as usize)];
+            let mut dx = (sx0 - cx) as f32;
+            for dst in row {
+                let rem = rem_y - dx * dx * inv_rx2;
+                dx += 1.0;
+                if rem > 0.0 {
+                    let a = (rem * rem * max_a_f) as u32;
+                    if a >= 2 {
+                        *dst = blend_add(*dst, col, a);
+                    }
+                }
+            }
+        }
+    }
+
+    fn draw_iso_world_circle_add(&mut self, wx: i32, wy: i32, wz: i32, r_world: i32, col: u32, max_alpha: u32) {
+        Self::draw_iso_world_circle_add_strip(
+            &mut self.fb, self.fb_w, 0, self.layout.map_y0, self.layout.map_y1,
+            self.layout.map_y0, self.cam_x, self.cam_y, self.zoom,
+            wx, wy, wz, r_world, col, max_alpha,
+        );
+    }
+
+    /// Additive triangle rasterizer with smooth distance falloff from apex `p0` & subtle Bayer grain
+    /// for Blade Runner / Brigador volumetric vehicle & mech sodium-amber headlight cones (zero idiv!).
+    fn fill_triangle_add_beam(&mut self, p0: (i32, i32), p1: (i32, i32), p2: (i32, i32), col: u32, max_alpha: u32) {
+        if max_alpha < 3 { return; }
+        let mut pts = [p0, p1, p2];
+        if pts[1].1 < pts[0].1 { pts.swap(0, 1); }
+        if pts[2].1 < pts[1].1 { pts.swap(1, 2); }
+        if pts[1].1 < pts[0].1 { pts.swap(0, 1); }
+        let (ax, ay) = pts[0];
+        let (bx, by) = pts[1];
+        let (cx, cy) = pts[2];
+        if cy == ay { return; }
+
+        let my0 = self.layout.map_y0;
+        let my1 = self.layout.map_y1;
+        let fw_i = self.fb_w as i32;
+        let fw = self.fb_w;
+        let y_start = ay.max(my0);
+        let y_end = cy.min(my1 - 1);
+        if y_start > y_end { return; }
+
+        let mid_x = (p1.0 + p2.0) / 2;
+        let mid_y = (p1.1 + p2.1) / 2;
+        let mdx = (mid_x - p0.0) as f32;
+        let mdy = (mid_y - p0.1) as f32;
+        let max_d2 = (mdx * mdx + mdy * mdy).max(64.0);
+        let alpha_per_d2 = (max_alpha as f32) / max_d2;
+
+        let inv_ac = (cx - ax) as f32 / (cy - ay).max(1) as f32;
+        let dy_ab = by - ay;
+        let dy_bc = cy - by;
+        let inv_ab = if dy_ab > 0 { (bx - ax) as f32 / dy_ab as f32 } else { 0.0 };
+        let inv_bc = if dy_bc > 0 { (cx - bx) as f32 / dy_bc as f32 } else { 0.0 };
+        let ax_f = ax as f32;
+        let bx_f = bx as f32;
+
+        for y in y_start..=y_end {
+            let x_long = (ax_f + inv_ac * (y - ay) as f32) as i32;
+            let x_short = if y < by {
+                if dy_ab > 0 { (ax_f + inv_ab * (y - ay) as f32) as i32 } else { bx }
+            } else if dy_bc > 0 {
+                (bx_f + inv_bc * (y - by) as f32) as i32
+            } else {
+                cx
+            };
+            let lx = x_long.min(x_short).max(0);
+            let rx = x_long.max(x_short).min(fw_i - 1);
+            if lx >= rx { continue; }
+            let row = (y as usize) * fw;
+            let dy0 = (y - p0.1) as f32;
+            let rem_y = max_d2 - dy0 * dy0;
+            if rem_y <= 0.0 { continue; }
+            let y_par = (y & 1) as u32;
+            let slice = &mut self.fb[(row + lx as usize)..(row + rx as usize)];
+            let mut dx0 = (lx - p0.0) as f32;
+            let mut x_par = (lx & 1) as u32;
+            for dst in slice {
+                let rem = rem_y - dx0 * dx0;
+                dx0 += 1.0;
+                let dither = (x_par ^ y_par) * 10;
+                x_par ^= 1;
+                if rem > 0.0 {
+                    let a = ((rem * alpha_per_d2) as u32).saturating_sub(dither);
+                    if a >= 3 {
+                        *dst = blend_add(*dst, col, a);
+                    }
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_iso_world_circle_filled_strip(
+        fb: &mut [u32],
+        fb_w: usize,
+        y_off: i32,
+        clip_y0: i32,
+        clip_y1: i32,
+        map_y0: i32,
+        cam_x: f32,
+        cam_y: f32,
+        zoom: f32,
+        wx: i32,
+        wy: i32,
+        wz: i32,
+        r_world: i32,
+        col: u32,
+        alpha: u32,
+    ) {
+        if alpha == 0 || r_world <= 0 || fb_w == 0 { return; }
+        let (ix, iy) = world_to_iso(wx, wy);
+        let cx = (((ix as f32) - cam_x) * zoom).round() as i32;
+        let cy = map_y0 + ((((iy - wz) as f32) - cam_y) * zoom).round() as i32;
+        let rx = ((r_world as f32) * 1.414 * zoom).round() as i32;
+        let ry = ((r_world as f32) * 0.707 * zoom).round() as i32;
+        if rx <= 0 || ry <= 0 { return; }
+        let y0 = (cy - ry).max(clip_y0);
+        let y1 = (cy + ry).min(clip_y1 - 1);
+        if y0 > y1 { return; }
+        let fw_i = fb_w as i32;
+        let x_min = (cx - rx).max(0);
+        let x_max = (cx + rx).min(fw_i - 1);
+        if x_min > x_max { return; }
+
+        let rx_f = rx as f32;
+        let inv_ry2 = 1.0f32 / ((ry as f32) * (ry as f32));
+        let inv = 256 - alpha;
+        let src_rb_a = (col & 0x00FF_00FF) * alpha;
+        let src_g_a = (col & 0x0000_FF00) * alpha;
+
+        for py in y0..=y1 {
+            let dy = (py - cy) as f32;
+            let rem = 1.0 - dy * dy * inv_ry2;
+            if rem < 0.0 { continue; }
+            let dx_max = (rem.sqrt() * rx_f) as i32;
+            let sx0 = (cx - dx_max).max(x_min);
+            let sx1 = (cx + dx_max).min(x_max);
+            if sx0 > sx1 { continue; }
+            let off = ((py - y_off) as usize) * fb_w;
+            for dst in &mut fb[(off + sx0 as usize)..=(off + sx1 as usize)] {
+                *dst = blend_alpha_prescaled(*dst, inv, src_rb_a, src_g_a);
+            }
+        }
+    }
+
+    fn draw_iso_world_circle_filled(&mut self, wx: i32, wy: i32, wz: i32, r_world: i32, col: u32, alpha: u32) {
+        Self::draw_iso_world_circle_filled_strip(
+            &mut self.fb, self.fb_w, 0, self.layout.map_y0, self.layout.map_y1,
+            self.layout.map_y0, self.cam_x, self.cam_y, self.zoom,
+            wx, wy, wz, r_world, col, alpha,
+        );
+    }
+
+    fn draw_iso_world_arc(&mut self, wx: i32, wy: i32, wz: i32, r_world: i32, start256: i32, len256: i32, col: u32) {
+        let fw = self.fb_w;
+        let fw_i = fw as i32;
+        let my0 = self.layout.map_y0;
+        let my1 = self.layout.map_y1;
+        for k in 0..=len256 {
+            let a = ((start256 + k) & 255) as i16;
+            let pxw = wx + ((cos_256(a) as i32 * r_world) >> 8);
+            let pyw = wy + ((sin_256(a) as i32 * r_world) >> 8);
+            let (px, py) = self.world3_to_fb(pxw, pyw, wz);
+            if px >= 1 && px < fw_i - 1 && py >= my0 + 1 && py < my1 - 1 {
+                let idx = (py as usize) * fw + (px as usize);
+                self.fb[idx] = col;
+                self.fb[idx + 1] = col;
+            }
+        }
+    }
+
+    /// Ultra-fast 16.16 Fixed-Point DDA Sprite/Prop Blitter with:
+    ///   - Per-row non-transparent `row_bounds` span skipping (skips empty sprite borders & corners!)
+    ///   - SWAR 4-opaque fast-path (`(p0&p1&p2&p3) >= OPAQUE_FLAG`, zero divisions!)
+    ///   - Exact branchless reciprocal division for `solid_cnt == 3` (`(x * 683) >> 11`, bit-exact 0..=765!)
+    ///   - Strip-offset (`y_off`) support for zero-overhead parallel horizontal strip rendering!
+    #[allow(clippy::too_many_arguments)]
+    fn blit_anchored_strip(
+        fb: &mut [u32],
+        fb_w: usize,
+        y_off: i32,
+        clip_y0: i32,
+        clip_y1: i32,
+        pixels: &[u32],
+        row_bounds: &[(u16, u16)],
+        sw: usize,
+        sh: usize,
+        anchor_x: i32,
+        anchor_y: i32,
+        dst_ax: i32,
+        dst_ay: i32,
+        zoom: f32,
+        ghost_alpha: u32,
+    ) {
+        if sw == 0 || sh == 0 || fb_w == 0 { return; }
+        let dw = ((sw as f32) * zoom).round() as i32;
+        let dh = ((sh as f32) * zoom).round() as i32;
+        if dw <= 0 || dh <= 0 { return; }
+        let x0 = dst_ax - ((anchor_x as f32) * zoom).round() as i32;
+        let y0 = dst_ay - ((anchor_y as f32) * zoom).round() as i32;
+
+        let py_start = y0.max(clip_y0);
+        let py_end = (y0 + dh).min(clip_y1);
+        let px_start = x0.max(0);
+        let px_end = (x0 + dw).min(fb_w as i32);
+        if py_start >= py_end || px_start >= px_end { return; }
+
+        let step_fp = (65536.0 / zoom).round().max(1.0) as i32;
+        let max_sx = (sw - 1) as i32;
+        let max_sy = (sh - 1) as i32;
+        let mut sy_fp = (py_start - y0) * step_fp;
+        let has_bounds = row_bounds.len() == sh;
+        let full_opaque = ghost_alpha >= 255;
+
+        if zoom < 0.72 && sw >= 32 && sh >= 32 {
+            // Crisp 2x2 area-filtered downsample for 2x hi-res sprites: preserves thin barrels,
+            // visors, glowing lights & dark outlines with ZERO hardware divisions!
+            let half_step = step_fp >> 1;
+            let step_u = step_fp as u32;
+            let half_u = half_step as u32;
+            let max_sx_u = sw - 1;
+            let cov1_a = (155 * ghost_alpha) >> 8;
+            let cov2_a = (225 * ghost_alpha) >> 8;
+            let cov3_a = (255 * ghost_alpha) >> 8;
+            let cov3_solid = cov3_a >= 250;
+
+            for py in py_start..py_end {
+                let sy0 = ((sy_fp >> 16).min(max_sy)) as usize;
+                let sy1 = (((sy_fp + half_step) >> 16).min(max_sy)) as usize;
+                sy_fp += step_fp;
+
+                let (rx0, rx1) = if has_bounds {
+                    let (a0, a1) = row_bounds[sy0];
+                    let (b0, b1) = row_bounds[sy1];
+                    let (bx0, bx1) = if a0 >= a1 {
+                        if b0 >= b1 { continue; }
+                        (b0, b1)
+                    } else if b0 >= b1 {
+                        (a0, a1)
+                    } else {
+                        (a0.min(b0), a1.max(b1))
+                    };
+                    let ra = (x0 + ((bx0 as f32) * zoom).floor() as i32 - 2).max(px_start);
+                    let rb = (x0 + ((bx1 as f32) * zoom).ceil() as i32 + 1).min(px_end);
+                    if ra >= rb { continue; }
+                    (ra, rb)
+                } else {
+                    (px_start, px_end)
+                };
+
+                let srow0 = &pixels[(sy0 * sw)..((sy0 + 1) * sw)];
+                let srow1 = &pixels[(sy1 * sw)..((sy1 + 1) * sw)];
+                let drow = ((py - y_off) as usize) * fb_w;
+                let dst_slice = &mut fb[(drow + rx0 as usize)..(drow + rx1 as usize)];
+                let mut sx_fp = ((rx0 - x0) * step_fp) as u32;
+
+                if cov3_solid {
+                    for dst in dst_slice {
+                        let sx0 = ((sx_fp >> 16) as usize).min(max_sx_u);
+                        let sx1 = (((sx_fp + half_u) >> 16) as usize).min(max_sx_u);
+                        sx_fp += step_u;
+
+                        let p0 = srow0[sx0];
+                        let p1 = srow0[sx1];
+                        let p2 = srow1[sx0];
+                        let p3 = srow1[sx1];
+                        if (p0 | p1 | p2 | p3) == 0 {
+                            continue;
+                        }
+                        if (p0 & p1 & p2 & p3) >= OPAQUE_FLAG {
+                            let rb = (((p0 & 0x00FF_00FF) + (p1 & 0x00FF_00FF) + (p2 & 0x00FF_00FF) + (p3 & 0x00FF_00FF)) >> 2) & 0x00FF_00FF;
+                            let g = (((p0 & 0x0000_FF00) + (p1 & 0x0000_FF00) + (p2 & 0x0000_FF00) + (p3 & 0x0000_FF00)) >> 2) & 0x0000_FF00;
+                            *dst = rb | g;
+                            continue;
+                        }
+
+                        let mut rb_sum = 0u32;
+                        let mut g_sum = 0u32;
+                        let mut solid_cnt = 0u32;
+                        let mut sh_cnt = 0u32;
+                        for p in [p0, p1, p2, p3] {
+                            if p >= OPAQUE_FLAG {
+                                rb_sum += p & 0x00FF_00FF;
+                                g_sum += p & 0x0000_FF00;
+                                solid_cnt += 1;
+                            } else if p == SHADOW_FLAG {
+                                sh_cnt += 1;
+                            }
+                        }
+
+                        if solid_cnt > 0 {
+                            match solid_cnt {
+                                1 => *dst = blend_alpha(*dst, rb_sum | g_sum, cov1_a),
+                                2 => {
+                                    let rgb = ((rb_sum >> 1) & 0x00FF_00FF) | ((g_sum >> 1) & 0x0000_FF00);
+                                    *dst = blend_alpha(*dst, rgb, cov2_a);
+                                }
+                                _ => {
+                                    let r = ((rb_sum >> 16) * 683) >> 11;
+                                    let g = ((g_sum >> 8) * 683) >> 11;
+                                    let b = ((rb_sum & 0xFFFF) * 683) >> 11;
+                                    *dst = (r << 16) | (g << 8) | b;
+                                }
+                            }
+                        } else if sh_cnt >= 2 {
+                            *dst = blend_black(*dst, 146);
+                        }
+                    }
+                } else {
+                    for dst in dst_slice {
+                        let sx0 = ((sx_fp >> 16) as usize).min(max_sx_u);
+                        let sx1 = (((sx_fp + half_u) >> 16) as usize).min(max_sx_u);
+                        sx_fp += step_u;
+
+                        let p0 = srow0[sx0];
+                        let p1 = srow0[sx1];
+                        let p2 = srow1[sx0];
+                        let p3 = srow1[sx1];
+                        if (p0 | p1 | p2 | p3) == 0 {
+                            continue;
+                        }
+                        if (p0 & p1 & p2 & p3) >= OPAQUE_FLAG {
+                            let rb = (((p0 & 0x00FF_00FF) + (p1 & 0x00FF_00FF) + (p2 & 0x00FF_00FF) + (p3 & 0x00FF_00FF)) >> 2) & 0x00FF_00FF;
+                            let g = (((p0 & 0x0000_FF00) + (p1 & 0x0000_FF00) + (p2 & 0x0000_FF00) + (p3 & 0x0000_FF00)) >> 2) & 0x0000_FF00;
+                            *dst = blend_alpha(*dst, rb | g, cov3_a);
+                            continue;
+                        }
+
+                        let mut rb_sum = 0u32;
+                        let mut g_sum = 0u32;
+                        let mut solid_cnt = 0u32;
+                        let mut sh_cnt = 0u32;
+                        for p in [p0, p1, p2, p3] {
+                            if p >= OPAQUE_FLAG {
+                                rb_sum += p & 0x00FF_00FF;
+                                g_sum += p & 0x0000_FF00;
+                                solid_cnt += 1;
+                            } else if p == SHADOW_FLAG {
+                                sh_cnt += 1;
+                            }
+                        }
+
+                        if solid_cnt > 0 {
+                            let (rgb, eff_a) = match solid_cnt {
+                                1 => (rb_sum | g_sum, cov1_a),
+                                2 => (((rb_sum >> 1) & 0x00FF_00FF) | ((g_sum >> 1) & 0x0000_FF00), cov2_a),
+                                _ => {
+                                    let r = ((rb_sum >> 16) * 683) >> 11;
+                                    let g = ((g_sum >> 8) * 683) >> 11;
+                                    let b = ((rb_sum & 0xFFFF) * 683) >> 11;
+                                    ((r << 16) | (g << 8) | b, cov3_a)
+                                }
+                            };
+                            *dst = blend_alpha(*dst, rgb, eff_a);
+                        } else if sh_cnt >= 2 {
+                            *dst = blend_black(*dst, 146);
+                        }
+                    }
+                }
+            }
+            return;
+        }
+
+        // 1x Crisp Nearest-Neighbor DDA Path (zoom >= 0.72)
+        for py in py_start..py_end {
+            let sy = ((sy_fp >> 16).min(max_sy)) as usize;
+            sy_fp += step_fp;
+            let (rx0, rx1) = if has_bounds {
+                let (bx0, bx1) = row_bounds[sy];
+                if bx0 >= bx1 { continue; }
+                let ra = (x0 + ((bx0 as f32) * zoom).floor() as i32 - 1).max(px_start);
+                let rb = (x0 + ((bx1 as f32) * zoom).ceil() as i32 + 1).min(px_end);
+                if ra >= rb { continue; }
+                (ra, rb)
+            } else {
+                (px_start, px_end)
+            };
+            let srow = &pixels[(sy * sw)..((sy + 1) * sw)];
+            let drow = ((py - y_off) as usize) * fb_w;
+            let dst_slice = &mut fb[(drow + rx0 as usize)..(drow + rx1 as usize)];
+            let mut sx_fp = (rx0 - x0) * step_fp;
+
+            if full_opaque {
+                for dst in dst_slice {
+                    let sx = ((sx_fp >> 16).min(max_sx)) as usize;
+                    sx_fp += step_fp;
+                    let p = srow[sx];
+                    if p == 0 { continue; }
+                    if p >= OPAQUE_FLAG {
+                        *dst = p & 0x00ff_ffff;
+                    } else if p == SHADOW_FLAG {
+                        *dst = blend_black(*dst, 136); // 256 - 120 = 136
+                    }
+                }
+            } else {
+                for dst in dst_slice {
+                    let sx = ((sx_fp >> 16).min(max_sx)) as usize;
+                    sx_fp += step_fp;
+                    let p = srow[sx];
+                    if p == 0 { continue; }
+                    if p == SHADOW_FLAG {
+                        *dst = blend_black(*dst, 136);
+                    } else {
+                        *dst = blend_alpha(*dst, p & 0x00ff_ffff, ghost_alpha);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Compute smooth per-building cutaway opacities so buildings NEVER block units behind them
+    /// AND buildings in direct focus of the camera or cursor smoothly fade translucent!
+    pub fn update_building_fades(&mut self, s: &SimState, hovered_bldg: i16, blend_rate: f32) {
+        let nb = (s.bldg_count as usize).min(MAX_BUILDINGS);
+        let lay = self.layout;
+        let zoom = self.zoom;
+        let vcx = (lay.view_w as f32) * 0.5;
+        let vcy = (lay.map_y0 as f32) + (lay.view_h as f32) * 0.5;
+        let focus_rx = (lay.view_w as f32 * 0.175).clamp(110.0, 260.0);
+        let focus_ry = (lay.view_h as f32 * 0.215).clamp(88.0, 210.0);
+        let cam_zoom_strength = ((zoom - 0.72) / 0.65).clamp(0.0, 1.0);
+        let cursor_in_map = !self.show_launch_menu
+            && !self.show_video_menu
+            && !self.show_keys_overlay
+            && self.mouse_fb_y >= lay.map_y0
+            && self.mouse_fb_y < lay.map_y1;
+
+        // Pre-collect visible active ground units' screen coordinates & world bounds for fast O(B + U) culling!
+        let mut vis_units: Vec<(i32, i32, i32, i32, i16)> = Vec::with_capacity(64);
+        for i in 0..MAX_UNITS {
+            if s.u_active[i] == 0 || s.u_state[i] == STATE_EMBARKED { continue; }
+            if self.fog_of_war && s.u_team[i] == 1 && (s.u_spotted[i] & 1) == 0 { continue; }
+            let def = &UNIT_DEFS[s.u_type[i] as usize];
+            if def.is_air || s.u_state[i] == STATE_JUMPING { continue; }
+            let (wx_f, wy_f) = self.unit_interp_world(s, i);
+            let wx = wx_f.round() as i32;
+            let wy = wy_f.round() as i32;
+            let ez = world_elev_z(s, wx, wy);
+            let (ux, uy) = self.world3_to_fb(wx, wy, ez + 6);
+            if ux >= -40 && ux <= self.fb_w as i32 + 40 && uy >= lay.map_y0 - 40 && uy <= lay.map_y1 + 40 {
+                vis_units.push((ux, uy, wx, wy, s.u_garrison_bldg[i]));
+            }
+        }
+
+        let rate = blend_rate.clamp(0.05, 1.0);
+        for b in 0..nb {
+            if s.b_active[b] == 0 {
+                self.bldg_fade[b] = 1.0;
+                continue;
+            }
+            let bx0 = (s.b_x[b] as i32) * TILE_PX;
+            let by0 = (s.b_y[b] as i32) * TILE_PX;
+            let bx1 = bx0 + (s.b_w[b] as i32) * TILE_PX;
+            let by1 = by0 + (s.b_h[b] as i32) * TILE_PX;
+            let ez = elev_z_px(s.building_base_elev(b));
+            let st_tier = s.b_stories[b].min(3) as usize;
+            let roof_h = BLDG_ROOF_Z_PX[st_tier] + 10;
+
+            let (sx_left, _) = self.world3_to_fb(bx0, by1, ez);
+            let (sx_right, _) = self.world3_to_fb(bx1, by0, ez);
+            let (_, sy_top) = self.world3_to_fb(bx0, by0, ez + roof_h);
+            let (_, sy_bot) = self.world3_to_fb(bx1, by1, ez);
+            let pad = (8.0 * zoom).round() as i32;
+            let x_min = sx_left - pad;
+            let x_max = sx_right + pad;
+            let y_min = sy_top;
+            let y_max = sy_bot;
+
+            let mut target = 1.0f32;
+            if x_max >= 0 && x_min <= self.fb_w as i32 && y_max >= lay.map_y0 && y_min <= lay.map_y1 {
+                // 1. Direct Camera Focus Cutaway: measure distance from viewport center to the closest
+                //    point on the building's extruded screen box so towering 3F spires covering the center
+                //    reticle fade smoothly to a crystal-clear cutaway (~0.30)!
+                if cam_zoom_strength > 0.01 && !self.show_launch_menu && !self.show_video_menu && !self.show_keys_overlay {
+                    let near_x = vcx.clamp(x_min as f32, x_max as f32);
+                    let near_y = vcy.clamp(y_min as f32, y_max as f32);
+                    let ndx = (near_x - vcx) / focus_rx;
+                    let ndy = (near_y - vcy) / focus_ry;
+                    let d2 = ndx * ndx + ndy * ndy;
+                    if d2 < 1.0 {
+                        let falloff = (1.0 - d2.sqrt()).powf(0.70);
+                        let min_focus_a = match st_tier {
+                            3 => 0.28,
+                            2 => 0.38,
+                            _ => 0.52,
+                        };
+                        let focus_a = 1.0 - (1.0 - min_focus_a) * falloff * cam_zoom_strength;
+                        target = target.min(focus_a);
+                    }
+                }
+
+                // 2. Cursor Upper-Facade / LOS Cutaway: fade spires obstructing street tiles behind them!
+                if cursor_in_map
+                    && self.mouse_fb_x >= x_min && self.mouse_fb_x <= x_max
+                    && self.mouse_fb_y >= y_min && self.mouse_fb_y <= y_max
+                    && (self.show_los_tool || hovered_bldg != b as i16)
+                {
+                    target = target.min(0.36);
+                }
+
+                // 3. Direct Unit Occlusion Cutaway: fade any building standing in front of an active ground squad!
+                let front_depth = bx1 + by1 - 6;
+                for &(ux, uy, uwx, uwy, ug_bldg) in &vis_units {
+                    if ug_bldg == b as i16 { continue; }
+                    if ux >= x_min && ux <= x_max && uy >= y_min && uy <= y_max
+                        && (uwx + uwy) < front_depth
+                        && uwx < bx1 + 8 && uwy < by1 + 8
+                    {
+                        target = target.min(0.28);
+                        break;
+                    }
+                }
+            }
+
+            let cur = self.bldg_fade[b];
+            let next = cur + (target - cur) * rate;
+            self.bldg_fade[b] = if (target - next).abs() < 0.008 { target } else { next };
+        }
+    }
+
+    // ========================================================================
+    // Master Frame Render (Dynamic Resolution + Continuous Smooth Zoom)
+    // ========================================================================
+    pub fn render(
+        &mut self,
+        session: &GameSession,
+        selected: &BTreeSet<usize>,
+        paused: bool,
+        speed: f32,
+        audio_hud: AudioHudState,
+        display: &DisplaySettings,
+    ) {
+        let s = &*session.state;
+        let did_full_rebuild = s.map_id != self.cached_map_id || self.cached_terrain_ver < 0 || s.terrain_ver < self.cached_terrain_ver;
+        if did_full_rebuild {
+            self.rebuild_terrain_cache(s);
+            self.last_render_ms = 0.0;
+        } else if s.terrain_ver != self.cached_terrain_ver {
+            self.patch_changed_terrain_tiles(s);
+        }
+        let t_render_start = std::time::Instant::now();
+        self.clamp_camera();
+
+        let fw = self.fb_w;
+        let fh = self.fb_h;
+        let lay = self.layout;
+        let zoom = self.zoom;
+
+        // 1. Persistent-Pool Multi-Threaded 2-Level Mipmapped 16.16 DDA Isometric Ground Blit!
+        //    - Close/Tactical zoom (> 0.72x): blits 2x HI-RES ground (1:1 native detail @ 2x zoom!)
+        //    - Strategic overview (<= 0.72x): blits 4x box-filtered 1x mipmap (zero pixel shimmer!)
+        let use_hi = zoom > 0.72 && self.iso_ground_hi.len() == ISO_W_HI * ISO_H_HI;
+        let (src_buf, src_w, src_h, gscale): (&[u32], usize, usize, f32) = if use_hi {
+            (&self.iso_ground_hi, ISO_W_HI, ISO_H_HI, 2.0)
+        } else {
+            (&self.iso_ground_cache, ISO_W, ISO_H, 1.0)
+        };
+        let step_fp = ((65536.0 * gscale) / zoom).round().max(1.0) as i32;
+        let ix_start_fp = (self.cam_x * gscale * 65536.0).round() as i32;
+        let iy_start_fp = (self.cam_y * gscale * 65536.0).round() as i32;
+        let src_w_i = src_w as i32;
+        let src_h_i = src_h as i32;
+        let view_h = lay.view_h as usize;
+        let map_y0 = lay.map_y0 as usize;
+        let exact_1to1 = (zoom - gscale).abs() < 1e-4;
+        let cx_1to1 = (self.cam_x * gscale).round() as i32;
+
+        // Pre-clip valid horizontal span `[vx0..vx1]` ONCE per frame -> ZERO bounds checks inside inner pixel loop!
+        let (vx0, vx1) = {
+            let ix0 = ix_start_fp as i64;
+            let st = step_fp as i64;
+            let lim = (src_w_i as i64) << 16;
+            let a = if ix0 < 0 { ((-ix0 + st - 1) / st).min(fw as i64) } else { 0 } as usize;
+            let b = if ix0 >= lim {
+                0
+            } else {
+                (((lim - 1 - ix0) / st) + 1).min(fw as i64).max(0) as usize
+            };
+            (a.min(b), b)
+        };
+        let ix_vx0_fp = (ix_start_fp as i64 + (vx0 as i64) * (step_fp as i64)) as i32;
+
+        // Precompute SWAR pre-scaled Blue-vs-Red WARNO Command Zone interior fills!
+        // Shows the live Blue-controlled portion (cyan-blue) vs Red-controlled portion (crimson-red)
+        // directly inside each hard-edged 4-5 sided polygon (ZERO yellow/orange fills!).
+        #[derive(Clone, Copy)]
+        struct ZoneBlend {
+            inv_a: u32,
+            rb_a: u32,
+            g_a: u32,
+            has_tint: bool,
+            show_split: bool,
+        }
+        const BLUE_COL: u32 = 0x22d3ee;
+        const BLUE_A: u32 = 30;
+        const BLUE_INV_A: u32 = 256 - BLUE_A;
+        const BLUE_RB_A: u32 = (BLUE_COL & 0x00FF_00FF) * BLUE_A;
+        const BLUE_G_A: u32 = (BLUE_COL & 0x0000_FF00) * BLUE_A;
+
+        const RED_COL: u32 = 0xf87171;
+        const RED_A: u32 = 30;
+        const RED_INV_A: u32 = 256 - RED_A;
+        const RED_RB_A: u32 = (RED_COL & 0x00FF_00FF) * RED_A;
+        const RED_G_A: u32 = (RED_COL & 0x0000_FF00) * RED_A;
+
+        let mask_w = ISO_W / 2;
+        let mask_h = ISO_H / 2;
+        let mask_shift: u32 = if use_hi { 2 } else { 1 };
+        let use_zfill = self.zone_fill_on && self.iso_zone_mask.len() == mask_w * mask_h;
+        let spec_z = s.map_spec();
+        let mut zblends = [ZoneBlend {
+            inv_a: 256, rb_a: 0, g_a: 0, has_tint: false, show_split: false,
+        }; NUM_SECTORS];
+        if use_zfill {
+            for k in 0..NUM_SECTORS {
+                let sec = &spec_z.sectors[k];
+                let sx = sec.x_tiles * TILE_PX + 8;
+                let sy = sec.y_tiles * TILE_PX + 8;
+                let vis_ok = !self.fog_of_war || s.sec_owner[k] == 0 || self.world_fog_vis(sx, sy) > 0;
+                // Only show Blue-vs-Red AoC split inside contested or actively fought-over Control Zones!
+                // Uncontested owned zones render cleanly solid Blue or solid Red; empty neutral zones stay subtle slate.
+                let show_split = vis_ok
+                    && (s.sec_contested[k] != 0
+                        || (s.sec_owner[k] == -1 && (s.sec_force_blue[k] > 0 || s.sec_force_red[k] > 0)));
+                let (tcol, ta) = if !vis_ok {
+                    (0x64748b, 10u32)
+                } else if show_split {
+                    (0x94a3b8, 10u32)
+                } else {
+                    match s.sec_owner[k] {
+                        0 => (BLUE_COL, 26u32),
+                        1 => (RED_COL, 26u32),
+                        _ => (0x94a3b8, 10u32),
+                    }
+                };
+                zblends[k] = ZoneBlend {
+                    inv_a: 256 - ta,
+                    rb_a: (tcol & 0x00FF_00FF) * ta,
+                    g_a: (tcol & 0x0000_FF00) * ta,
+                    has_tint: ta > 0,
+                    show_split,
+                };
+            }
+        }
+        let zmask_ref: &[i8] = &self.iso_zone_mask;
+        let zmask_bounds: &[(u16, u16)] = &self.zone_mask_row_bounds;
+        let has_zbounds = zmask_bounds.len() == mask_h;
+        let aoc_ref: &[i16; AOC_CELLS] = &s.aoc_val;
+        let fog_on_g = self.fog_of_war;
+        let fog_vis_g: &[u8] = &self.fog_vis;
+        let scale_to_1x: f32 = if use_hi { 0.5 } else { 1.0 };
+        let d_ix_1x: f32 = ((step_fp as f32) * (1.0 / 65536.0)) * scale_to_1x;
+        let d_aoc_fp: i32 = (d_ix_1x * 0.5 * (65536.0 / 64.0)).round() as i32;
+        let ground_strips = if fw * view_h >= 250_000 { 16 } else { 1 };
+        let copy_1to1_ok = !use_zfill && exact_1to1 && cx_1to1 >= 0 && (cx_1to1 as usize) + fw <= src_w;
+        let step_u = step_fp as u32;
+        let step_i64 = step_fp as i64;
+        let base_ix_i64 = ix_vx0_fp as i64;
+
+        parallel_strips(&mut self.fb, fw, map_y0, map_y0 + view_h, ground_strips, |strip, sy0, sy1| {
+            let vy0 = sy0 - map_y0;
+            let vy1 = sy1 - map_y0;
+            let mut iy_fp = iy_start_fp + (vy0 as i32) * step_fp;
+
+            if !use_zfill {
+                for vy in vy0..vy1 {
+                    let iy = iy_fp >> 16;
+                    iy_fp += step_fp;
+                    let drow = (vy - vy0) * fw;
+                    let row = &mut strip[drow..(drow + fw)];
+                    if iy < 0 || iy >= src_h_i {
+                        row.fill(0x06090f);
+                        continue;
+                    }
+                    let srow = (iy as usize) * src_w;
+                    if copy_1to1_ok {
+                        let c = cx_1to1 as usize;
+                        row.copy_from_slice(&src_buf[(srow + c)..(srow + c + fw)]);
+                        continue;
+                    }
+                    if vx0 > 0 { row[..vx0].fill(0x06090f); }
+                    if vx1 < fw { row[vx1..].fill(0x06090f); }
+                    if vx0 < vx1 {
+                        let srow_slice = &src_buf[srow..(srow + src_w)];
+                        let mut ix_fp = ix_vx0_fp as u32;
+                        for dst in &mut row[vx0..vx1] {
+                            let ix = (ix_fp >> 16) as usize;
+                            ix_fp += step_u;
+                            *dst = srow_slice[ix];
+                        }
+                    }
+                }
+            } else {
+                for vy in vy0..vy1 {
+                    let iy = iy_fp >> 16;
+                    iy_fp += step_fp;
+                    let drow = (vy - vy0) * fw;
+                    let row = &mut strip[drow..(drow + fw)];
+                    if iy < 0 || iy >= src_h_i {
+                        row.fill(0x06090f);
+                        continue;
+                    }
+                    if vx0 > 0 { row[..vx0].fill(0x06090f); }
+                    if vx1 < fw { row[vx1..].fill(0x06090f); }
+                    if vx0 < vx1 {
+                        let srow = (iy as usize) * src_w;
+                        let srow_slice = &src_buf[srow..(srow + src_w)];
+                        let my = (iy as usize) >> mask_shift;
+                        let (zv0, zv1) = if has_zbounds {
+                            let (mbx0, mbx1) = zmask_bounds[my];
+                            if mbx0 >= mbx1 {
+                                (vx1, vx1)
+                            } else {
+                                let z_ix0_fp = (mbx0 as i64) << (mask_shift + 16);
+                                let z_ix1_fp = (mbx1 as i64) << (mask_shift + 16);
+                                let a = if z_ix0_fp <= base_ix_i64 {
+                                    vx0
+                                } else {
+                                    (vx0 + ((z_ix0_fp - base_ix_i64) / step_i64) as usize).min(vx1)
+                                };
+                                let b = if z_ix1_fp <= base_ix_i64 {
+                                    vx0
+                                } else {
+                                    (vx0 + ((z_ix1_fp - base_ix_i64 + step_i64 - 1) / step_i64) as usize + 1).min(vx1)
+                                };
+                                (a.min(b), b)
+                            }
+                        } else {
+                            (vx0, vx1)
+                        };
+
+                        let mut ix_fp = ix_vx0_fp as u32;
+                        // Left unzoned span: zero zmask reads!
+                        if vx0 < zv0 {
+                            for dst in &mut row[vx0..zv0] {
+                                let ix = (ix_fp >> 16) as usize;
+                                ix_fp += step_u;
+                                *dst = srow_slice[ix];
+                            }
+                        }
+                        // Active zone span: live Blue-controlled vs Red-controlled bilinear AoC area tint!
+                        if zv0 < zv1 {
+                            let mrow = my * mask_w;
+                            let mrow_slice = &zmask_ref[mrow..(mrow + mask_w)];
+                            let iy_1x = (iy as f32) * scale_to_1x;
+                            let ix_1x_0 = ((ix_fp as f32) * (1.0 / 65536.0)) * scale_to_1x;
+                            let dx0 = ix_1x_0 - (ISO_ORIGIN_X as f32);
+                            let dy0 = iy_1x - (ISO_ORIGIN_Y as f32);
+                            let wx0 = dy0 + dx0 * 0.5;
+                            let wy0 = dy0 - dx0 * 0.5;
+                            let mut au_fp = ((wx0 - 32.0) * (65536.0 / 64.0)).round() as i32;
+                            let mut av_fp = ((wy0 - 32.0) * (65536.0 / 64.0)).round() as i32;
+                            for dst in &mut row[zv0..zv1] {
+                                let ix = (ix_fp >> 16) as usize;
+                                ix_fp += step_u;
+                                let mut p = srow_slice[ix];
+                                let z = mrow_slice[ix >> mask_shift];
+                                if z >= 0 {
+                                    let zb = zblends[z as usize];
+                                    if zb.show_split {
+                                        let ax0 = (au_fp >> 16).clamp(0, AOC_W as i32 - 1) as usize;
+                                        let ay0 = (av_fp >> 16).clamp(0, AOC_H as i32 - 1) as usize;
+                                        let ax1 = (ax0 + 1).min(AOC_W - 1);
+                                        let ay1 = (ay0 + 1).min(AOC_H - 1);
+                                        let fx = ((au_fp >> 12) & 15) as i32;
+                                        let fy = ((av_fp >> 12) & 15) as i32;
+                                        let r0 = ay0 * AOC_W;
+                                        let r1 = ay1 * AOC_W;
+                                        let v00 = aoc_ref[r0 + ax0] as i32;
+                                        let v10 = aoc_ref[r0 + ax1] as i32;
+                                        let v01 = aoc_ref[r1 + ax0] as i32;
+                                        let v11 = aoc_ref[r1 + ax1] as i32;
+                                        let top = v00 + (((v10 - v00) * fx) >> 4);
+                                        let bot = v01 + (((v11 - v01) * fx) >> 4);
+                                        let aoc = top + (((bot - top) * fy) >> 4);
+
+                                        if aoc > 10 {
+                                            p = blend_alpha_prescaled(p, BLUE_INV_A, BLUE_RB_A, BLUE_G_A);
+                                        } else if aoc < -10 {
+                                            let red_vis = if fog_on_g {
+                                                let ftx = ((au_fp + 32768) >> 14).clamp(0, MAP_W as i32 - 1) as usize;
+                                                let fty = ((av_fp + 32768) >> 14).clamp(0, MAP_H as i32 - 1) as usize;
+                                                fog_vis_g[fty * MAP_W + ftx] > 0
+                                            } else {
+                                                true
+                                            };
+                                            if red_vis {
+                                                p = blend_alpha_prescaled(p, RED_INV_A, RED_RB_A, RED_G_A);
+                                            } else if zb.has_tint {
+                                                p = blend_alpha_prescaled(p, zb.inv_a, zb.rb_a, zb.g_a);
+                                            }
+                                        } else if zb.has_tint {
+                                            p = blend_alpha_prescaled(p, zb.inv_a, zb.rb_a, zb.g_a);
+                                        }
+                                    } else if zb.has_tint {
+                                        p = blend_alpha_prescaled(p, zb.inv_a, zb.rb_a, zb.g_a);
+                                    }
+                                }
+                                *dst = p;
+                                au_fp += d_aoc_fp;
+                                av_fp -= d_aoc_fp;
+                            }
+                        }
+                        // Right unzoned span: zero zmask reads!
+                        if zv1 < vx1 {
+                            for dst in &mut row[zv1..vx1] {
+                                let ix = (ix_fp >> 16) as usize;
+                                ix_fp += step_u;
+                                *dst = srow_slice[ix];
+                            }
+                        }
+                    }
+                }
+            }
+        });
+
+        // 2. WARNO Pre-Game Deployment Phase Translucent Belt Overlays (MAIN / RECON / INFILTRATOR)
+        if s.phase == PHASE_DEPLOY {
+            self.draw_deploy_zones(s);
+        }
+
+        // 3. Edge Reinforcement Highway Entry Arrows (hide enemy entry markers inside unexplored FOW!)
+        let spec = s.map_spec();
+        for &(ex, ey) in &spec.blue_entry {
+            let (sx, sy) = self.world3_to_fb(ex * TILE_PX + 8, ey * TILE_PX + 8, world_elev_z(s, ex * TILE_PX, ey * TILE_PX));
+            if sx >= 0 && sx < fw as i32 && sy >= lay.map_y0 + 8 && sy < lay.map_y1 - 8 {
+                draw_text_centered(&mut self.fb, fw, fh, sx + 14, sy - 4, "REINF>>", 0x38bdf8, 1);
+            }
+        }
+        for &(ex, ey) in &spec.red_entry {
+            let wx = ex * TILE_PX + 8;
+            let wy = ey * TILE_PX + 8;
+            if self.fog_of_war && self.world_fog_vis(wx, wy) == 0 { continue; }
+            let (sx, sy) = self.world3_to_fb(wx, wy, world_elev_z(s, ex * TILE_PX, ey * TILE_PX));
+            if sx >= 0 && sx < fw as i32 && sy >= lay.map_y0 + 8 && sy < lay.map_y1 - 8 {
+                draw_text_centered(&mut self.fb, fw, fh, sx - 14, sy - 4, "<<REINF", 0xf87171, 1);
+            }
+        }
+
+        // 4. Update 3-State Tactical Fog of War Vision Grid FIRST (4 Hz smooth steady-state + instant on map/collapse!)
+        if self.fog_of_war {
+            let need_snap = self.fog_last_map != s.map_id || self.fog_last_tick < 0 || s.tick < self.fog_last_tick;
+            if need_snap || (s.tick - self.fog_last_tick) >= 5 || s.terrain_ver != self.fog_last_ver {
+                self.update_fog_of_war(s, need_snap);
+            }
+        }
+
+        // 5. WARNO/SD2 Dynamic Area-of-Control Shifting Frontline + Terrain-Shaped Strategic Control Areas (ZERO circles!)
+        self.draw_dynamic_aoc_and_control_areas(s);
+
+        let endgame_open = s.winner != -1 && session.mode == SessionMode::Live && !self.show_launch_menu;
+        let modal_open = self.show_launch_menu || self.show_video_menu || self.show_keys_overlay || endgame_open;
+
+        // 5b. Ground-Layer 3D Field of View (FOV) Carpet & Blocked-LOS Dead-Zone Wedges for Selected Units!
+        if !selected.is_empty() && !modal_open {
+            self.draw_selected_units_fov_layer(s, selected, true);
+        }
+
+        // 6. Ground-level Selection Rings, Formation Slots, Auras & Building Footprints
+        let hovered_bldg = if !modal_open && self.mouse_fb_y >= lay.map_y0 && self.mouse_fb_y < lay.map_y1 {
+            s.building_at_world(self.mouse_world_x, self.mouse_world_y)
+        } else {
+            -1
+        };
+        // Update smooth camera-focus & unit-occlusion building cutaway fades!
+        self.update_building_fades(s, hovered_bldg, 0.24);
+        let nb_fade = (s.bldg_count as usize).min(MAX_BUILDINGS);
+        for b in 0..nb_fade {
+            if s.b_active[b] != 0 && self.bldg_fade[b] < 0.94 && hovered_bldg != b as i16 {
+                let fcol = if s.b_team[b] == 0 { 0x38bdf8 } else if s.b_team[b] == 1 { 0xf87171 } else { 0x64748b };
+                let fa = ((1.0 - self.bldg_fade[b]) * 210.0).round().clamp(40.0, 175.0) as u32;
+                self.draw_building_footprint(s, b, fcol, fa);
+            }
+        }
+        if hovered_bldg >= 0 {
+            let hb = hovered_bldg as usize;
+            let (bcx, bcy) = s.building_center_px(hb);
+            let enemy_known = s.b_team[hb] == 1 && (!self.fog_of_war || (0..MAX_UNITS).any(|u| s.u_active[u] != 0 && s.u_garrison_bldg[u] == hb as i16 && (s.u_spotted[u] & 1) != 0));
+            if !self.fog_of_war || self.world_fog_vis(bcx, bcy) > 0 || s.b_team[hb] == 0 {
+                let foot_col = if enemy_known {
+                    0xf87171
+                } else if s.b_team[hb] == 0 {
+                    0x22d3ee
+                } else {
+                    0x4ade80
+                };
+                self.draw_building_footprint(s, hb, foot_col, 220);
+            }
+        }
+
+        let strategic_pips = zoom < 0.45;
+        let dense = s.unit_alive > 100 || strategic_pips;
+        let tick = s.tick;
+        for i in 0..MAX_UNITS {
+            if s.u_active[i] == 0 || s.u_state[i] == STATE_EMBARKED { continue; }
+            let team = s.u_team[i];
+            if self.fog_of_war && team == 1 && (s.u_spotted[i] & 1) == 0 { continue; }
+            let def = &UNIT_DEFS[s.u_type[i] as usize];
+            let (wx_f, wy_f) = self.unit_interp_world(s, i);
+            let wx = wx_f.round() as i32;
+            let wy = wy_f.round() as i32;
+            let ez = world_elev_z(s, wx, wy);
+            let is_sel = selected.contains(&i);
+
+            if is_sel || (!dense && (def.is_command || def.is_supply || def.is_jammer)) {
+                if def.is_command || def.is_supply || def.is_jammer {
+                    let ar = if def.is_jammer { 145 } else if def.is_command { 120 } else { 105 };
+                    let ac = if def.is_jammer { 0xf472b6 } else if def.is_command { 0xfacc15 } else { 0x2dd4bf };
+                    self.draw_iso_world_circle_outline(wx, wy, ez, ar, ac, 64, true);
+                }
+            }
+            let has_order = s.u_state[i] == STATE_MOVE
+                || s.u_state[i] == STATE_ATTACK_MOVE
+                || (s.u_order_flags[i] & FLAG_UNLOAD_AT_DEST) != 0
+                || s.u_target_bldg[i] != BLDG_NONE;
+            let show_order = has_order && (is_sel || (s.phase == PHASE_DEPLOY && team == 0));
+            if show_order {
+                let (ux, uy) = self.world3_to_fb(wx, wy, ez);
+                let twx = s.u_target_x[i] >> FP_SHIFT;
+                let twy = s.u_target_y[i] >> FP_SHIFT;
+                let tez = world_elev_z(s, twx, twy);
+                let (tx, ty) = self.world3_to_fb(twx, twy, tez);
+                let is_unload_at = (s.u_order_flags[i] & FLAG_UNLOAD_AT_DEST) != 0;
+                let lc = if is_unload_at {
+                    0x34d399
+                } else if (s.u_order_flags[i] & FLAG_ATTACK_BLDG) != 0 {
+                    0xef4444
+                } else if s.u_target_bldg[i] != BLDG_NONE {
+                    0x4ade80
+                } else if s.u_state[i] == STATE_ATTACK_MOVE {
+                    0xfb923c
+                } else if (s.u_order_flags[i] & FLAG_REVERSE) != 0 {
+                    0xfacc15
+                } else {
+                    0x22d3ee
+                };
+                let line_a = if is_sel { 195 } else { 130 };
+                let dashed = s.phase == PHASE_DEPLOY || is_unload_at;
+                self.draw_arrow_clipped(ux, uy, tx, ty, lc, line_a, dashed);
+                // Crisp formation slot marker at each squad's obstacle-wrapped destination!
+                self.draw_iso_world_circle_outline(twx, twy, tez, if is_unload_at { 8 } else { 5 }, lc, if is_sel { 225 } else { 160 }, false);
+                if is_unload_at {
+                    let ub = s.u_unload_bldg[i];
+                    if ub >= 0 && (ub as usize) < MAX_BUILDINGS {
+                        self.draw_building_footprint(s, ub as usize, 0x34d399, 200);
+                    }
+                    if tx >= 16 && tx < fw as i32 - 16 && ty >= lay.map_y0 + 12 && ty < lay.map_y1 - 8 {
+                        let dtag = if ub >= 0 { "DROP->BLDG" } else { "DROP" };
+                        draw_text_centered(&mut self.fb, fw, fh, tx, ty - 12, dtag, 0x34d399, 1);
+                    }
+                }
+            }
+            if is_sel {
+                let sel_r = if def.id == UTYPE_WALKER { 19 } else if def.front_armor > 0 { 15 } else { 9 };
+                let g_st = Simulation::unit_garrison_stories(s, i);
+                let sel_z = ez + if g_st > 0 { BLDG_ROOF_Z_PX[g_st] - 4 } else { 0 };
+                self.draw_iso_world_circle_outline(wx, wy, sel_z, sel_r, 0x22d3ee, 240, false);
+                if selected.len() == 1 && def.front_armor > 0 {
+                    let h = s.u_heading[i] as i32;
+                    let ra = 26;
+                    self.draw_iso_world_arc(wx, wy, ez, ra, h - 42, 84, 0x22d3ee);
+                    self.draw_iso_world_arc(wx, wy, ez, ra, h + 44, 48, 0xfacc15);
+                    self.draw_iso_world_arc(wx, wy, ez, ra, h - 92, 48, 0xfacc15);
+                    self.draw_iso_world_arc(wx, wy, ez, ra, h + 94, 68, 0xef4444);
+                }
+            }
+        }
+
+        // 6b. Blade Runner Dynamic Street Neon Spill Pools + Volumetric Vehicle/Mech Sodium Headlights!
+        self.draw_blade_runner_ground_lights(s);
+
+        // 6c. Ground-Layer Volumetric Smoke Cast Shadows & Boundary Rings (strictly beneath buildings, units & ALL smoke layers!)
+        self.draw_volumetric_smoke_shadows(s);
+
+        // 7. Depth-Sorted Painter's Pass (Viewport-Culled O(visible) 3D Landmarks + Ground Units + Fires)
+        self.depth_list.clear();
+        let cull_pad = (96.0 * zoom).max(76.0) as i32;
+        // Fast O(visible) tile bounding box from unclamped isometric viewport corners (scales effortlessly to 192x112+!)
+        let fb_to_world_raw = |fx: i32, fy: i32| -> (i32, i32) {
+            let ix = (self.cam_x + (fx as f32) / zoom).round() as i32;
+            let iy = (self.cam_y + ((fy - lay.map_y0) as f32) / zoom).round() as i32;
+            iso_to_world(ix, iy)
+        };
+        let (c0x, c0y) = fb_to_world_raw(-cull_pad, lay.map_y0 - cull_pad);
+        let (c1x, c1y) = fb_to_world_raw(fw as i32 + cull_pad, lay.map_y0 - cull_pad);
+        let (c2x, c2y) = fb_to_world_raw(-cull_pad, lay.map_y1 + cull_pad + 96);
+        let (c3x, c3y) = fb_to_world_raw(fw as i32 + cull_pad, lay.map_y1 + cull_pad + 96);
+        let min_tx = ((c0x.min(c1x).min(c2x).min(c3x) / TILE_PX) - 4).clamp(0, MAP_W as i32 - 1) as usize;
+        let max_tx = ((c0x.max(c1x).max(c2x).max(c3x) / TILE_PX) + 4).clamp(0, MAP_W as i32 - 1) as usize;
+        let min_ty = ((c0y.min(c1y).min(c2y).min(c3y) / TILE_PX) - 4).clamp(0, MAP_H as i32 - 1) as usize;
+        let max_ty = ((c0y.max(c1y).max(c2y).max(c3y) / TILE_PX) + 4).clamp(0, MAP_H as i32 - 1) as usize;
+        // 7a0. Stamp O(1) Friendly-Unit Forest Canopy Cutaway Halo (so YOUR units in woods are always 100% visible!)
+        self.tree_cutaway_gen = self.tree_cutaway_gen.wrapping_add(1);
+        if self.tree_cutaway_gen == 0 {
+            self.tree_cutaway.fill(0);
+            self.tree_cutaway_gen = 1;
+        }
+        let cut_gen = self.tree_cutaway_gen;
+        for i in 0..MAX_UNITS {
+            if s.u_active[i] == 0 || s.u_team[i] != 0 || s.u_state[i] == STATE_EMBARKED { continue; }
+            if UNIT_DEFS[s.u_type[i] as usize].is_air { continue; }
+            let utx = (s.u_x[i] >> (FP_SHIFT + 4)).clamp(0, MAP_W as i32 - 1);
+            let uty = (s.u_y[i] >> (FP_SHIFT + 4)).clamp(0, MAP_H as i32 - 1);
+            // Cut away canopies directly around & slightly SE (foreground in iso!) of every friendly squad
+            for dy in -1..=2i32 {
+                let ny = uty + dy;
+                if ny < 0 || ny >= MAP_H as i32 { continue; }
+                let row = (ny as usize) * MAP_W;
+                for dx in -1..=2i32 {
+                    let nx = utx + dx;
+                    if nx >= 0 && nx < MAP_W as i32 {
+                        self.tree_cutaway[row + (nx as usize)] = cut_gen;
+                    }
+                }
+            }
+        }
+        // Also gently part canopies directly under the player's cursor when inspecting a forest!
+        if !modal_open && self.mouse_fb_y >= lay.map_y0 && self.mouse_fb_y < lay.map_y1 {
+            let mtx = (self.mouse_world_x / TILE_PX).clamp(0, MAP_W as i32 - 1);
+            let mty = (self.mouse_world_y / TILE_PX).clamp(0, MAP_H as i32 - 1);
+            if s.tile_type[(mty as usize) * MAP_W + (mtx as usize)] == TERRAIN_DENSE_COVER {
+                for dy in -1..=1i32 {
+                    let ny = mty + dy;
+                    if ny < 0 || ny >= MAP_H as i32 { continue; }
+                    let row = (ny as usize) * MAP_W;
+                    for dx in -1..=1i32 {
+                        let nx = mtx + dx;
+                        if nx >= 0 && nx < MAP_W as i32 {
+                            self.tree_cutaway[row + (nx as usize)] = cut_gen;
+                        }
+                    }
+                }
+            }
+        }
+
+        // 7a. Push Viewport-Visible Blast Walls & Organic Woodland Trees (precomputing sx, sy, prop_idx, alpha!)
+        let zoom_thin = zoom < 0.65;
+        let prop_sc = zoom * 0.5;
+        for ty in min_ty..=max_ty {
+            let row = ty * MAP_W;
+            let row_u = ty.saturating_sub(1) * MAP_W;
+            let row_d = (ty + 1).min(MAP_H - 1) * MAP_W;
+            for tx in min_tx..=max_tx {
+                let idx = row + tx;
+                let tt = s.tile_type[idx];
+                if matches!(tt, TERRAIN_WALL | TERRAIN_DENSE_COVER) {
+                    if tt == TERRAIN_DENSE_COVER
+                        && tx > 0 && tx + 1 < MAP_W && ty > 0 && ty + 1 < MAP_H
+                        && s.tile_type[row + tx - 1] == TERRAIN_DENSE_COVER
+                        && s.tile_type[row + tx + 1] == TERRAIN_DENSE_COVER
+                        && s.tile_type[row_u + tx] == TERRAIN_DENSE_COVER
+                        && s.tile_type[row_d + tx] == TERRAIN_DENSE_COVER
+                    {
+                        if zoom_thin {
+                            if ((tx ^ ty) & 1) == 0 { continue; }
+                        } else if (tile_hash(tx, ty, 31) % 3) == 0 {
+                            continue;
+                        }
+                    }
+                    let base_wx = (tx as i32) * TILE_PX + 8;
+                    let base_wy = (ty as i32) * TILE_PX + 8;
+                    let (wx, wy, prop_idx, tree_alpha) = if tt == TERRAIN_WALL {
+                        (base_wx, base_wy, 8u8, 255u8)
+                    } else {
+                        let swx = base_wx + ((tile_hash(tx, ty, 13) % 7) as i32) - 3;
+                        let swy = base_wy + ((tile_hash(tx, ty, 29) % 7) as i32) - 3;
+                        let pidx = ((tile_hash(tx, ty, 5) as usize) % 8) as u8;
+                        let ta = if self.tree_cutaway[idx] == cut_gen { 88u8 } else { 255u8 };
+                        (swx, swy, pidx, ta)
+                    };
+                    let (sx, sy) = self.world3_to_fb(wx, wy, elev_z_px(s.tile_elev[idx]));
+                    if sx >= -cull_pad && sx <= fw as i32 + cull_pad && sy >= lay.map_y0 - cull_pad && sy <= lay.map_y1 + cull_pad + 68 {
+                        let pr = if prop_idx == 8 {
+                            &self.atlas.prop_wall
+                        } else {
+                            &self.atlas.prop_trees[prop_idx as usize]
+                        };
+                        let y0 = sy - ((pr.anchor_y as f32) * prop_sc).round() as i32 - 2;
+                        let y1 = y0 + ((pr.h as f32) * prop_sc).round() as i32 + 4;
+                        self.depth_list.push(DepthItem {
+                            depth: base_wx + base_wy,
+                            y_min: y0.clamp(-32000, 32000) as i16,
+                            y_max: y1.clamp(-32000, 32000) as i16,
+                            kind: RenderKind::Prop {
+                                sx: sx.clamp(-32000, 32000) as i16,
+                                sy: sy.clamp(-32000, 32000) as i16,
+                                prop_idx,
+                                alpha: tree_alpha,
+                            },
+                        });
+                    }
+                }
+            }
+        }
+        // 7a2. Push ONE Unified Multi-Tile Architectural Building per Active Structure (zero HashMap lookup in strips!)
+        self.frame_bldg_keys.clear();
+        let b_pad = (150.0 * zoom).max(110.0) as i32;
+        let nb_draw = (s.bldg_count as usize).min(MAX_BUILDINGS);
+        for b in 0..nb_draw {
+            if s.b_active[b] == 0 { continue; }
+            let (bcx, bcy) = s.building_center_px(b);
+            let el = s.building_base_elev(b);
+            let (sx, sy) = self.world3_to_fb(bcx, bcy, elev_z_px(el));
+            if sx >= -b_pad && sx <= fw as i32 + b_pad && sy >= lay.map_y0 - b_pad && sy <= lay.map_y1 + b_pad + 80 {
+                let max_h = s.b_max_hp[b].max(1) as i32;
+                let cur_h = s.b_hp[b].max(0) as i32;
+                let dmg_idx: u8 = if cur_h * 100 > max_h * 60 { 0 } else if cur_h * 100 > max_h * 25 { 1 } else { 2 };
+                let key = (
+                    s.b_variant[b] % (BLDG_VARIANT_COUNT as u8),
+                    s.b_stories[b].clamp(1, 3),
+                    dmg_idx.min(2),
+                    s.b_w[b].clamp(1, 5),
+                    s.b_h[b].clamp(1, 5),
+                );
+                let pr = self.atlas.get_building_prop(key.0, key.1, key.2, key.3, key.4);
+                let y0 = sy - ((pr.anchor_y as f32) * prop_sc).round() as i32 - 2;
+                let y1 = y0 + ((pr.h as f32) * prop_sc).round() as i32 + 4;
+                let prop_alpha = (self.bldg_fade[b] * 255.0).round().clamp(58.0, 255.0) as u8;
+                let prop_slot = self.frame_bldg_keys.len() as u16;
+                self.frame_bldg_keys.push(key);
+                self.depth_list.push(DepthItem {
+                    depth: bcx + bcy - 6,
+                    y_min: y0.clamp(-32000, 32000) as i16,
+                    y_max: y1.clamp(-32000, 32000) as i16,
+                    kind: RenderKind::Building {
+                        sx: sx.clamp(-32000, 32000) as i16,
+                        sy: sy.clamp(-32000, 32000) as i16,
+                        prop_slot,
+                        alpha: prop_alpha,
+                    },
+                });
+            }
+        }
+        let unit_up = (84.0 * zoom).ceil() as i32 + 16;
+        let unit_dn = (48.0 * zoom).ceil() as i32 + 16;
+        for i in 0..MAX_UNITS {
+            if s.u_active[i] == 0 || s.u_state[i] == STATE_EMBARKED { continue; }
+            if self.fog_of_war && s.u_team[i] == 1 && (s.u_spotted[i] & 1) == 0 { continue; }
+            let def = &UNIT_DEFS[s.u_type[i] as usize];
+            if def.is_air || s.u_state[i] == STATE_JUMPING { continue; }
+            let wx = s.u_x[i] >> FP_SHIFT;
+            let wy = s.u_y[i] >> FP_SHIFT;
+            let g_st = Simulation::unit_garrison_stories(s, i);
+            let z_off = world_elev_z(s, wx, wy) + if g_st > 0 { BLDG_ROOF_Z_PX[g_st] - 4 } else { 0 };
+            let (sx, sy) = self.world3_to_fb(wx, wy, z_off);
+            if sx >= -cull_pad && sx <= fw as i32 + cull_pad && sy >= lay.map_y0 - cull_pad && sy <= lay.map_y1 + cull_pad {
+                let depth = wx + wy + if g_st > 0 { 64 } else { 0 };
+                self.depth_list.push(DepthItem {
+                    depth,
+                    y_min: (sy - unit_up).clamp(-32000, 32000) as i16,
+                    y_max: (sy + unit_dn).clamp(-32000, 32000) as i16,
+                    kind: RenderKind::Unit { idx: i as u16 },
+                });
+            }
+        }
+        let wreck_up = (78.0 * zoom).ceil() as i32 + 8;
+        let wreck_dn = (38.0 * zoom).ceil() as i32 + 8;
+        for k in 0..MAX_WRECKS {
+            if s.w_active[k] == 0 { continue; }
+            let wx = s.w_x[k] >> FP_SHIFT;
+            let wy = s.w_y[k] >> FP_SHIFT;
+            if self.fog_of_war && self.world_fog_vis(wx, wy) == 0 { continue; }
+            let ez = world_elev_z(s, wx, wy);
+            let (sx, sy) = self.world3_to_fb(wx, wy, ez);
+            if sx >= -cull_pad && sx <= fw as i32 + cull_pad && sy >= lay.map_y0 - cull_pad && sy <= lay.map_y1 + cull_pad {
+                self.depth_list.push(DepthItem {
+                    depth: wx + wy - 1,
+                    y_min: (sy - wreck_up).clamp(-32000, 32000) as i16,
+                    y_max: (sy + wreck_dn).clamp(-32000, 32000) as i16,
+                    kind: RenderKind::Wreck { idx: k as u16 },
+                });
+            }
+        }
+        for k in 0..MAX_FIRES {
+            if s.f_active[k] == 0 { continue; }
+            let wx = s.f_x[k] >> FP_SHIFT;
+            let wy = s.f_y[k] >> FP_SHIFT;
+            let ez = world_elev_z(s, wx, wy);
+            let (sx, sy) = self.world3_to_fb(wx, wy, ez);
+            if sx >= -cull_pad && sx <= fw as i32 + cull_pad && sy >= lay.map_y0 - cull_pad && sy <= lay.map_y1 + cull_pad {
+                let fr = (s.f_radius[k] as i32).max(16);
+                let ry_g = ((fr as f32) * 0.75 * zoom).ceil() as i32;
+                let f_up = ry_g.max((72.0 * zoom).ceil() as i32) + 8;
+                let f_dn = ry_g.max((24.0 * zoom).ceil() as i32) + 8;
+                self.depth_list.push(DepthItem {
+                    depth: wx + wy + 2,
+                    y_min: (sy - f_up).clamp(-32000, 32000) as i16,
+                    y_max: (sy + f_dn).clamp(-32000, 32000) as i16,
+                    kind: RenderKind::Fire { idx: k as u16 },
+                });
+            }
+        }
+        self.depth_list.sort_unstable_by_key(|d| d.depth);
+
+        // Parallel Work-Stealing Horizontal-Strip Painter's Pass (100% bit-exact back-to-front order!)
+        {
+            let depth_items = &self.depth_list;
+            let atlas = &self.atlas;
+            let bldg_props: Vec<&crate::render::sprites::IsoProp> = self
+                .frame_bldg_keys
+                .iter()
+                .map(|k| &atlas.prop_bldg_cache[k])
+                .collect();
+            let bldg_props_ref = &bldg_props;
+            let fog_vis = &self.fog_vis;
+            let fog_on = self.fog_of_war;
+            let cam_x = self.cam_x;
+            let cam_y = self.cam_y;
+            let render_alpha = self.render_alpha;
+            let map_y0_i = lay.map_y0;
+            let depth_strips = if depth_items.len() >= 20 && fw * view_h >= 250_000 { 16 } else { 1 };
+
+            parallel_strips(&mut self.fb, fw, map_y0, map_y0 + view_h, depth_strips, |strip, sy0, sy1| {
+                let y_off = sy0 as i32;
+                let clip_y0 = sy0 as i32;
+                let clip_y1 = sy1 as i32;
+                let w3_fb = |wx: i32, wy: i32, wz: i32| -> (i32, i32) {
+                    let (ix, iy) = world_to_iso(wx, wy);
+                    (
+                        (((ix as f32) - cam_x) * zoom).round() as i32,
+                        map_y0_i + ((((iy - wz) as f32) - cam_y) * zoom).round() as i32,
+                    )
+                };
+                let fog_at = |wx: i32, wy: i32| -> u8 {
+                    if !fog_on { return 2; }
+                    let tx = (wx / TILE_PX).clamp(0, MAP_W as i32 - 1) as usize;
+                    let ty = (wy / TILE_PX).clamp(0, MAP_H as i32 - 1) as usize;
+                    fog_vis[ty * MAP_W + tx]
+                };
+
+                for item in depth_items {
+                    if (item.y_max as i32) < clip_y0 || (item.y_min as i32) >= clip_y1 {
+                        continue;
+                    }
+                    match item.kind {
+                        RenderKind::Prop { sx, sy, prop_idx, alpha } => {
+                            let pr = if prop_idx == 8 {
+                                &atlas.prop_wall
+                            } else {
+                                &atlas.prop_trees[prop_idx as usize]
+                            };
+                            Self::blit_anchored_strip(
+                                strip, fw, y_off, clip_y0, clip_y1,
+                                &pr.pixels, &pr.row_bounds, pr.w, pr.h,
+                                pr.anchor_x, pr.anchor_y, sx as i32, sy as i32, prop_sc, alpha as u32,
+                            );
+                        }
+                        RenderKind::Building { sx, sy, prop_slot, alpha } => {
+                            let pr = bldg_props_ref[prop_slot as usize];
+                            Self::blit_anchored_strip(
+                                strip, fw, y_off, clip_y0, clip_y1,
+                                &pr.pixels, &pr.row_bounds, pr.w, pr.h,
+                                pr.anchor_x, pr.anchor_y, sx as i32, sy as i32, prop_sc, alpha as u32,
+                            );
+                        }
+                        RenderKind::Wreck { idx } => {
+                            let idx = idx as usize;
+                            let wx = s.w_x[idx] >> FP_SHIFT;
+                            let wy = s.w_y[idx] >> FP_SHIFT;
+                            let ez = world_elev_z(s, wx, wy);
+                            let ut = s.w_unit_type[idx];
+                            let team = s.w_team[idx];
+                            let u_zoom = zoom * atlas.units[ut as usize].render_scale;
+                            let wtx = (wx / TILE_PX).clamp(0, MAP_W as i32 - 1) as usize;
+                            let wty = (wy / TILE_PX).clamp(0, MAP_H as i32 - 1) as usize;
+                            let sunken = s.tile_type[wty * MAP_W + wtx] == TERRAIN_WATER;
+                            let (sx, sy) = w3_fb(wx, wy, ez - if sunken { 5 } else { 0 });
+
+                            let sh_r = if ut == UTYPE_WALKER { 17 } else { 14 };
+                            Self::draw_iso_world_circle_filled_strip(
+                                strip, fw, y_off, clip_y0, clip_y1, map_y0_i, cam_x, cam_y, zoom,
+                                wx, wy, ez, sh_r, 0x060505, 130,
+                            );
+                            if sunken {
+                                Self::draw_iso_world_circle_outline_strip(
+                                    strip, fw, y_off, clip_y0, clip_y1, map_y0_i, cam_x, cam_y, zoom,
+                                    wx, wy, ez, 16, 0x38bdf8, 95, true,
+                                );
+                            }
+
+                            if let Some(body) = atlas.get_wreck_body(team, ut, s.w_heading[idx]) {
+                                Self::blit_anchored_strip(
+                                    strip, fw, y_off, clip_y0, clip_y1,
+                                    &body.pixels, &body.row_bounds, body.w, body.h,
+                                    body.anchor_x, body.anchor_y, sx, sy, u_zoom, 255,
+                                );
+                            }
+                            if let Some(tur) = atlas.get_wreck_turret(team, ut, s.w_turret_heading[idx]) {
+                                Self::blit_anchored_strip(
+                                    strip, fw, y_off, clip_y0, clip_y1,
+                                    &tur.pixels, &tur.row_bounds, tur.w, tur.h,
+                                    tur.anchor_x, tur.anchor_y, sx, sy, u_zoom, 255,
+                                );
+                            }
+
+                            let burn_ttl = s.w_burn_ttl[idx];
+                            let vis = fog_at(wx, wy);
+                            if burn_ttl > 0 && vis >= 1 {
+                                let burn_f = ((burn_ttl as f32) / 90.0).clamp(0.28, 1.0);
+                                let fog_a = if vis == 1 { 0.55f32 } else { 1.0f32 };
+                                let pulse = 0.86 + (((tick + (idx as i32) * 5) & 7) as f32) * 0.025;
+                                let glow_r = if ut == UTYPE_WALKER { 24 } else { 19 };
+                                Self::draw_iso_world_circle_add_strip(
+                                    strip, fw, y_off, clip_y0, clip_y1, map_y0_i, cam_x, cam_y, zoom,
+                                    wx, wy, ez + 2, glow_r, 0xf97316, (68.0 * burn_f * pulse * fog_a) as u32,
+                                );
+                                Self::draw_iso_world_circle_add_strip(
+                                    strip, fw, y_off, clip_y0, clip_y1, map_y0_i, cam_x, cam_y, zoom,
+                                    wx, wy, ez + 3, glow_r / 2, 0xfacc15, (52.0 * burn_f * pulse * fog_a) as u32,
+                                );
+
+                                let base_f = ((tick / 2) as usize + idx * 3) & 7;
+                                let base_z = if ut == UTYPE_WALKER { 11 } else if ut == UTYPE_SUPPLY { 6 } else { 7 };
+                                let main_sc = zoom * burn_f * if ut == UTYPE_WALKER { 0.62 } else { 0.50 };
+                                let side_sc = zoom * burn_f * if ut == UTYPE_WALKER { 0.44 } else { 0.36 };
+                                let alpha = (242.0 * fog_a * (0.65 + burn_f * 0.35)).round().min(255.0) as u32;
+
+                                let (fx1, fy1) = w3_fb(wx - 4, wy + 2, ez + base_z - 2);
+                                Self::blit_alpha_sprite_ex_strip(
+                                    strip, fw, y_off, clip_y0, clip_y1,
+                                    &atlas.fire_frames[(base_f + 3) & 7], fx1, fy1, side_sc, alpha, (idx & 1) == 0,
+                                );
+                                let (fx0, fy0) = w3_fb(wx + 2, wy - 1, ez + base_z);
+                                Self::blit_alpha_sprite_ex_strip(
+                                    strip, fw, y_off, clip_y0, clip_y1,
+                                    &atlas.fire_frames[base_f], fx0, fy0, main_sc, alpha, (idx & 1) != 0,
+                                );
+                                if ut == UTYPE_WALKER || ut == UTYPE_SUPPLY {
+                                    let (fx2, fy2) = w3_fb(wx + 5, wy + 3, ez + base_z - 4);
+                                    Self::blit_alpha_sprite_ex_strip(
+                                        strip, fw, y_off, clip_y0, clip_y1,
+                                        &atlas.fire_frames[(base_f + 5) & 7], fx2, fy2, side_sc * 0.92, alpha, (idx & 1) == 0,
+                                    );
+                                }
+                            }
+                        }
+                        RenderKind::Fire { idx } => {
+                            let idx = idx as usize;
+                            let wx = s.f_x[idx] >> FP_SHIFT;
+                            let wy = s.f_y[idx] >> FP_SHIFT;
+                            let mut fire_vis = 2u8;
+                            if fog_on {
+                                let tx = (wx / TILE_PX).clamp(0, MAP_W as i32 - 1);
+                                let ty = (wy / TILE_PX).clamp(0, MAP_H as i32 - 1);
+                                let mut best = 0u8;
+                                for (ox, oy) in [(0, 0), (-1, 0), (1, 0), (0, -1), (0, 1)] {
+                                    let nx = (tx + ox).clamp(0, MAP_W as i32 - 1) as usize;
+                                    let ny = (ty + oy).clamp(0, MAP_H as i32 - 1) as usize;
+                                    let v = fog_vis[ny * MAP_W + nx];
+                                    if v > best { best = v; }
+                                    if best == 2 { break; }
+                                }
+                                if best == 0 { continue; }
+                                fire_vis = best;
+                            }
+                            let ez = world_elev_z(s, wx, wy);
+                            let fr = (s.f_radius[idx] as i32).max(16);
+                            let ttl_fade = ((s.f_ttl[idx] as f32) / 36.0).clamp(0.28, 1.0);
+                            let fog_mul = if fire_vis == 1 { 0.58f32 } else { 1.0f32 };
+                            let pulse = 0.88 + (((tick + (idx as i32) * 3) & 7) as f32) * 0.022;
+
+                            Self::draw_iso_world_circle_add_strip(
+                                strip, fw, y_off, clip_y0, clip_y1, map_y0_i, cam_x, cam_y, zoom,
+                                wx, wy, ez, fr, 0xea580c, (82.0 * ttl_fade * pulse * fog_mul) as u32,
+                            );
+                            Self::draw_iso_world_circle_add_strip(
+                                strip, fw, y_off, clip_y0, clip_y1, map_y0_i, cam_x, cam_y, zoom,
+                                wx, wy, ez, (fr * 55) / 100, 0xfacc15, (68.0 * ttl_fade * pulse * fog_mul) as u32,
+                            );
+
+                            let base_f = ((tick / 2) as usize + idx * 5) & 7;
+                            let sc_base = zoom * ((fr as f32) / 26.0).clamp(0.65, 1.35) * (0.48 + ttl_fade * 0.22);
+                            let alpha = (248.0 * fog_mul).round() as u32;
+
+                            let (fx_l, fy_l) = w3_fb(wx - 7, wy - 2, ez);
+                            let (fx_r, fy_r) = w3_fb(wx + 7, wy + 2, ez);
+                            let (fx_c, fy_c) = w3_fb(wx, wy, ez);
+                            Self::blit_alpha_sprite_ex_strip(
+                                strip, fw, y_off, clip_y0, clip_y1,
+                                &atlas.fire_frames[(base_f + 2) & 7], fx_l, fy_l, sc_base * 0.78, alpha, true,
+                            );
+                            Self::blit_alpha_sprite_ex_strip(
+                                strip, fw, y_off, clip_y0, clip_y1,
+                                &atlas.fire_frames[(base_f + 5) & 7], fx_r, fy_r, sc_base * 0.74, alpha, false,
+                            );
+                            Self::blit_alpha_sprite_ex_strip(
+                                strip, fw, y_off, clip_y0, clip_y1,
+                                &atlas.fire_frames[base_f], fx_c, fy_c, sc_base, alpha, (idx & 1) != 0,
+                            );
+                        }
+                        RenderKind::Unit { idx } => {
+                            let idx = idx as usize;
+                            let wx = s.u_x[idx] >> FP_SHIFT;
+                            let wy = s.u_y[idx] >> FP_SHIFT;
+                            let g_st = Simulation::unit_garrison_stories(s, idx);
+                            let ez = world_elev_z(s, wx, wy) + if g_st > 0 { BLDG_ROOF_Z_PX[g_st] - 4 } else { 0 };
+                            if s.u_team[idx] == 0 && g_st == 0 {
+                                let utx = (wx / TILE_PX).clamp(0, MAP_W as i32 - 1) as usize;
+                                let uty = (wy / TILE_PX).clamp(0, MAP_H as i32 - 1) as usize;
+                                let utt = s.tile_type[uty * MAP_W + utx];
+                                if utt == TERRAIN_DENSE_COVER || utt == TERRAIN_LIGHT_COVER {
+                                    let r_w = if UNIT_DEFS[s.u_type[idx] as usize].squad_size > 1 { 12 } else { 15 };
+                                    Self::draw_iso_world_circle_filled_strip(
+                                        strip, fw, y_off, clip_y0, clip_y1, map_y0_i, cam_x, cam_y, zoom,
+                                        wx, wy, ez, r_w, 0x0ea5e9, 44,
+                                    );
+                                    Self::draw_iso_world_circle_outline_strip(
+                                        strip, fw, y_off, clip_y0, clip_y1, map_y0_i, cam_x, cam_y, zoom,
+                                        wx, wy, ez, r_w, 0x67e8f9, 210, false,
+                                    );
+                                }
+                            }
+                            Self::draw_unit_iso_strip(
+                                strip, fw, y_off, clip_y0, clip_y1, map_y0_i,
+                                cam_x, cam_y, zoom, render_alpha, atlas, s, idx, tick, ez,
+                            );
+                        }
+                    }
+                }
+            });
+        }
+
+        // 7b. Real-Time 3-State Tactical Fog of War Shroud Pass (smooth bilinear isometric shroud!)
+        if self.fog_of_war {
+            self.apply_fog_overlay();
+        }
+
+        // 7c. Unified 3D Depth-Layered Volumetric Smoke Clouds & In-Smoke / Open-Air Explosions!
+        // Interleaves explosions INSIDE smoke clouds with subsurface thundercloud glow & foreground puffs!
+        smoke_fx::render_volumetric_smoke_and_explosions(
+            &mut self.fb,
+            fw,
+            lay.map_y0,
+            lay.map_y1,
+            self.cam_x,
+            self.cam_y,
+            zoom,
+            s,
+            tick,
+            &self.atlas,
+            &self.explosions,
+            self.fog_of_war,
+            &self.fog_vis,
+        );
+
+        // 7d. Crisp Above-Fog / Above-Smoke Selected-Unit LOS-Split Range Rings, FOV Perimeter, Cone & Readout!
+        if !selected.is_empty() && !modal_open {
+            self.draw_selected_units_fov_layer(s, selected, false);
+        }
+
+        // 7e. Interactive WARNO `[C]` Cursor 3D LOS & FOV Preview Raycaster
+        if self.show_los_tool {
+            self.draw_los_overlay(s, selected);
+        }
+
+        // 8. Air Layer Pass
+        for i in 0..MAX_UNITS {
+            if s.u_active[i] == 0 || s.u_state[i] == STATE_EMBARKED { continue; }
+            if self.fog_of_war && s.u_team[i] == 1 && (s.u_spotted[i] & 1) == 0 { continue; }
+            let def = &UNIT_DEFS[s.u_type[i] as usize];
+            let jumping = s.u_state[i] == STATE_JUMPING;
+            if !def.is_air && !jumping { continue; }
+            let (wx_f, wy_f) = self.unit_interp_world(s, i);
+            let wx = wx_f.round() as i32;
+            let wy = wy_f.round() as i32;
+            let ez = world_elev_z(s, wx, wy);
+            let lift = if jumping {
+                let tot = s.u_action_total[i].max(1) as f32;
+                let tn = 1.0 - (s.u_action_timer[i] as f32 / tot);
+                ((tn * std::f32::consts::PI).sin() * 52.0) as i32
+            } else {
+                // Smooth symmetric hover wave (0,1,2,1) — eliminates sawtooth 3->0 snap!
+                const HOVER_WAVE: [i32; 4] = [0, 1, 2, 1];
+                32 + HOVER_WAVE[(((tick + (i as i32) * 3) >> 3) as usize) & 3]
+            };
+            self.draw_iso_world_circle_filled(wx + 4, wy + 4, ez, if def.is_air { 9 } else { 7 }, 0x000000, 115);
+            self.draw_unit_iso(s, i, tick, ez + lift);
+        }
+
+        // 9. Active 3D Projectiles (smoothly arcs down from rooftop firing ports; culled in FOW!)
+        for i in 0..MAX_PROJ {
+            if s.p_active[i] == 0 { continue; }
+            let pwx = s.p_x[i] >> FP_SHIFT;
+            let pwy = s.p_y[i] >> FP_SHIFT;
+            let twx = (s.p_x[i] - s.p_vx[i]) >> FP_SHIFT;
+            let twy = (s.p_y[i] - s.p_vy[i]) >> FP_SHIFT;
+            if self.fog_of_war && self.world_fog_vis(pwx, pwy) < 2 && self.world_fog_vis(twx, twy) < 2 { continue; }
+            let dst_z = world_elev_z(s, pwx, pwy) + 9;
+            let src_z = s.p_src_z[i] as i32;
+            let sdx = ((pwx - (s.p_start_x[i] >> FP_SHIFT)).abs() + (pwy - (s.p_start_y[i] >> FP_SHIFT)).abs()).min(180);
+            let ez = src_z + ((dst_z - src_z) * sdx) / 180;
+            let (px, py) = self.world3_to_fb(pwx, pwy, ez);
+            let (px0, py0) = self.world3_to_fb(twx, twy, ez);
+            let col = match s.p_dmg_family[i] {
+                DMG_EMP_PHASE => 0x22d3ee,
+                DMG_KINETIC_AP => 0xfde047,
+                DMG_HEAT_AT => 0xfb923c,
+                DMG_AA_FLAK => 0xf472b6,
+                _ => 0xffffff,
+            };
+            self.draw_line_clipped(px0, py0, px, py, col, 255, true);
+        }
+
+        // 10. Additive Beams & 3D Particles (culled outside live Fog of War vision!)
+        for bi in 0..self.beams.len() {
+            let b = &self.beams[bi];
+            if self.fog_of_war && self.world_fog_vis(b.wx0, b.wy0) < 2 && self.world_fog_vis(b.wx1, b.wy1) < 2 { continue; }
+            let (x0, y0) = self.world3_to_fb(b.wx0, b.wy0, b.wz0);
+            let (x1, y1) = self.world3_to_fb(b.wx1, b.wy1, b.wz1);
+            let a = ((b.life as u32) * 240) / (b.max_life.max(1) as u32);
+            self.draw_line_clipped(x0, y0, x1, y1, b.col, a, true);
+        }
+        for pi in 0..self.particles.len() {
+            let p = &self.particles[pi];
+            if self.fog_of_war && self.world_fog_vis(p.wx as i32, p.wy as i32) < 2 { continue; }
+            let a = ((p.life as u32) * 225) / (p.max_life.max(1) as u32);
+            if p.ring {
+                let rr = (p.r * (1.25 - (p.life as f32 / p.max_life.max(1) as f32) * 0.85)) as i32;
+                self.draw_iso_world_circle_outline(p.wx as i32, p.wy as i32, p.wz as i32, rr, p.col, a, false);
+            } else {
+                let (px, py) = self.world3_to_fb(p.wx as i32, p.wy as i32, p.wz as i32);
+                let sz = ((p.r * zoom) as i32).max(2);
+                self.fill_rect_alpha(px - sz / 2, py - sz / 2, sz, sz, p.col, a);
+            }
+        }
+
+        // 11. Blade Runner Acid-Rain Atmospheric Streak Pass (crisp, fast, never obscures HUD/plates!)
+        if self.rain_fx && !strategic_pips {
+            self.draw_acid_rain_pass(tick);
+        }
+
+        // 12. Crisp Tactical Unit Plates (WARNO NATO pips when zoomed out < 0.45x!)
+        // Pre-index lowest squad control group per friendly unit for tiny [1] nameplate badges!
+        let mut unit_group_tag = [-1i8; MAX_UNITS];
+        for (slot, grp) in self.control_groups.iter().enumerate() {
+            for &u in grp {
+                if u < MAX_UNITS && unit_group_tag[u] < 0 {
+                    unit_group_tag[u] = slot as i8;
+                }
+            }
+        }
+        for i in 0..MAX_UNITS {
+            if s.u_active[i] == 0 || s.u_state[i] == STATE_EMBARKED { continue; }
+            let team = s.u_team[i];
+            if self.fog_of_war && team == 1 && (s.u_spotted[i] & 1) == 0 { continue; }
+            let is_sel = selected.contains(&i);
+            let def = &UNIT_DEFS[s.u_type[i] as usize];
+            let (wx_f, wy_f) = self.unit_interp_world(s, i);
+            let wx = wx_f.round() as i32;
+            let wy = wy_f.round() as i32;
+            let ez = world_elev_z(s, wx, wy);
+
+            if strategic_pips && !is_sel {
+                let (ux, uy) = self.world3_to_fb_f32(wx_f, wy_f, (ez + 12) as f32);
+                if ux >= 2 && ux < fw as i32 - 2 && uy >= lay.map_y0 + 2 && uy < lay.map_y1 - 2 {
+                    let col = if def.is_command { 0xfacc15 } else if team == 0 { 0x38bdf8 } else { 0xf87171 };
+                    let sz = if def.front_armor > 0 || def.is_command { 4 } else { 3 };
+                    self.fill_rect(ux - sz / 2, uy - sz / 2, sz, sz, col);
+                }
+                continue;
+            }
+
+            let in_woods_friendly = team == 0 && s.u_state[i] != STATE_GARRISONED && {
+                let utx = (wx / TILE_PX).clamp(0, MAP_W as i32 - 1) as usize;
+                let uty = (wy / TILE_PX).clamp(0, MAP_H as i32 - 1) as usize;
+                s.tile_type[uty * MAP_W + utx] == TERRAIN_DENSE_COVER
+            };
+            if dense && !is_sel && !in_woods_friendly && s.u_hp[i] == s.u_max_hp[i] && s.u_stress[i] <= 250 { continue; }
+            let g_st = Simulation::unit_garrison_stories(s, i);
+            let lift = if s.u_state[i] == STATE_JUMPING {
+                let tot = s.u_action_total[i].max(1) as f32;
+                let tn = 1.0 - (s.u_action_timer[i] as f32 / tot);
+                ((tn * std::f32::consts::PI).sin() * 52.0) as i32
+            } else if def.is_air {
+                32
+            } else if g_st > 0 {
+                BLDG_ROOF_Z_PX[g_st] - 2
+            } else {
+                0
+            };
+            let head_h = if def.id == UTYPE_WALKER { 44 } else if def.front_armor > 0 { 26 } else { 14 };
+            let (mut ux, uy) = self.world3_to_fb_f32(wx_f, wy_f, (ez + lift + head_h) as f32);
+            // Fan garrisoned squad plates neatly side-by-side above the building badge so they never overlap!
+            if g_st > 0 && s.u_garrison_bldg[i] >= 0 {
+                let gb = s.u_garrison_bldg[i] as usize;
+                let cap = s.b_cap[gb].max(1) as i32;
+                let slot = (s.u_garrison_slot[i] as i32).min(cap - 1);
+                ux += (slot * 2 - (cap - 1)) * 14;
+            }
+            if ux < -24 || ux > fw as i32 + 24 || uy < lay.map_y0 + 8 || uy > lay.map_y1 - 4 { continue; }
+
+            let bw = 20;
+            let bx = ux - (bw >> 1);
+            let by = uy;
+            self.fill_rect(bx - 1, by - 1, bw + 2, 6, 0x070a0f);
+            let hp_w = (((s.u_hp[i] as i32) * bw) / s.u_max_hp[i].max(1) as i32).clamp(1, bw);
+            self.fill_rect(bx, by, hp_w, 2, if team == 0 { 0x38bdf8 } else { 0xf87171 });
+
+            let st = s.u_stress[i] as i32;
+            let st_col = if st < 250 { 0x22c55e } else if st < 500 { 0xeab308 } else if st < 750 { 0xf97316 } else { 0xef4444 };
+            self.fill_rect(bx, by + 3, bw, 1, 0x1e293b);
+            self.fill_rect(bx, by + 3, ((1000 - st) * bw) / 1000, 1, st_col);
+
+            // Transport Passenger Pips ([■□] cyan squares for u_passenger_cnt / def.transport_cap) on IFV & APC!
+            if def.transport_cap > 0 {
+                let cap = def.transport_cap as i32;
+                let cnt = s.u_passenger_cnt[i] as i32;
+                let tot_w = cap * 6 - 1;
+                let px0 = ux - tot_w / 2;
+                let py = by + 6;
+                self.fill_rect(px0 - 1, py - 1, tot_w + 2, 7, 0x070a0f);
+                for p in 0..cap {
+                    let px = px0 + p * 6;
+                    if p < cnt {
+                        self.fill_rect(px, py, 5, 5, 0x22d3ee);
+                    } else {
+                        self.stroke_rect(px, py, 5, 5, 0x475569);
+                    }
+                }
+            }
+
+            if !dense || is_sel {
+                let col = if s.u_state[i] == STATE_ROUTED { 0xef4444 } else { def.accent_rgb };
+                let tag = if s.u_state[i] == STATE_GARRISONED {
+                    format!("[{}]", def.code)
+                } else if (s.u_order_flags[i] & FLAG_HIGH_GROUND) != 0 {
+                    format!("^{}", def.code)
+                } else {
+                    def.code.to_string()
+                };
+                draw_text_centered(&mut self.fb, fw, fh, ux, by - 9, &tag, col, 1);
+
+                // Tiny crisp [1] Squad Control Group badge beside grouped friendly unit plates!
+                if team == 0 && unit_group_tag[i] >= 0 {
+                    let gslot = unit_group_tag[i];
+                    let gdigit = if gslot == 9 { "0" } else { ["1", "2", "3", "4", "5", "6", "7", "8", "9"][gslot as usize] };
+                    let gx = bx - 11;
+                    let gy = by - 3;
+                    self.fill_rect(gx, gy, 9, 9, 0x081322);
+                    self.stroke_rect(gx, gy, 9, 9, if is_sel { 0xfacc15 } else { 0x22d3ee });
+                    draw_text(&mut self.fb, fw, fh, gx + 2, gy + 1, gdigit, if is_sel { 0xfacc15 } else { 0x67e8f9 }, 1);
+                }
+
+                if (s.u_order_flags[i] & FLAG_LEADER_AURA) != 0 { self.fill_rect(bx + bw + 2, by, 2, 2, 0xfacc15); }
+                if (s.u_order_flags[i] & FLAG_JAMMED) != 0 { self.fill_rect(bx - 4, by, 2, 2, 0xf472b6); }
+            }
+        }
+
+        // Pre-index spotted enemy garrisons & friendly sector presence in ONE single O(MAX_UNITS) pass
+        // (eliminates O(N*M) nested 480x512 building and 5x512 sector loops every frame!)
+        let mut bldg_enemy_spotted = [false; MAX_BUILDINGS];
+        let mut sec_blue_cv = [false; NUM_SECTORS];
+        let mut sec_blue_non_cv = [false; NUM_SECTORS];
+        for u in 0..MAX_UNITS {
+            if s.u_active[u] == 0 || s.u_state[u] == STATE_EMBARKED { continue; }
+            if s.u_team[u] == 1 {
+                let gb = s.u_garrison_bldg[u];
+                if gb >= 0 && (gb as usize) < MAX_BUILDINGS && (s.u_spotted[u] & 1) != 0 {
+                    bldg_enemy_spotted[gb as usize] = true;
+                }
+            } else if s.u_state[u] != STATE_ROUTED {
+                let z = s.zone_at_world(s.u_x[u] >> FP_SHIFT, s.u_y[u] >> FP_SHIFT);
+                if z >= 0 && (z as usize) < NUM_SECTORS {
+                    if UNIT_DEFS[s.u_type[u] as usize].is_command {
+                        sec_blue_cv[z as usize] = true;
+                    } else {
+                        sec_blue_non_cv[z as usize] = true;
+                    }
+                }
+            }
+        }
+
+        // 12b. Building Garrison Capacity Pips, Height Range Bonus & Structural HP Badges
+        if !strategic_pips {
+            let nb = (s.bldg_count as usize).min(MAX_BUILDINGS);
+            for b in 0..nb {
+                if s.b_active[b] == 0 { continue; }
+                let occ = s.b_occ_cnt[b];
+                let damaged = s.b_hp[b] < s.b_max_hp[b];
+                let is_hov = hovered_bldg == b as i16;
+                if occ == 0 && !damaged && !is_hov { continue; }
+                let (bcx, bcy) = s.building_center_px(b);
+                let b_fog = self.world_fog_vis(bcx, bcy);
+                // Hide enemy/neutral building badges completely inside Fog of War shroud/memory!
+                if self.fog_of_war && s.b_team[b] != 0 && b_fog < 2 { continue; }
+                let show_occ = if self.fog_of_war && s.b_team[b] == 1 {
+                    bldg_enemy_spotted[b]
+                } else {
+                    true
+                };
+                if !show_occ && !damaged && !is_hov { continue; }
+                let st_tier = s.b_stories[b].min(3) as usize;
+                let roof_z = elev_z_px(s.building_base_elev(b)) + BLDG_ROOF_Z_PX[st_tier] + 10;
+                let (sx, sy) = self.world3_to_fb(bcx, bcy, roof_z);
+                if sx < -40 || sx > fw as i32 + 40 || sy < lay.map_y0 + 14 || sy > lay.map_y1 - 8 { continue; }
+
+                let cap = s.b_cap[b] as i32;
+                let occ_vis = if show_occ { occ as i32 } else { 0 };
+                let pip_col = if s.b_team[b] == 0 { 0x22d3ee } else if s.b_team[b] == 1 { 0xf87171 } else { 0x94a3b8 };
+                let rng_pct = BLDG_RANGE_PCT[st_tier] - 100;
+                let tag = format!("{}F+{}%", st_tier, rng_pct);
+
+                let pips_w = cap * 7 + 2;
+                let tag_w = (tag.len() as i32) * 6 + 4;
+                let box_w = (pips_w + tag_w + 6).max(46);
+                let bx = sx - box_w / 2;
+                let by = sy - 10;
+
+                self.fill_rect_alpha(bx, by, box_w, 15, 0x070b12, 220);
+                self.stroke_rect(bx, by, box_w, 15, if is_hov { 0xfacc15 } else if occ_vis > 0 { pip_col } else { 0x334155 });
+
+                // Garrison slot pips (2 or 3 crisp squares!)
+                for p in 0..cap {
+                    let px = bx + 3 + p * 7;
+                    let py = by + 3;
+                    if p < occ_vis {
+                        self.fill_rect(px, py, 5, 5, pip_col);
+                    } else {
+                        self.stroke_rect(px, py, 5, 5, 0x475569);
+                    }
+                }
+                let tag_col = if st_tier >= 3 { 0xfacc15 } else if st_tier == 2 { 0x67e8f9 } else { 0x94a3b8 };
+                draw_text(&mut self.fb, fw, fh, bx + pips_w + 4, by + 2, &tag, tag_col, 1);
+
+                // Building Structural HP Bar along bottom edge of badge
+                let bar_w = box_w - 4;
+                let hp_w = (((s.b_hp[b].max(0) as i32) * bar_w) / s.b_max_hp[b].max(1) as i32).clamp(1, bar_w);
+                let hp_col = if s.b_hp[b] * 100 > s.b_max_hp[b] * 60 { 0x4ade80 } else if s.b_hp[b] * 100 > s.b_max_hp[b] * 25 { 0xfacc15 } else { 0xef4444 };
+                self.fill_rect(bx + 2, by + 11, bar_w, 2, 0x1e293b);
+                self.fill_rect(bx + 2, by + 11, hp_w, 2, hp_col);
+            }
+        }
+
+        // 13. Top-Layer Terrain-Shaped Strategic Control Area Nameplates & Floating Callouts (strictly FOW-gated!)
+        for (k, sec) in spec.sectors.iter().enumerate() {
+            let wx = sec.x_tiles * TILE_PX + 8;
+            let wy = sec.y_tiles * TILE_PX + 8;
+            let ez = world_elev_z(s, wx, wy);
+            let sec_fog = self.world_fog_vis(wx, wy);
+            let sec_live = !self.fog_of_war || s.sec_owner[k] == 0 || sec_fog >= 2;
+            let contested = sec_live && s.sec_contested[k] != 0;
+            let stroke = if self.fog_of_war && sec_fog == 0 && s.sec_owner[k] != 0 {
+                0x475569 // Muted strategic map label in unexplored shroud (no enemy ownership leak!)
+            } else if contested {
+                0xe2e8f0
+            } else {
+                match s.sec_owner[k] {
+                    0 => 0x22d3ee,
+                    1 => 0xf87171,
+                    _ => 0xcbd5e1,
+                }
+            };
+            let (sx, sy) = self.world3_to_fb(wx, wy, ez);
+            let lift_px = (((sec.radius_tiles as f32) * 0.48) * (TILE_PX as f32) * zoom).clamp(24.0, 120.0).round() as i32;
+            let ly = sy - lift_px;
+            if ly >= lay.map_y0 + 6 && ly < lay.map_y1 - 24 && sx >= -110 && sx <= fw as i32 + 110 {
+                let lbl = if contested {
+                    format!("{} +{} [CONTESTED!]", sec.name, sec.vp_weight)
+                } else {
+                    format!("{} +{}", sec.name, sec.vp_weight)
+                };
+                let pw = (lbl.len() as i32) * 6 + 10;
+                let pill_a = if self.fog_of_war && sec_fog == 0 && s.sec_owner[k] != 0 { 110 } else { 205 };
+                self.fill_rect_alpha(sx - pw / 2, ly - 2, pw, 11, 0x080c14, pill_a);
+                draw_text_centered(&mut self.fb, fw, fh, sx, ly, &lbl, stroke, 1);
+
+                // Compact terrain archetype tag below title when zoomed closely or uncontested
+                let mut cur_y = ly + 10;
+                if zoom >= 0.62 {
+                    let t_lbl = if sec_live && s.sec_encircled[k] >= 0 {
+                        format!("{} | ENCIRCLED!", sec.terrain_tag)
+                    } else {
+                        sec.terrain_tag.to_string()
+                    };
+                    let tcol = if sec_live && s.sec_encircled[k] >= 0 { 0xfacc15 } else { 0x94a3b8 };
+                    let tw = (t_lbl.len() as i32) * 6 + 6;
+                    self.fill_rect_alpha(sx - tw / 2, cur_y - 1, tw, 9, 0x070a10, 165);
+                    draw_text_centered(&mut self.fb, fw, fh, sx, cur_y, &t_lbl, tcol, 1);
+                    cur_y += 10;
+                }
+
+                let cap = s.sec_cap[k];
+                let fb_pwr = s.sec_force_blue[k];
+                let fr_pwr = s.sec_force_red[k];
+                let show_bar = sec_live && (contested || (cap != 0 && cap.abs() < 100) || (fb_pwr > 0 && fr_pwr > 0));
+                if show_bar {
+                    let bar_w = 64;
+                    let bx = sx - bar_w / 2;
+                    let by = cur_y;
+                    self.fill_rect(bx, by, bar_w, 5, 0x090d14);
+                    self.stroke_rect(bx, by, bar_w, 5, if contested { 0xf97316 } else { 0x334155 });
+                    if fb_pwr > 0 && fr_pwr > 0 {
+                        // Force-size tug-of-war bar (Blue left vs Red right)!
+                        let tot = (fb_pwr + fr_pwr).max(1);
+                        let bw = ((fb_pwr * (bar_w - 2)) / tot).clamp(2, bar_w - 4);
+                        self.fill_rect(bx + 1, by + 1, bw, 3, 0x22d3ee);
+                        self.fill_rect(bx + 1 + bw, by + 1, (bar_w - 2 - bw).max(1), 3, 0xf87171);
+                    } else if cap > 0 {
+                        let fw_bar = ((cap * (bar_w - 2)) / 100).max(2);
+                        self.fill_rect(bx + 1, by + 1, fw_bar, 3, 0x22d3ee);
+                    } else if cap < 0 {
+                        let fw_bar = (((-cap) * (bar_w - 2)) / 100).max(2);
+                        self.fill_rect(bx + bar_w - 1 - fw_bar, by + 1, fw_bar, 3, 0xf87171);
+                    }
+                    cur_y += 7;
+                }
+                if sec_live {
+                    let mut status_txt: Option<(String, u32)> = None;
+                    if contested {
+                        if sec_blue_cv[k] && fb_pwr >= fr_pwr {
+                            status_txt = Some(("HUNT ENEMY CV!".to_string(), 0xf87171));
+                        } else if fb_pwr > 0 || fr_pwr > 0 {
+                            status_txt = Some((format!("B:{} VS R:{}", fb_pwr, fr_pwr), 0xe2e8f0));
+                        } else {
+                            status_txt = Some(("CONTESTED".to_string(), 0xe2e8f0));
+                        }
+                    } else if cap != 0 && cap.abs() < 100 {
+                        if s.sec_owner[k] != -1 {
+                            let ncol = if s.sec_owner[k] == 1 { 0x22d3ee } else { 0xf87171 };
+                            status_txt = Some(("NEUTRALIZING".to_string(), ncol));
+                        } else {
+                            let ccol = if cap > 0 { 0x22d3ee } else { 0xf87171 };
+                            status_txt = Some((format!("CAPTURING {}%", cap.abs()), ccol));
+                        }
+                    } else if s.sec_owner[k] != 0 {
+                        if sec_blue_non_cv[k] && !sec_blue_cv[k] {
+                            status_txt = Some(("NEED [CMD] CV".to_string(), 0x67e8f9));
+                        }
+                    }
+                    if let Some((stxt, scol)) = status_txt {
+                        if cur_y < lay.map_y1 - 10 {
+                            let spw = (stxt.len() as i32) * 6 + 8;
+                            self.fill_rect_alpha(sx - spw / 2, cur_y - 1, spw, 10, 0x070a10, 215);
+                            draw_text_centered(&mut self.fb, fw, fh, sx, cur_y, &stxt, scol, 1);
+                        }
+                    }
+                }
+            }
+        }
+        for fi in 0..self.floats.len() {
+            let f = &self.floats[fi];
+            // Never leak floating combat / garrison / evac text through Fog of War!
+            if self.fog_of_war && self.world_fog_vis(f.wx, f.wy) < 2 { continue; }
+            let (fx, fy) = self.world3_to_fb(f.wx, f.wy, f.wz as i32);
+            if fy >= lay.map_y0 + 8 && fy < lay.map_y1 - 8 {
+                draw_text_centered(&mut self.fb, fw, fh, fx, fy, f.text, f.col, 1);
+            }
+        }
+
+        // 14. Interactive RMB-Drag Formation Preview, Targeting Reticle, Smart Hover Cues & Marquee Box
+        if !modal_open {
+            self.draw_rmb_formation_preview(s, selected);
+        }
+        if self.ability_mode != AbilityMode::None && !modal_open {
+            let ez = world_elev_z(s, self.mouse_world_x, self.mouse_world_y);
+            let (col, lbl, r_w) = match self.ability_mode {
+                AbilityMode::Phase => (0x22d3ee, "PHASE BLINK", 16),
+                AbilityMode::Jetpack => (0xfb923c, "JETPACK LEAP", 16),
+                AbilityMode::Smoke => (0xcbd5e1, "POP SMOKE", 58),
+                AbilityMode::AttackMove => (0xfacc15, "ATTACK-MOVE", 14),
+                AbilityMode::Load => (0x4ade80, "BOARD TRANSPORT (IFV/APC)", 18),
+                AbilityMode::UnloadAt => {
+                    if hovered_bldg >= 0 && s.b_team[hovered_bldg as usize] != 1 {
+                        self.draw_building_footprint(s, hovered_bldg as usize, 0x34d399, 245);
+                        (0x4ade80, "UNLOAD -> GARRISON BLDG", 18)
+                    } else {
+                        (0x34d399, "UNLOAD AT POSITION", 18)
+                    }
+                }
+                AbilityMode::Spawn(ut) => (0xfacc15, UNIT_DEFS[ut as usize].code, 16),
+                AbilityMode::None => (0xffffff, "", 0),
+            };
+            self.draw_iso_world_circle_outline(self.mouse_world_x, self.mouse_world_y, ez, r_w, col, 235, false);
+            let (mx, my) = self.world3_to_fb(self.mouse_world_x, self.mouse_world_y, ez);
+            if my >= lay.map_y0 + 18 && my < lay.map_y1 - 6 {
+                let pw = (lbl.len() as i32) * 6 + 10;
+                self.fill_rect_alpha(mx - pw / 2, my - 21, pw, 12, 0x070a10, 220);
+                self.stroke_rect(mx - pw / 2, my - 21, pw, 12, col);
+                draw_text_centered(&mut self.fb, fw, fh, mx, my - 18, lbl, col, 1);
+            }
+        } else if !selected.is_empty() && !modal_open && self.rmb_drag_preview.is_none() {
+            // Smart hover cue for RMB-boarding friendly IFV/APC when infantry are selected!
+            let has_inf_sel = selected.iter().any(|&u| s.u_active[u] != 0 && UNIT_DEFS[s.u_type[u] as usize].move_class == MOVE_INFANTRY);
+            let mut showed_trans_cue = false;
+            if has_inf_sel && self.mouse_fb_y >= lay.map_y0 && self.mouse_fb_y < lay.map_y1 {
+                let mut best_t = -1i32;
+                let mut best_d = ((24.0 * zoom).max(16.0) as i32).pow(2);
+                for i in 0..MAX_UNITS {
+                    if s.u_active[i] == 0 || s.u_team[i] != 0 || s.u_state[i] == STATE_EMBARKED { continue; }
+                    let td = &UNIT_DEFS[s.u_type[i] as usize];
+                    if td.transport_cap == 0 || s.u_passenger_cnt[i] >= td.transport_cap { continue; }
+                    let uwx = s.u_x[i] >> FP_SHIFT;
+                    let uwy = s.u_y[i] >> FP_SHIFT;
+                    let (ux, uy) = self.world3_to_fb(uwx, uwy, world_elev_z(s, uwx, uwy) + 10);
+                    let dx = ux - self.mouse_fb_x;
+                    let dy = uy - self.mouse_fb_y;
+                    let d = dx * dx + dy * dy;
+                    if d < best_d {
+                        best_d = d;
+                        best_t = i as i32;
+                    }
+                }
+                if best_t >= 0 {
+                    let ti = best_t as usize;
+                    let td = &UNIT_DEFS[s.u_type[ti] as usize];
+                    let uwx = s.u_x[ti] >> FP_SHIFT;
+                    let uwy = s.u_y[ti] >> FP_SHIFT;
+                    let (mx, my) = self.world3_to_fb(uwx, uwy, world_elev_z(s, uwx, uwy) + 38);
+                    let lbl = format!("RMB: BOARD {} ({}/{})", td.code, s.u_passenger_cnt[ti], td.transport_cap);
+                    let pw = (lbl.len() as i32) * 6 + 10;
+                    if my >= lay.map_y0 + 10 && my < lay.map_y1 - 8 {
+                        self.fill_rect_alpha(mx - pw / 2, my - 3, pw, 12, 0x070a10, 225);
+                        self.stroke_rect(mx - pw / 2, my - 3, pw, 12, 0x34d399);
+                        draw_text_centered(&mut self.fb, fw, fh, mx, my, &lbl, 0x34d399, 1);
+                        showed_trans_cue = true;
+                    }
+                }
+            }
+            if !showed_trans_cue && hovered_bldg >= 0 {
+                let hb = hovered_bldg as usize;
+                let (bcx, bcy) = s.building_center_px(hb);
+                if !self.fog_of_war || self.world_fog_vis(bcx, bcy) > 0 || s.b_team[hb] == 0 {
+                    let has_inf = selected.iter().any(|&u| s.u_active[u] != 0 && UNIT_DEFS[s.u_type[u] as usize].can_garrison);
+                    let st_tier = s.b_stories[hb].min(3) as usize;
+                    let rz = elev_z_px(s.building_base_elev(hb)) + BLDG_ROOF_Z_PX[st_tier] + 34;
+                    let (mx, my) = self.world3_to_fb(bcx, bcy, rz);
+                    let enemy_spotted = s.b_team[hb] == 1 && (!self.fog_of_war || (0..MAX_UNITS).any(|u| s.u_active[u] != 0 && s.u_garrison_bldg[u] == hb as i16 && (s.u_spotted[u] & 1) != 0));
+                    let known_occ = if s.b_team[hb] == 0 || !self.fog_of_war || enemy_spotted { s.b_occ_cnt[hb] } else { 0 };
+                    let (lbl, col) = if enemy_spotted || !has_inf {
+                        if self.fog_of_war && self.world_fog_vis(bcx, bcy) < 2 && s.b_team[hb] != 0 {
+                            ("RMB: TARGET STRUCTURE".to_string(), 0xf87171)
+                        } else {
+                            (format!("RMB: DEMOLISH [HP {}/{}]", s.b_hp[hb], s.b_max_hp[hb]), 0xf87171)
+                        }
+                    } else if known_occ >= s.b_cap[hb] {
+                        (format!("FULL {}/{} -> RMB GUARD PERIM", known_occ, s.b_cap[hb]), 0xfacc15)
+                    } else {
+                        (format!("RMB: GARRISON {}/{} (+{}% RNG)", known_occ, s.b_cap[hb], BLDG_RANGE_PCT[st_tier] - 100), 0x4ade80)
+                    };
+                    let pw = (lbl.len() as i32) * 6 + 10;
+                    if my >= lay.map_y0 + 10 && my < lay.map_y1 - 8 {
+                        self.fill_rect_alpha(mx - pw / 2, my - 3, pw, 12, 0x070a10, 225);
+                        self.stroke_rect(mx - pw / 2, my - 3, pw, 12, col);
+                        draw_text_centered(&mut self.fb, fw, fh, mx, my, &lbl, col, 1);
+                    }
+                }
+            } else if !showed_trans_cue && self.reverse_move_mode && self.mouse_fb_y >= lay.map_y0 + 18 && self.mouse_fb_y < lay.map_y1 - 8 {
+                let lbl = "REVERSE MOVE [Z]";
+                let pw = (lbl.len() as i32) * 6 + 10;
+                let mx = self.mouse_fb_x;
+                let my = self.mouse_fb_y - 16;
+                self.fill_rect_alpha(mx - pw / 2, my - 2, pw, 12, 0x070a10, 220);
+                self.stroke_rect(mx - pw / 2, my - 2, pw, 12, 0xfacc15);
+                draw_text_centered(&mut self.fb, fw, fh, mx, my, lbl, 0xfacc15, 1);
+            }
+        }
+        if let Some((x0, y0, x1, y1)) = self.drag_box_fb {
+            let (ax, bx) = (x0.min(x1), x0.max(x1));
+            let (ay, by) = (y0.min(y1).max(lay.map_y0), y0.max(y1).min(lay.map_y1));
+            self.fill_rect_alpha(ax, ay, bx - ax, by - ay, 0x22d3ee, 38);
+            self.stroke_rect(ax, ay, bx - ax, by - ay, 0x22d3ee);
+        }
+
+        // 15. Deploy Banner / Control Group Pills / Objectives / Toast
+        if s.phase == PHASE_DEPLOY && !modal_open {
+            let b = lay.btn_launch_battle;
+            let hov = b.contains(self.mouse_fb_x, self.mouse_fb_y);
+            self.fill_rect_alpha(b.x, b.y, b.w, b.h, if hov { 0x103b2a } else { 0x091d17 }, 240);
+            self.stroke_rect(b.x, b.y, b.w, b.h, 0x4ade80);
+            draw_text_centered(&mut self.fb, fw, fh, b.x + b.w / 2, b.y + 5, "DEPLOY PHASE // [LAUNCH BATTLE (SPACE)]", 0x4ade80, 1);
+            let hint = if b.w >= 340 {
+                "RMB-DRAG:PLACE FORM | SHIFT+RMB:QUEUE | Y:DROP@ | K:KEYS"
+            } else {
+                "RMB-DRAG:FORM | SHIFT+RMB:QUEUE | SPACE:GO"
+            };
+            draw_text_centered(&mut self.fb, fw, fh, b.x + b.w / 2, b.y + 17, hint, 0xcbd5e1, 1);
+        } else if self.toast_timer > 0 && !self.toast_text.is_empty() && !modal_open {
+            let tw = (self.toast_text.len() as i32) * 6 + 20;
+            let tx = (fw as i32 - tw) / 2;
+            self.fill_rect_alpha(tx, lay.map_y0 + 8, tw, 20, 0x090d16, 235);
+            self.stroke_rect(tx, lay.map_y0 + 8, tw, 20, 0x22d3ee);
+            draw_text_centered(&mut self.fb, fw, fh, (fw / 2) as i32, lay.map_y0 + 14, &self.toast_text, 0x22d3ee, 1);
+        }
+
+        if !modal_open {
+            self.draw_control_group_pills(s, selected);
+        }
+
+        if self.show_objectives && !modal_open {
+            self.draw_objectives_panel(s);
+        }
+
+        self.draw_top_bar(session, &audio_hud);
+        self.draw_replay_bar(session, paused, speed, &audio_hud);
+        self.draw_bottom_dock(session, selected);
+
+        if self.show_launch_menu {
+            self.draw_launch_overlay();
+        } else if endgame_open {
+            self.draw_endgame_overlay(s);
+        }
+        if self.show_keys_overlay {
+            self.draw_keys_overlay();
+        }
+        if self.show_video_menu {
+            self.draw_video_overlay(display);
+        }
+        let elapsed_ms = (t_render_start.elapsed().as_secs_f64() * 1000.0) as f32;
+        self.last_render_ms = if self.last_render_ms <= 0.01 {
+            elapsed_ms
+        } else {
+            self.last_render_ms * 0.8 + elapsed_ms * 0.2
+        };
+    }
+
+    /// Append visible bisector-clipped AA ribbon segments into `scratch.prepared` for
+    /// blazing-fast row-major, zero-sqrt, multi-core parallel horizontal-strip rasterization!
+    #[allow(clippy::too_many_arguments)]
+    fn prepare_ribbon_segs(
+        scratch: &mut RibbonScratch,
+        pts: &[(f32, f32)],
+        closed: bool,
+        seg_colors: &[Option<u32>],
+        st: &PreparedRibbonStyle,
+        style_idx: u8,
+        inner_override: Option<u32>,
+        fw_i: i32,
+        my0: i32,
+        my1: i32,
+    ) {
+        let n = pts.len();
+        let seg_count = if closed { n } else { n.saturating_sub(1) };
+        if seg_count == 0 || seg_colors.len() < seg_count || st.max_reach <= 0.05 {
+            return;
+        }
+        scratch.seg_dx.clear();
+        scratch.seg_dy.clear();
+        scratch.seg_len.clear();
+        scratch.seg_tx.clear();
+        scratch.seg_ty.clear();
+        scratch.seg_arc0.clear();
+        scratch.bisectors.clear();
+        let mut acc_arc = 0.0f32;
+        for i in 0..seg_count {
+            let a = pts[i];
+            let b = pts[(i + 1) % n];
+            let dx = b.0 - a.0;
+            let dy = b.1 - a.1;
+            let len = (dx * dx + dy * dy).sqrt();
+            scratch.seg_dx.push(dx);
+            scratch.seg_dy.push(dy);
+            scratch.seg_len.push(len);
+            if len > 1e-4 {
+                let inv = 1.0 / len;
+                scratch.seg_tx.push(dx * inv);
+                scratch.seg_ty.push(dy * inv);
+            } else {
+                scratch.seg_tx.push(1.0);
+                scratch.seg_ty.push(0.0);
+            }
+            scratch.seg_arc0.push(acc_arc);
+            acc_arc += len;
+        }
+
+        for v in 0..n {
+            let prev_seg = if v > 0 { Some(v - 1) } else if closed { Some(seg_count - 1) } else { None };
+            let next_seg = if v < seg_count { Some(v) } else if closed { Some(0) } else { None };
+            let (mx, my) = match (prev_seg, next_seg) {
+                (Some(p), Some(nx)) => {
+                    let sx = scratch.seg_tx[p] + scratch.seg_tx[nx];
+                    let sy = scratch.seg_ty[p] + scratch.seg_ty[nx];
+                    let sl = (sx * sx + sy * sy).sqrt();
+                    if sl > 1e-3 {
+                        (sx / sl, sy / sl)
+                    } else {
+                        (scratch.seg_tx[nx], scratch.seg_ty[nx])
+                    }
+                }
+                (Some(p), None) => (scratch.seg_tx[p], scratch.seg_ty[p]),
+                (None, Some(nx)) => (scratch.seg_tx[nx], scratch.seg_ty[nx]),
+                (None, None) => (1.0, 0.0),
+            };
+            scratch.bisectors.push((mx, my));
+        }
+
+        let max_reach = st.max_reach;
+        let fw_f = fw_i as f32;
+        let my0_f = my0 as f32;
+        let my1_f = my1 as f32;
+        for i in 0..seg_count {
+            let Some(core_col) = seg_colors[i] else { continue; };
+            let len = scratch.seg_len[i];
+            if len < 0.2 { continue; }
+            let (x0, y0) = pts[i];
+            let (x1, y1) = pts[(i + 1) % n];
+            if x0.max(x1) + max_reach < 0.0
+                || x0.min(x1) - max_reach >= fw_f
+                || y0.max(y1) + max_reach < my0_f
+                || y0.min(y1) - max_reach >= my1_f
+            {
+                continue;
+            }
+            let has_prev = if closed {
+                seg_colors[(i + seg_count - 1) % seg_count].is_some()
+            } else {
+                i > 0 && seg_colors[i - 1].is_some()
+            };
+            let has_next = if closed {
+                seg_colors[(i + 1) % seg_count].is_some()
+            } else {
+                i + 1 < seg_count && seg_colors[i + 1].is_some()
+            };
+            let (m0x, m0y) = scratch.bisectors[i];
+            let (m1x, m1y) = scratch.bisectors[(i + 1) % n];
+            let py0 = (y0.min(y1) - max_reach).floor().max(my0_f) as i32;
+            let py1 = (y0.max(y1) + max_reach).ceil().min((my1 - 1) as f32) as i32;
+            if py0 > py1 { continue; }
+            scratch.prepared.push(PreparedRibbonSeg {
+                x0,
+                y0,
+                dx: scratch.seg_dx[i],
+                dy: scratch.seg_dy[i],
+                len,
+                tx: scratch.seg_tx[i],
+                ty: scratch.seg_ty[i],
+                arc0: scratch.seg_arc0[i],
+                m0x,
+                m0y,
+                m1x,
+                m1y,
+                has_prev,
+                has_next,
+                core_col,
+                inner_col: inner_override.unwrap_or(core_col),
+                style_idx,
+                y_min: py0.clamp(-32000, 32000) as i16,
+                y_max: py1.clamp(-32000, 32000) as i16,
+            });
+        }
+    }
+
+    /// Ultra-fast Row-Major, Analytically-Clipped, Zero-Sqrt AA Ribbon Segment Rasterizer!
+    /// - Contiguous row-major framebuffer access (zero 7.68KB column-stride cache misses!)
+    /// - Analytic per-scanline half-plane clipping on perpendicular band & vertex bisectors
+    /// - Incremental linear stepping (`sd += -ty`, `s_along += tx`, `b0 += m0x`, `b1 += m1x`)
+    /// - ZERO `sqrt` on ~96% of interior segment pixels (`d = |sd|`)!
+    #[inline]
+    fn raster_ribbon_seg_strip(
+        fb: &mut [u32],
+        fw: usize,
+        y_off: i32,
+        clip_y0: i32,
+        clip_y1: i32,
+        seg: &PreparedRibbonSeg,
+        st: &PreparedRibbonStyle,
+    ) {
+        #[inline(always)]
+        fn clip_lin(rx_lo: &mut f32, rx_hi: &mut f32, a: f32, b: f32) -> bool {
+            if a > 1e-6 {
+                let bound = -b / a;
+                if bound > *rx_lo { *rx_lo = bound; }
+            } else if a < -1e-6 {
+                let bound = -b / a;
+                if bound < *rx_hi { *rx_hi = bound; }
+            } else if b < -0.05 {
+                return false;
+            }
+            *rx_lo <= *rx_hi
+        }
+
+        let py0 = (seg.y_min as i32).max(clip_y0);
+        let py1 = (seg.y_max as i32).min(clip_y1 - 1);
+        if py0 > py1 { return; }
+
+        let fw_i = fw as i32;
+        let base_rx_lo = seg.dx.min(0.0) - st.max_reach;
+        let base_rx_hi = seg.dx.max(0.0) + st.max_reach;
+        let d_sd = -seg.ty;
+        let d_s = seg.tx;
+        let d_b0 = seg.m0x;
+        let d_b1 = seg.m1x;
+
+        for py in py0..=py1 {
+            let ry = (py as f32) + 0.5 - seg.y0;
+            let mut rx_lo = base_rx_lo;
+            let mut rx_hi = base_rx_hi;
+            let tx_ry = seg.tx * ry;
+            // Perpendicular band: `-neg_reach <= -ty*rx + tx*ry <= pos_reach`
+            if !clip_lin(&mut rx_lo, &mut rx_hi, -seg.ty, tx_ry + st.neg_reach) { continue; }
+            if !clip_lin(&mut rx_lo, &mut rx_hi, seg.ty, st.pos_reach - tx_ry) { continue; }
+            if seg.has_prev && !clip_lin(&mut rx_lo, &mut rx_hi, seg.m0x, seg.m0y * ry) { continue; }
+            if seg.has_next && !clip_lin(&mut rx_lo, &mut rx_hi, -seg.m1x, seg.m1x * seg.dx - seg.m1y * (ry - seg.dy)) { continue; }
+
+            let px0 = ((rx_lo + seg.x0 - 0.5).floor() as i32 - 1).max(0);
+            let px1 = ((rx_hi + seg.x0 - 0.5).ceil() as i32 + 1).min(fw_i - 1);
+            if px0 > px1 { continue; }
+
+            let rx0 = (px0 as f32) + 0.5 - seg.x0;
+            let mut sd = rx0 * d_sd + tx_ry;
+            let mut s_along = rx0 * d_s + ry * seg.ty;
+            let mut b0 = rx0 * d_b0 + ry * seg.m0y;
+            let mut b1 = (rx0 - seg.dx) * d_b1 + (ry - seg.dy) * seg.m1y;
+
+            let drow = ((py - y_off) as usize) * fw;
+            let row_slice = &mut fb[(drow + px0 as usize)..=(drow + px1 as usize)];
+
+            for dst_px in row_slice {
+                let cur_sd = sd;
+                let cur_s = s_along;
+                let cur_b0 = b0;
+                let cur_b1 = b1;
+                sd += d_sd;
+                s_along += d_s;
+                b0 += d_b0;
+                b1 += d_b1;
+
+                if seg.has_prev && cur_b0 < 0.0 { continue; }
+                if seg.has_next && cur_b1 >= 0.0 { continue; }
+
+                let is_inside = cur_sd >= 0.0;
+                let (d, s_clamped) = if cur_s >= 0.0 && cur_s <= seg.len {
+                    let d = cur_sd.abs();
+                    let lim = if is_inside { st.pos_reach } else { st.neg_reach };
+                    if d >= lim { continue; }
+                    (d, cur_s)
+                } else {
+                    let over = if cur_s < 0.0 { cur_s } else { cur_s - seg.len };
+                    let d2 = over * over + cur_sd * cur_sd;
+                    let lim_sq = if is_inside { st.pos_reach_sq } else { st.neg_reach_sq };
+                    if d2 >= lim_sq { continue; }
+                    (d2.sqrt(), if cur_s < 0.0 { 0.0 } else { seg.len })
+                };
+
+                let dash_cov = if st.use_dash {
+                    let s_pos = seg.arc0 + s_clamped;
+                    let u = s_pos - (s_pos * st.inv_dash_period).floor() * st.dash_period;
+                    if u < 1.5 {
+                        (u * (1.0 / 1.5)).clamp(0.0, 1.0)
+                    } else if u <= st.dash_on_len - 1.5 {
+                        1.0
+                    } else if u < st.dash_on_len {
+                        ((st.dash_on_len - u) * (1.0 / 1.5)).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    }
+                } else {
+                    1.0
+                };
+
+                let mut dst = *dst_px;
+
+                if is_inside && st.inner_glow_w > 0.0 && d < st.inner_glow_w {
+                    let f = 1.0 - d * st.inv_inner_w;
+                    let glow_mul = if st.use_dash { 0.55 + 0.45 * dash_cov } else { 1.0 };
+                    let a_in = (f * f * st.inner_glow_alpha_f * glow_mul) as u32;
+                    if a_in >= 2 {
+                        dst = blend_alpha(dst, seg.inner_col, a_in.min(255));
+                    }
+                } else if !is_inside {
+                    if st.outer_col_r > 0.0 && d < st.outer_col_r {
+                        let f = 1.0 - d * st.inv_outer_c;
+                        let a_out = (f * f * st.outer_col_alpha_f) as u32;
+                        if a_out >= 2 {
+                            dst = blend_alpha(dst, st.outer_col, a_out.min(255));
+                        }
+                    } else if st.outer_dark_r > 0.0 && d < st.outer_dark_r {
+                        let f = 1.0 - d * st.inv_dark_r;
+                        let dark_mul = if st.use_dash { 0.25 + 0.75 * dash_cov } else { 1.0 };
+                        let a_dk = (f * st.outer_dark_alpha_f * dark_mul) as u32;
+                        if a_dk >= 2 {
+                            dst = blend_alpha(dst, 0x04070d, a_dk.min(255));
+                        }
+                    }
+                }
+
+                if d < st.core_outer && dash_cov > 0.01 {
+                    let cov = if d <= st.core_r {
+                        1.0
+                    } else {
+                        (1.0 - (d - st.core_r) * st.inv_core_aa).clamp(0.0, 1.0)
+                    } * dash_cov;
+                    let a_core = (cov * st.core_alpha_f).round() as u32;
+                    if a_core >= 2 {
+                        dst = blend_alpha(dst, seg.core_col, a_core.min(255));
+                    }
+                }
+
+                *dst_px = dst;
+            }
+        }
+    }
+
+    fn draw_aa_ribbon_polyline(
+        &mut self,
+        pts: &[(f32, f32)],
+        closed: bool,
+        seg_colors: &[Option<u32>],
+        style: RibbonStyle,
+    ) {
+        let st = PreparedRibbonStyle::from_style(style);
+        self.ribbon_scratch.prepared.clear();
+        Self::prepare_ribbon_segs(
+            &mut self.ribbon_scratch,
+            pts,
+            closed,
+            seg_colors,
+            &st,
+            0,
+            style.inner_col_override,
+            self.fb_w as i32,
+            self.layout.map_y0,
+            self.layout.map_y1,
+        );
+        let segs = &self.ribbon_scratch.prepared;
+        if segs.is_empty() { return; }
+        let fw = self.fb_w;
+        let my0 = self.layout.map_y0;
+        let my1 = self.layout.map_y1;
+        if segs.len() >= 24 && fw * ((my1 - my0).max(0) as usize) >= 250_000 {
+            parallel_strips(&mut self.fb, fw, my0 as usize, my1 as usize, 16, |strip, sy0, sy1| {
+                let y_off = sy0 as i32;
+                let clip_y0 = sy0 as i32;
+                let clip_y1 = sy1 as i32;
+                for seg in segs {
+                    if (seg.y_max as i32) < clip_y0 || (seg.y_min as i32) >= clip_y1 { continue; }
+                    Self::raster_ribbon_seg_strip(strip, fw, y_off, clip_y0, clip_y1, seg, &st);
+                }
+            });
+        } else {
+            for seg in segs {
+                Self::raster_ribbon_seg_strip(&mut self.fb, fw, 0, my0, my1, seg, &st);
+            }
+        }
+    }
+
+    /// Render BOTH:
+    ///   1. WARNO/SD2 Dynamic Area-of-Control (AoC) Smooth Shifting Frontline Curves, AND
+    ///   2. High-Fidelity Terrain-Hugging Sculpted Strategic Control Areas (ZERO grid stair-stepping,
+    ///      ZERO circles, smooth Marching-Squares + Taubin/Chaikin + parallel row-major zero-sqrt AA ribbons!)
+    fn draw_dynamic_aoc_and_control_areas(&mut self, s: &SimState) {
+        let lay = self.layout;
+        let fw = self.fb_w;
+        let fw_i = fw as i32;
+        let my0 = lay.map_y0;
+        let my1 = lay.map_y1;
+        let c0 = self.fb_to_world(0, my0);
+        let c1 = self.fb_to_world(lay.view_w, my0);
+        let c2 = self.fb_to_world(0, my1);
+        let c3 = self.fb_to_world(lay.view_w, my1);
+        let wx_min = c0.0.min(c1.0).min(c2.0).min(c3.0) as f32 - 48.0;
+        let wx_max = c0.0.max(c1.0).max(c2.0).max(c3.0) as f32 + 48.0;
+        let wy_min = c0.1.min(c1.1).min(c2.1).min(c3.1) as f32 - 48.0;
+        let wy_max = c0.1.max(c1.1).max(c2.1).max(c3.1) as f32 + 48.0;
+
+        // 1. Rebuild smooth Strategic Control Area contours ONCE per map load (0.00 ms steady-state!)
+        if self.zone_border_map_id != s.map_id || self.zone_border_loops.is_empty() {
+            self.zone_border_loops = build_zone_contours(s);
+            self.zone_border_map_id = s.map_id;
+        }
+
+        // 2. Check which Control Zones are contested/split — ONLY show Blue-vs-Red battle seams
+        //    strictly INSIDE contested/actively-fought Control Zones (ZERO stray lines outside zones!).
+        let mut zone_is_split = [false; NUM_SECTORS];
+        let mut any_split = false;
+        for k in 0..NUM_SECTORS {
+            let split = s.sec_contested[k] != 0
+                || (s.sec_owner[k] == -1 && (s.sec_force_blue[k] > 0 || s.sec_force_red[k] > 0));
+            zone_is_split[k] = split;
+            any_split |= split;
+        }
+        if any_split {
+            let need_aoc_rebuild = self.aoc_cache_map != s.map_id
+                || self.aoc_cache_tick < 0
+                || s.tick < self.aoc_cache_tick
+                || (s.tick / 20) != (self.aoc_cache_tick / 20);
+            if need_aoc_rebuild {
+                self.aoc_hot_loops = build_contested_seam_contours(s);
+                self.aoc_cache_map = s.map_id;
+                self.aoc_cache_tick = s.tick;
+            }
+        }
+
+        let z_clamped = self.zoom.clamp(0.55, 1.35);
+        let zone_style = RibbonStyle {
+            core_r: 0.85 * z_clamped,
+            core_aa: 1.0,
+            core_alpha: 242,
+            outer_dark_r: 2.1,
+            outer_dark_alpha: 92,
+            inner_glow_w: 7.2 * z_clamped,
+            inner_glow_alpha: 68,
+            outer_col_r: 0.0,
+            outer_col: 0,
+            outer_col_alpha: 0,
+            inner_col_override: None,
+            dash_period: 0.0,
+            dash_duty: 1.0,
+        };
+        let hot_style = RibbonStyle {
+            core_r: 0.90 * z_clamped,
+            core_aa: 1.0,
+            core_alpha: 235,
+            outer_dark_r: 0.0,
+            outer_dark_alpha: 0,
+            inner_glow_w: 6.5 * z_clamped,
+            inner_glow_alpha: 86,
+            outer_col_r: 6.5 * z_clamped,
+            outer_col: 0xf87171,
+            outer_col_alpha: 86,
+            inner_col_override: Some(0x22d3ee),
+            dash_period: 0.0,
+            dash_duty: 1.0,
+        };
+        let styles = [
+            PreparedRibbonStyle::from_style(zone_style),
+            PreparedRibbonStyle::from_style(hot_style),
+        ];
+
+        self.ribbon_scratch.prepared.clear();
+        let mut screen_pts: Vec<(f32, f32)> = Vec::with_capacity(256);
+        let mut seg_cols: Vec<Option<u32>> = Vec::with_capacity(256);
+
+        // ---- LAYER B: Razor-Straight Hard-Edged 4-5 Sided Strategic Command Zones ----
+        // Uncontested zones render cleanly in solid Blue, Red, or Neutral silver-slate;
+        // contested/split zones color each straight edge Blue vs Red along the live area-control split!
+        for ci in 0..self.zone_border_loops.len() {
+            if self.zone_border_loops[ci].max_wx < wx_min
+                || self.zone_border_loops[ci].min_wx > wx_max
+                || self.zone_border_loops[ci].max_wy < wy_min
+                || self.zone_border_loops[ci].min_wy > wy_max
+            {
+                continue;
+            }
+            let k = self.zone_border_loops[ci].tag as usize;
+            if k >= NUM_SECTORS { continue; }
+            let closed = self.zone_border_loops[ci].closed;
+            let n = self.zone_border_loops[ci].pts.len();
+            let seg_cnt = if closed { n } else { n.saturating_sub(1) };
+
+            let base_stroke = if zone_is_split[k] {
+                0xcbd5e1
+            } else {
+                match s.sec_owner[k] {
+                    0 => if s.sec_fort_bonus[k] > 0 { 0x67e8f9 } else { 0x22d3ee },
+                    1 => 0xf87171,
+                    _ => 0x94a3b8,
+                }
+            };
+
+            screen_pts.clear();
+            seg_cols.clear();
+            let check_fog = self.fog_of_war && s.sec_owner[k] != 0;
+            if !zone_is_split[k] {
+                // Fast clean 4-5 straight edges for uncontested zones!
+                for j in 0..n {
+                    let (wx, wy, ez) = self.zone_border_loops[ci].pts[j];
+                    screen_pts.push(self.world3_to_fb_subpx(wx, wy, ez));
+                }
+                for j in 0..seg_cnt {
+                    let (wx0, wy0, _) = self.zone_border_loops[ci].pts[j];
+                    let (wx1, wy1, _) = self.zone_border_loops[ci].pts[(j + 1) % n];
+                    let col = if check_fog {
+                        let seen = self.world_fog_vis((wx0 + (wx1 - wx0) * 0.25) as i32, (wy0 + (wy1 - wy0) * 0.25) as i32) > 0
+                            || self.world_fog_vis(((wx0 + wx1) * 0.5) as i32, ((wy0 + wy1) * 0.5) as i32) > 0
+                            || self.world_fog_vis((wx0 + (wx1 - wx0) * 0.75) as i32, (wy0 + (wy1 - wy0) * 0.75) as i32) > 0;
+                        if seen { base_stroke } else { 0x64748b }
+                    } else {
+                        base_stroke
+                    };
+                    seg_cols.push(Some(col));
+                }
+            } else {
+                // Contested/split zone: collinearly tint Blue vs Red portions along the exact straight edges!
+                for j in 0..seg_cnt {
+                    let (wx0, wy0, ez0) = self.zone_border_loops[ci].pts[j];
+                    let (wx1, wy1, ez1) = self.zone_border_loops[ci].pts[(j + 1) % n];
+                    let len = (wx1 - wx0).hypot(wy1 - wy0);
+                    let subs = ((len / 72.0).ceil() as usize).clamp(1, 16);
+                    for st in 0..subs {
+                        let t0 = (st as f32) / (subs as f32);
+                        let t1 = ((st + 1) as f32) / (subs as f32);
+                        let sx = wx0 + (wx1 - wx0) * t0;
+                        let sy = wy0 + (wy1 - wy0) * t0;
+                        let sz = ez0 + (ez1 - ez0) * t0;
+                        screen_pts.push(self.world3_to_fb_subpx(sx, sy, sz));
+
+                        let mx = (wx0 + (wx1 - wx0) * ((t0 + t1) * 0.5)) as i32;
+                        let my = (wy0 + (wy1 - wy0) * ((t0 + t1) * 0.5)) as i32;
+                        let aoc = s.aoc_at_world(mx, my);
+                        let col = if aoc > 10 {
+                            0x22d3ee
+                        } else if aoc < -10 {
+                            if !check_fog || self.world_fog_vis(mx, my) > 0 { 0xf87171 } else { 0x64748b }
+                        } else if check_fog && self.world_fog_vis(mx, my) == 0 {
+                            0x64748b
+                        } else {
+                            base_stroke
+                        };
+                        seg_cols.push(Some(col));
+                    }
+                }
+                if !closed && n > 0 {
+                    let (wx, wy, ez) = self.zone_border_loops[ci].pts[n - 1];
+                    screen_pts.push(self.world3_to_fb_subpx(wx, wy, ez));
+                }
+            }
+            Self::prepare_ribbon_segs(&mut self.ribbon_scratch, &screen_pts, closed, &seg_cols, &styles[0], 0, None, fw_i, my0, my1);
+        }
+
+        // ---- LAYER C: Blue | White | Red Dividing Seam STRICTLY INSIDE Contested Control Zones ----
+        if any_split {
+            for ci in 0..self.aoc_hot_loops.len() {
+                if self.aoc_hot_loops[ci].max_wx < wx_min
+                    || self.aoc_hot_loops[ci].min_wx > wx_max
+                    || self.aoc_hot_loops[ci].max_wy < wy_min
+                    || self.aoc_hot_loops[ci].min_wy > wy_max
+                {
+                    continue;
+                }
+                let closed = self.aoc_hot_loops[ci].closed;
+                let n = self.aoc_hot_loops[ci].pts.len();
+                let seg_cnt = if closed { n } else { n.saturating_sub(1) };
+                screen_pts.clear();
+                seg_cols.clear();
+                let mut any_in_zone = false;
+                for j in 0..n {
+                    let (wx, wy, ez) = self.aoc_hot_loops[ci].pts[j];
+                    screen_pts.push(self.world3_to_fb_subpx(wx, wy, ez));
+                }
+                for j in 0..seg_cnt {
+                    let (wx0, wy0, _) = self.aoc_hot_loops[ci].pts[j];
+                    let (wx1, wy1, _) = self.aoc_hot_loops[ci].pts[(j + 1) % n];
+                    let mx = ((wx0 + wx1) * 0.5) as i32;
+                    let my = ((wy0 + wy1) * 0.5) as i32;
+                    let z = s.zone_at_world(mx, my);
+                    let in_split = z >= 0 && (z as usize) < NUM_SECTORS && zone_is_split[z as usize];
+                    if in_split && (!self.fog_of_war || self.world_fog_vis(mx, my) > 0) {
+                        seg_cols.push(Some(0xe2e8f0));
+                        any_in_zone = true;
+                    } else {
+                        seg_cols.push(None);
+                    }
+                }
+                if any_in_zone {
+                    Self::prepare_ribbon_segs(&mut self.ribbon_scratch, &screen_pts, closed, &seg_cols, &styles[1], 1, Some(0x22d3ee), fw_i, my0, my1);
+                }
+            }
+        }
+
+        // Rasterize ALL prepared ribbon segments in exact layer order across parallel horizontal strips!
+        let segs = &self.ribbon_scratch.prepared;
+        if segs.is_empty() { return; }
+        let view_h = (my1 - my0).max(0) as usize;
+        let n_strips = if segs.len() >= 20 && fw * view_h >= 250_000 { 16 } else { 1 };
+        parallel_strips(&mut self.fb, fw, my0 as usize, my1 as usize, n_strips, |strip, sy0, sy1| {
+            let y_off = sy0 as i32;
+            let clip_y0 = sy0 as i32;
+            let clip_y1 = sy1 as i32;
+            for seg in segs {
+                if (seg.y_max as i32) < clip_y0 || (seg.y_min as i32) >= clip_y1 { continue; }
+                Self::raster_ribbon_seg_strip(strip, fw, y_off, clip_y0, clip_y1, seg, &styles[seg.style_idx as usize]);
+            }
+        });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_unit_iso_strip(
+        fb: &mut [u32],
+        fw: usize,
+        y_off: i32,
+        clip_y0: i32,
+        clip_y1: i32,
+        map_y0: i32,
+        cam_x: f32,
+        cam_y: f32,
+        zoom: f32,
+        render_alpha: f32,
+        atlas: &SpriteAtlas,
+        s: &SimState,
+        i: usize,
+        tick: i32,
+        z_total: i32,
+    ) {
+        let team = s.u_team[i];
+        let ut = s.u_type[i];
+        let def = &UNIT_DEFS[ut as usize];
+        let cx = (s.u_x[i] as f32) * (1.0 / 256.0);
+        let cy = (s.u_y[i] as f32) * (1.0 / 256.0);
+        let px = (s.u_prev_x[i] as f32) * (1.0 / 256.0);
+        let py = (s.u_prev_y[i] as f32) * (1.0 / 256.0);
+        let dx = cx - px;
+        let dy = cy - py;
+        let d = dx.abs() + dy.abs();
+        let (wx_f, wy_f) = if d < 0.05 || d > 24.0 {
+            (cx, cy)
+        } else {
+            let a = render_alpha.clamp(0.0, 1.0);
+            (px + dx * a, py + dy * a)
+        };
+        let moving = (s.u_vx[i].abs() + s.u_vy[i].abs()) >= 48;
+        let firing = s.u_noise_timer[i] > (def.noise_ticks - 8).max(1) || s.u_aim_timer[i] > 0;
+        let ghost = if s.u_state[i] == STATE_PHASING { if (tick & 2) != 0 { 185 } else { 115 } } else { 255 };
+        let u_zoom = zoom * atlas.units[ut as usize].render_scale;
+
+        let cur_tx = ((wx_f as i32) / TILE_PX).clamp(0, MAP_W as i32 - 1) as usize;
+        let cur_ty = ((wy_f as i32) / TILE_PX).clamp(0, MAP_H as i32 - 1) as usize;
+        let cur_tt = s.tile_type[cur_ty * MAP_W + cur_tx];
+        let in_water = !def.is_air && s.u_state[i] != STATE_JUMPING && s.u_state[i] != STATE_GARRISONED
+            && (cur_tt == TERRAIN_WATER || cur_tt == TERRAIN_FORD);
+        let deep_wade = in_water && cur_tt == TERRAIN_WATER;
+        let wade_z = if deep_wade { (z_total as f32) - 4.0 } else if in_water { (z_total as f32) - 1.5 } else { z_total as f32 };
+
+        let w3_f32 = |wx: f32, wy: f32, wz: f32| -> (i32, i32) {
+            let ix = (wx - wy) + (ISO_ORIGIN_X as f32);
+            let iy = (wx + wy) * 0.5 + (ISO_ORIGIN_Y as f32) - wz;
+            (
+                ((ix - cam_x) * zoom).round() as i32,
+                map_y0 + (((iy - cam_y) * zoom).round() as i32),
+            )
+        };
+
+        if in_water {
+            let phase = ((tick + (i as i32) * 5) % 18) as f32 / 18.0;
+            let base_r = if ut == UTYPE_WALKER { 13.0 } else if def.squad_size == 1 { 10.0 } else { 7.0 };
+            let r1 = (base_r * (0.65 + phase * 0.85)) as i32;
+            let r2 = (base_r * (0.65 + ((phase + 0.5) % 1.0) * 0.85)) as i32;
+            let a1 = ((1.0 - phase) * if moving { 185.0 } else { 110.0 }) as u32;
+            let a2 = ((1.0 - ((phase + 0.5) % 1.0)) * if moving { 165.0 } else { 95.0 }) as u32;
+            let wxi = wx_f.round() as i32;
+            let wyi = wy_f.round() as i32;
+            Self::draw_iso_world_circle_outline_strip(fb, fw, y_off, clip_y0, clip_y1, map_y0, cam_x, cam_y, zoom, wxi, wyi, z_total, r1, 0x67e8f9, a1, false);
+            Self::draw_iso_world_circle_outline_strip(fb, fw, y_off, clip_y0, clip_y1, map_y0, cam_x, cam_y, zoom, wxi, wyi, z_total, r2, 0xe0f2fe, a2, true);
+        }
+
+        if def.squad_size > 1 {
+            let sz = def.squad_size as i32;
+            let max_hp = s.u_max_hp[i].max(1) as i32;
+            let alive_men = (((s.u_hp[i] as i32) * sz + max_hp - 1) / max_hp).clamp(1, sz) as usize;
+            let offs = SQUAD_OFFSETS[(def.squad_size - 1) as usize];
+
+            let mut order: [(i32, usize); 5] = [(0, 0); 5];
+            for m in 0..alive_men { order[m] = (offs[m].0 + offs[m].1, m); }
+            order[..alive_men].sort_unstable_by_key(|k| k.0);
+
+            for k in 0..alive_men {
+                let m = order[k].1;
+                let anim = if s.u_state[i] == STATE_JUMPING || firing {
+                    5
+                } else if moving {
+                    1 + ((((tick + (m as i32) * 3) >> 2) as usize) & 3)
+                } else {
+                    0
+                };
+                let (ux, uy) = w3_f32(wx_f + offs[m].0 as f32, wy_f + offs[m].1 as f32, wade_z);
+                let sp: &Sprite = atlas.get_body(team, ut, s.u_heading[i], anim);
+                Self::blit_anchored_strip(
+                    fb, fw, y_off, clip_y0, clip_y1,
+                    &sp.pixels, &sp.row_bounds, sp.w, sp.h, sp.anchor_x, sp.anchor_y, ux, uy, u_zoom, ghost,
+                );
+            }
+        } else {
+            let anim = match ut {
+                UTYPE_WALKER => if moving { (((tick + (i as i32)) >> 2) as usize) & 3 } else { 0 },
+                UTYPE_SUPPLY => if moving { (((tick + (i as i32)) >> 2) as usize) & 1 } else { 0 },
+                UTYPE_IFV | UTYPE_APC => if moving { (((tick + (i as i32)) >> 3) as usize) & 1 } else { 0 },
+                _ => (((tick + (i as i32)) >> 2) as usize) & 1,
+            };
+            let (ux, uy) = w3_f32(wx_f, wy_f, wade_z);
+            let body = atlas.get_body(team, ut, s.u_heading[i], anim);
+            Self::blit_anchored_strip(
+                fb, fw, y_off, clip_y0, clip_y1,
+                &body.pixels, &body.row_bounds, body.w, body.h, body.anchor_x, body.anchor_y, ux, uy, u_zoom, ghost,
+            );
+            if let Some(tur) = atlas.get_turret(team, ut, s.u_turret_heading[i]) {
+                Self::blit_anchored_strip(
+                    fb, fw, y_off, clip_y0, clip_y1,
+                    &tur.pixels, &tur.row_bounds, tur.w, tur.h, tur.anchor_x, tur.anchor_y, ux, uy, u_zoom, ghost,
+                );
+            }
+        }
+
+        if in_water {
+            let wxi = wx_f.round() as i32;
+            let wyi = wy_f.round() as i32;
+            let wash_r = if ut == UTYPE_WALKER { 11 } else if def.squad_size == 1 { 8 } else { 6 };
+            let wash_col = if deep_wade { 0x0c3d52 } else { 0x1e697d };
+            let wash_a = if deep_wade { 145 } else { 90 };
+            Self::draw_iso_world_circle_filled_strip(fb, fw, y_off, clip_y0, clip_y1, map_y0, cam_x, cam_y, zoom, wxi, wyi, z_total, wash_r, wash_col, wash_a);
+            if moving {
+                let sp_r = ((wash_r as f32) * 0.85) as i32;
+                Self::draw_iso_world_circle_outline_strip(fb, fw, y_off, clip_y0, clip_y1, map_y0, cam_x, cam_y, zoom, wxi, wyi, z_total + 1, sp_r, 0xbae6fd, 175, true);
+            }
+        }
+    }
+
+    fn draw_unit_iso(&mut self, s: &SimState, i: usize, tick: i32, z_total: i32) {
+        Self::draw_unit_iso_strip(
+            &mut self.fb, self.fb_w, 0, self.layout.map_y0, self.layout.map_y1,
+            self.layout.map_y0, self.cam_x, self.cam_y, self.zoom, self.render_alpha,
+            &self.atlas, s, i, tick, z_total,
+        );
+    }
+
+    fn draw_building_footprint(&mut self, s: &SimState, b: usize, col: u32, alpha: u32) {
+        if b >= MAX_BUILDINGS || s.b_active[b] == 0 { return; }
+        let x0 = s.b_x[b] as i32 * TILE_PX;
+        let y0 = s.b_y[b] as i32 * TILE_PX;
+        let x1 = x0 + s.b_w[b] as i32 * TILE_PX;
+        let y1 = y0 + s.b_h[b] as i32 * TILE_PX;
+        let ez = elev_z_px(s.building_base_elev(b));
+        let p0 = self.world3_to_fb(x0, y0, ez);
+        let p1 = self.world3_to_fb(x1, y0, ez);
+        let p2 = self.world3_to_fb(x1, y1, ez);
+        let p3 = self.world3_to_fb(x0, y1, ez);
+        self.draw_line_clipped(p0.0, p0.1, p1.0, p1.1, col, alpha, false);
+        self.draw_line_clipped(p1.0, p1.1, p2.0, p2.1, col, alpha, false);
+        self.draw_line_clipped(p2.0, p2.1, p3.0, p3.1, col, alpha, false);
+        self.draw_line_clipped(p3.0, p3.1, p0.0, p0.1, col, alpha, false);
+    }
+
+    /// Update 3-state Fog of War (`0=Unexplored`, `1=Explored Memory`, `2=Live 3D LOS Vision`)
+    /// using exact **8-Octant Recursive Shadowcasting** (100% solid circular radius with ZERO
+    /// ray-fan "petal" artifacts, exact building/forest/smoke shadow cones, 1-byte optical height
+    /// LUT, parallel multi-core observer shadowcasting, fixed-point u16 dirty-bbox separable blur!).
+    pub fn update_fog_of_war(&mut self, s: &SimState, instant: bool) {
+        if self.fog_last_map != s.map_id || s.tick < self.fog_last_tick {
+            self.fog_vis.fill(0);
+            self.fog_smooth.fill(64);
+            self.fog_blur.fill(64);
+            self.fog_dirty_x0 = MAP_W;
+            self.fog_dirty_x1 = 0;
+            self.fog_dirty_y0 = MAP_H;
+            self.fog_dirty_y1 = 0;
+        }
+        // Rebuild 1-byte per-tile optical occlusion threshold table ONLY when map/buildings change (or instant)!
+        if instant
+            || self.fog_occ_map != s.map_id
+            || self.fog_occ_ver != s.terrain_ver
+            || self.fog_occ_bldg_cnt != s.bldg_count
+            || self.fog_occ_thresh.len() != MAP_TILES
+        {
+            if self.fog_occ_thresh.len() != MAP_TILES {
+                self.fog_occ_thresh.resize(MAP_TILES, 0);
+            }
+            for idx in 0..MAP_TILES {
+                let tt = s.tile_type[idx];
+                let tp = &TERRAIN_PROPS[tt as usize];
+                let opt_h = if tt == TERRAIN_BUILDING {
+                    let tb = s.tile_bldg[idx];
+                    if tb != BLDG_NONE && (tb as usize) < MAX_BUILDINGS && s.b_active[tb as usize] != 0 {
+                        s.b_stories[tb as usize]
+                    } else {
+                        tp.optical_height
+                    }
+                } else {
+                    tp.optical_height
+                };
+                let occ_h = s.tile_elev[idx].saturating_add(opt_h);
+                self.fog_occ_thresh[idx] = if tp.blocks_vision {
+                    occ_h.saturating_add(1)
+                } else {
+                    occ_h
+                };
+            }
+            self.fog_occ_map = s.map_id;
+            self.fog_occ_ver = s.terrain_ver;
+            self.fog_occ_bldg_cnt = s.bldg_count;
+        }
+
+        // Demote previous live vision -> Explored Memory (1) (SIMD auto-vectorized ~3us!)
+        for v in &mut self.fog_vis {
+            if *v == 2 {
+                *v = 1;
+            }
+        }
+
+        let mut d_x0 = self.fog_dirty_x0;
+        let mut d_x1 = self.fog_dirty_x1;
+        let mut d_y0 = self.fog_dirty_y0;
+        let mut d_y1 = self.fog_dirty_y1;
+        let mut expand_dirty = |cx: i32, cy: i32, r: i32| {
+            let x0 = (cx - r - 1).clamp(0, MAP_W as i32 - 1) as usize;
+            let x1 = (cx + r + 1).clamp(0, MAP_W as i32 - 1) as usize;
+            let y0 = (cy - r - 1).clamp(0, MAP_H as i32 - 1) as usize;
+            let y1 = (cy + r + 1).clamp(0, MAP_H as i32 - 1) as usize;
+            d_x0 = d_x0.min(x0);
+            d_x1 = d_x1.max(x1);
+            d_y0 = d_y0.min(y0);
+            d_y1 = d_y1.max(y1);
+        };
+
+        // Passive home-base sensor perimeter around friendly-controlled sectors
+        for (k, sec) in s.map_spec().sectors.iter().enumerate() {
+            if s.sec_owner[k] == 0 {
+                let r = (sec.radius_tiles + 2).min(16);
+                let r2 = r * r;
+                expand_dirty(sec.x_tiles, sec.y_tiles, r);
+                for dy in -r..=r {
+                    let ty = sec.y_tiles + dy;
+                    if ty < 0 || ty >= MAP_H as i32 { continue; }
+                    let row = (ty as usize) * MAP_W;
+                    let dy2 = dy * dy;
+                    for dx in -r..=r {
+                        let tx = sec.x_tiles + dx;
+                        if tx < 0 || tx >= MAP_W as i32 { continue; }
+                        if dx * dx + dy2 <= r2 {
+                            self.fog_vis[row + (tx as usize)] = 2;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Generation-stamped smoke occlusion tile mask (zero full-map clear cost per frame!)
+        let has_smoke = s.smoke_alive > 0;
+        let smoke_gen = if has_smoke {
+            self.fog_smoke_gen = self.fog_smoke_gen.wrapping_add(1);
+            if self.fog_smoke_gen == 0 {
+                self.fog_smoke_gen_map.fill(0);
+                self.fog_smoke_gen = 1;
+            }
+            let sgen = self.fog_smoke_gen;
+            for k in 0..MAX_SMOKES {
+                if s.s_active[k] == 0 { continue; }
+                let sx = s.s_x[k] >> FP_SHIFT;
+                let sy = s.s_y[k] >> FP_SHIFT;
+                let r = s.s_radius[k] as i32;
+                let r2 = r * r;
+                let tx0 = ((sx - r) / TILE_PX).clamp(0, MAP_W as i32 - 1);
+                let tx1 = ((sx + r) / TILE_PX).clamp(0, MAP_W as i32 - 1);
+                let ty0 = ((sy - r) / TILE_PX).clamp(0, MAP_H as i32 - 1);
+                let ty1 = ((sy + r) / TILE_PX).clamp(0, MAP_H as i32 - 1);
+                for ty in ty0..=ty1 {
+                    let pdy = (ty * TILE_PX + 8) - sy;
+                    let pdy2 = pdy * pdy;
+                    let row = (ty as usize) * MAP_W;
+                    for tx in tx0..=tx1 {
+                        let pdx = (tx * TILE_PX + 8) - sx;
+                        if pdx * pdx + pdy2 <= r2 {
+                            self.fog_smoke_gen_map[row + tx as usize] = sgen;
+                        }
+                    }
+                }
+            }
+            sgen
+        } else {
+            0
+        };
+
+        #[derive(Clone, Copy)]
+        struct FogObserver {
+            ox_px: i32,
+            oy_px: i32,
+            otx: i32,
+            oty: i32,
+            obs_el: u8,
+            obs_bldg: i16,
+            is_air: bool,
+            r_tiles: i32,
+            r_px_sq: i32,
+        }
+
+        // Collect & deduplicate friendly observers (stacked squads/garrisons within 4px merge to max vision!)
+        let mut observers: Vec<FogObserver> = Vec::with_capacity(64);
+        for i in 0..MAX_UNITS {
+            if s.u_active[i] == 0 || s.u_team[i] != 0 || s.u_state[i] == STATE_EMBARKED { continue; }
+            let def = &UNIT_DEFS[s.u_type[i] as usize];
+            let ox_px = s.u_x[i] >> FP_SHIFT;
+            let oy_px = s.u_y[i] >> FP_SHIFT;
+            let obs_el = Simulation::unit_optical_elev(s, i);
+            let obs_bldg = s.u_garrison_bldg[i];
+            let vis_r = Simulation::unit_vision_radius_px(s, i);
+            if vis_r <= 0 { continue; }
+
+            let otx = (ox_px / TILE_PX).clamp(0, MAP_W as i32 - 1);
+            let oty = (oy_px / TILE_PX).clamp(0, MAP_H as i32 - 1);
+            let r_tiles = (vis_r + TILE_PX) / TILE_PX + 1;
+            let r_px_sq = vis_r * vis_r;
+            expand_dirty(otx, oty, r_tiles);
+
+            let mut merged = false;
+            for obs in &mut observers {
+                if obs.obs_bldg == obs_bldg
+                    && obs.is_air == def.is_air
+                    && (obs.ox_px >> 2) == (ox_px >> 2)
+                    && (obs.oy_px >> 2) == (oy_px >> 2)
+                {
+                    if obs_el >= obs.obs_el && r_px_sq >= obs.r_px_sq {
+                        obs.obs_el = obs_el;
+                        obs.r_tiles = r_tiles;
+                        obs.r_px_sq = r_px_sq;
+                        merged = true;
+                        break;
+                    } else if obs.obs_el >= obs_el && obs.r_px_sq >= r_px_sq {
+                        merged = true;
+                        break;
+                    }
+                }
+            }
+            if !merged {
+                observers.push(FogObserver {
+                    ox_px,
+                    oy_px,
+                    otx,
+                    oty,
+                    obs_el,
+                    obs_bldg,
+                    is_air: def.is_air,
+                    r_tiles,
+                    r_px_sq,
+                });
+            }
+        }
+
+        const OCTANTS: [(i32, i32, i32, i32); 8] = [
+            ( 1,  0,  0,  1),
+            ( 0,  1,  1,  0),
+            ( 0, -1,  1,  0),
+            (-1,  0,  0,  1),
+            (-1,  0,  0, -1),
+            ( 0, -1, -1,  0),
+            ( 0,  1, -1,  0),
+            ( 1,  0,  0, -1),
+        ];
+
+        #[allow(clippy::too_many_arguments)]
+        fn cast_light_octant(
+            fog_vis: &[AtomicU8],
+            tile_bldg: &[u16],
+            occ_thresh: &[u8],
+            smoke_gen_map: &[u16],
+            smoke_gen: u16,
+            ox_px: i32,
+            oy_px: i32,
+            otx: i32,
+            oty: i32,
+            obs_el: u8,
+            obs_bldg: i16,
+            is_air: bool,
+            r_tiles: i32,
+            r_px_sq: i32,
+            start_row: i32,
+            mut start_slope: f32,
+            end_slope: f32,
+            xx: i32,
+            xy: i32,
+            yx: i32,
+            yy: i32,
+        ) {
+            if start_slope < end_slope {
+                return;
+            }
+            let has_smoke = smoke_gen != 0;
+            let has_own_bldg = obs_bldg >= 0;
+            let mut next_start_slope = start_slope;
+            for row in start_row..=r_tiles {
+                let dy = -row;
+                let dy_f = dy as f32;
+                let dy_p = dy_f + 0.5;
+                let dy_m = dy_f - 0.5;
+                let inv_dy_p = 1.0f32 / dy_p;
+                let inv_dy_m = 1.0f32 / dy_m;
+                // Jump straight to the first dx in the wedge (skips wasted outer-wedge columns!)
+                let dx_start = ((start_slope * dy_m - 0.5).floor() as i32 - 1).clamp(-row, 0);
+                let mut blocked = false;
+                let mut tx = otx + dx_start * xx + dy * xy;
+                let mut ty = oty + dx_start * yx + dy * yy;
+                for dx in dx_start..=0 {
+                    let dx_f = dx as f32;
+                    let l_slope = (dx_f - 0.5) * inv_dy_p;
+                    let r_slope = (dx_f + 0.5) * inv_dy_m;
+                    if start_slope < r_slope {
+                        tx += xx;
+                        ty += yx;
+                        continue;
+                    }
+                    if end_slope > l_slope {
+                        break;
+                    }
+                    if tx >= 0 && tx < MAP_W as i32 && ty >= 0 && ty < MAP_H as i32 {
+                        let idx = (ty as usize) * MAP_W + (tx as usize);
+                        let pdx = (tx * TILE_PX + 8) - ox_px;
+                        let pdy = (ty * TILE_PX + 8) - oy_px;
+                        if pdx * pdx + pdy * pdy <= r_px_sq && fog_vis[idx].load(Ordering::Relaxed) != 2 {
+                            fog_vis[idx].store(2, Ordering::Relaxed);
+                        }
+
+                        let mut opaque = has_smoke && smoke_gen_map[idx] == smoke_gen;
+                        if !opaque && !is_air && obs_el < occ_thresh[idx] {
+                            if !has_own_bldg || (tile_bldg[idx] as i16) != obs_bldg {
+                                opaque = true;
+                            }
+                        }
+
+                        if blocked {
+                            if opaque {
+                                next_start_slope = r_slope;
+                            } else {
+                                blocked = false;
+                                start_slope = next_start_slope;
+                            }
+                        } else if opaque && row < r_tiles {
+                            blocked = true;
+                            cast_light_octant(
+                                fog_vis, tile_bldg, occ_thresh, smoke_gen_map, smoke_gen,
+                                ox_px, oy_px, otx, oty, obs_el, obs_bldg, is_air,
+                                r_tiles, r_px_sq, row + 1, start_slope, l_slope,
+                                xx, xy, yx, yy,
+                            );
+                            next_start_slope = r_slope;
+                        }
+                    }
+                    tx += xx;
+                    ty += yx;
+                }
+                if blocked {
+                    break;
+                }
+            }
+        }
+
+        // Exact 8-Octant Recursive Shadowcasting in parallel across all observers (100% solid radius, ZERO petals!)
+        let vis_atomic: &[AtomicU8] = AtomicU8::from_mut_slice(&mut self.fog_vis);
+        let tile_bldg = &s.tile_bldg;
+        let occ_thresh = &self.fog_occ_thresh;
+        let smoke_map = &self.fog_smoke_gen_map;
+        let cast_observer = |obs: &FogObserver| {
+            let oidx = (obs.oty as usize) * MAP_W + (obs.otx as usize);
+            if vis_atomic[oidx].load(Ordering::Relaxed) != 2 {
+                vis_atomic[oidx].store(2, Ordering::Relaxed);
+            }
+            if obs.is_air && smoke_gen == 0 {
+                let ty0 = (obs.oty - obs.r_tiles).max(0);
+                let ty1 = (obs.oty + obs.r_tiles).min(MAP_H as i32 - 1);
+                let tx0 = (obs.otx - obs.r_tiles).max(0);
+                let tx1 = (obs.otx + obs.r_tiles).min(MAP_W as i32 - 1);
+                for ty in ty0..=ty1 {
+                    let pdy = (ty * TILE_PX + 8) - obs.oy_px;
+                    let pdy2 = pdy * pdy;
+                    let row = (ty as usize) * MAP_W;
+                    for tx in tx0..=tx1 {
+                        let pdx = (tx * TILE_PX + 8) - obs.ox_px;
+                        if pdx * pdx + pdy2 <= obs.r_px_sq {
+                            let idx = row + tx as usize;
+                            if vis_atomic[idx].load(Ordering::Relaxed) != 2 {
+                                vis_atomic[idx].store(2, Ordering::Relaxed);
+                            }
+                        }
+                    }
+                }
+                return;
+            }
+            for &(xx, xy, yx, yy) in &OCTANTS {
+                cast_light_octant(
+                    vis_atomic, tile_bldg, occ_thresh, smoke_map, smoke_gen,
+                    obs.ox_px, obs.oy_px, obs.otx, obs.oty,
+                    obs.obs_el, obs.obs_bldg, obs.is_air,
+                    obs.r_tiles, obs.r_px_sq,
+                    1, 1.0, 0.0, xx, xy, yx, yy,
+                );
+            }
+        };
+
+        if observers.len() >= 6 {
+            let n_obs = observers.len();
+            let chunks = (n_obs + 3) / 4;
+            let obs_slice = &observers;
+            RenderPool::global().parallel_for(chunks, move |ci| {
+                let i0 = ci * 4;
+                let i1 = (i0 + 4).min(n_obs);
+                for obs in &obs_slice[i0..i1] {
+                    cast_observer(obs);
+                }
+            });
+        } else {
+            for obs in &observers {
+                cast_observer(obs);
+            }
+        }
+
+        self.fog_dirty_x0 = d_x0;
+        self.fog_dirty_x1 = d_x1;
+        self.fog_dirty_y0 = d_y0;
+        self.fog_dirty_y1 = d_y1;
+
+        // Pure-integer fixed-point (0..=256) temporal blend + exact separable [1,2,1] 3x3 binomial blur
+        // strictly inside the dirty bounding box (zero floats, SIMD auto-vectorized!)
+        if d_x0 <= d_x1 && d_y0 <= d_y1 {
+            let snap_now = instant || s.tick <= 1;
+            if snap_now {
+                for ty in d_y0..=d_y1 {
+                    let row = ty * MAP_W;
+                    let vrow = &self.fog_vis[(row + d_x0)..=(row + d_x1)];
+                    let srow = &mut self.fog_smooth[(row + d_x0)..=(row + d_x1)];
+                    for (dst, &v) in srow.iter_mut().zip(vrow.iter()) {
+                        *dst = match v {
+                            2 => 256,
+                            1 => 133,
+                            _ => 64,
+                        };
+                    }
+                }
+            } else {
+                for ty in d_y0..=d_y1 {
+                    let row = ty * MAP_W;
+                    let vrow = &self.fog_vis[(row + d_x0)..=(row + d_x1)];
+                    let srow = &mut self.fog_smooth[(row + d_x0)..=(row + d_x1)];
+                    for (dst, &v) in srow.iter_mut().zip(vrow.iter()) {
+                        let tgt: u16 = match v {
+                            2 => 256,
+                            1 => 133,
+                            _ => 64,
+                        };
+                        let cur = *dst;
+                        if cur == tgt {
+                            continue;
+                        }
+                        if cur.abs_diff(tgt) <= 1 {
+                            *dst = tgt;
+                        } else {
+                            *dst = (((cur as u32) * 133 + (tgt as u32) * 123 + 128) >> 8) as u16;
+                        }
+                    }
+                }
+            }
+
+            // Separable Pass 1: Horizontal [1, 2, 1] into `fog_h_scratch` (exact unshifted sum!)
+            let hy0 = d_y0.saturating_sub(1);
+            let hy1 = (d_y1 + 1).min(MAP_H - 1);
+            let hx0_in = d_x0.max(1);
+            let hx1_in = d_x1.min(MAP_W - 2);
+            for ty in hy0..=hy1 {
+                let row = ty * MAP_W;
+                let src = &self.fog_smooth[row..(row + MAP_W)];
+                let hdst = &mut self.fog_h_scratch[row..(row + MAP_W)];
+                if d_x0 == 0 {
+                    hdst[0] = src[0] * 3 + src[1];
+                }
+                if hx0_in <= hx1_in {
+                    for x in hx0_in..=hx1_in {
+                        hdst[x] = src[x - 1] + (src[x] << 1) + src[x + 1];
+                    }
+                }
+                if d_x1 == MAP_W - 1 {
+                    hdst[MAP_W - 1] = src[MAP_W - 2] + src[MAP_W - 1] * 3;
+                }
+            }
+
+            // Separable Pass 2: Vertical [1, 2, 1] >> 4 into `fog_blur` (100% identical to 3x3 weighted kernel!)
+            for ty in d_y0..=d_y1 {
+                let r_u = ty.saturating_sub(1) * MAP_W;
+                let r_c = ty * MAP_W;
+                let r_d = (ty + 1).min(MAP_H - 1) * MAP_W;
+                let hu = &self.fog_h_scratch[(r_u + d_x0)..=(r_u + d_x1)];
+                let hc = &self.fog_h_scratch[(r_c + d_x0)..=(r_c + d_x1)];
+                let hd = &self.fog_h_scratch[(r_d + d_x0)..=(r_d + d_x1)];
+                let out = &mut self.fog_blur[(r_c + d_x0)..=(r_c + d_x1)];
+                for i in 0..out.len() {
+                    let sum = (hu[i] as u32) + ((hc[i] as u32) << 1) + (hd[i] as u32);
+                    out[i] = ((sum + 8) >> 4).clamp(62, 256) as u16;
+                }
+            }
+        }
+        self.fog_last_tick = s.tick;
+        self.fog_last_map = s.map_id;
+        self.fog_last_ver = s.terrain_ver;
+    }
+
+    /// Persistent-Pool Tile-Run-Skipping SWAR 2x2 Bilinear DDA Isometric Fog of War Shroud Pass!
+    /// - Analytic `[px0..px1]` scanline clipping (ZERO per-pixel bounds checks!)
+    /// - Tile-run jumping: O(1) zero-DRAM-touch skip on uniform visible tiles (`v >= 253`),
+    ///   AVX2-vectorizable SWAR loop on uniform shroud/memory tiles, bilinear SWAR ONLY on edges!
+    /// - Hoisted sparse 32px grid dots (touches only 1/1024th of pixels!)
+    fn apply_fog_overlay(&mut self) {
+        let fw = self.fb_w;
+        let lay = self.layout;
+        let zoom = self.zoom;
+        let inv_z = 1.0 / zoom;
+        let d_world_fp = (0.5 * inv_z * 65536.0).round().max(1.0) as i32;
+        let d_i64 = d_world_fp as i64;
+        let d_u32 = d_world_fp as u32;
+        let inv_d_fp = (1u64 << 32) / (d_u32 as u64);
+        let view_h = lay.view_h as usize;
+        let map_y0 = lay.map_y0 as usize;
+        let cam_x = self.cam_x;
+        let cam_y = self.cam_y;
+        let fog_blur = &self.fog_blur;
+        let fog_strips = if fw * view_h >= 250_000 { 16 } else { 1 };
+        const MAP_W_FP: i64 = (MAP_W as i64) << 20;
+        const MAP_H_FP: i64 = (MAP_H as i64) << 20;
+
+        parallel_strips(&mut self.fb, fw, map_y0, map_y0 + view_h, fog_strips, |strip, sy0, sy1| {
+            let dx0 = cam_x - (ISO_ORIGIN_X as f32);
+            let fw_i64 = fw as i64;
+
+            for sy in sy0..sy1 {
+                let vy = sy - map_y0;
+                let iy = cam_y + (vy as f32) * inv_z;
+                let dy0 = iy - (ISO_ORIGIN_Y as f32);
+                let wx_fp0 = ((dy0 + dx0 * 0.5) * 65536.0).round() as i64;
+                let wy_fp0 = ((dy0 - dx0 * 0.5) * 65536.0).round() as i64;
+
+                // Exact analytic clip for `0 <= wx_fp0 + px*d < MAP_W_FP` and `0 <= wy_fp0 - px*d < MAP_H_FP`
+                if wx_fp0 >= MAP_W_FP || wy_fp0 < 0 {
+                    continue;
+                }
+                let lo_x = if wx_fp0 < 0 { (-wx_fp0 + d_i64 - 1) / d_i64 } else { 0 };
+                let hi_x = ((MAP_W_FP - 1 - wx_fp0) / d_i64) + 1;
+                let lo_y = if wy_fp0 >= MAP_H_FP { ((wy_fp0 - MAP_H_FP) / d_i64) + 1 } else { 0 };
+                let hi_y = (wy_fp0 / d_i64) + 1;
+                let px0 = lo_x.max(lo_y).max(0) as usize;
+                let px1 = hi_x.min(hi_y).min(fw_i64).max(0) as usize;
+                if px0 >= px1 {
+                    continue;
+                }
+
+                let drow = (sy - sy0) * fw;
+                let row_slice = &mut strip[drow..(drow + fw)];
+
+                let mut px = px0;
+                let mut wx_fp = (wx_fp0 + (px0 as i64) * d_i64) as i32;
+                let mut wy_fp = (wy_fp0 - (px0 as i64) * d_i64) as i32;
+
+                while px < px1 {
+                    let tx0 = (wx_fp >> 20) as usize;
+                    let ty0 = (wy_fp >> 20) as usize;
+                    let rem_x = (((tx0 as i32 + 1) << 20) - 1 - wx_fp) as u32;
+                    let rem_y = (wy_fp - ((ty0 as i32) << 20)) as u32;
+                    let steps = (((rem_x.min(rem_y) as u64) * inv_d_fp) >> 32) as usize + 1;
+                    let run_end = (px + steps).min(px1);
+                    let run_len = run_end - px;
+
+                    let tx1 = (tx0 + 1).min(MAP_W - 1);
+                    let ty1 = (ty0 + 1).min(MAP_H - 1);
+                    let r0 = ty0 * MAP_W;
+                    let r1 = ty1 * MAP_W;
+                    let v00 = fog_blur[r0 + tx0] as u32;
+                    let v10 = fog_blur[r0 + tx1] as u32;
+                    let v01 = fog_blur[r1 + tx0] as u32;
+                    let v11 = fog_blur[r1 + tx1] as u32;
+
+                    if v00 == v10 && v00 == v01 && v00 == v11 {
+                        if v00 < 253 {
+                            // Uniform shroud or explored memory: tight SIMD-vectorizable SWAR run!
+                            let vis = v00;
+                            let inv = 256 - vis;
+                            let fog_rb = 0x0004_0012 * inv;
+                            let fog_g = 0x0000_0800 * inv;
+                            for dst in &mut row_slice[px..run_end] {
+                                let d = *dst;
+                                let rb = (((d & 0x00FF_00FF) * vis + fog_rb) >> 8) & 0x00FF_00FF;
+                                let g = (((d & 0x0000_FF00) * vis + fog_g) >> 8) & 0x0000_FF00;
+                                *dst = rb | g;
+                            }
+                        }
+                        // If v00 >= 253: ZERO framebuffer reads or writes for the entire lit tile run!
+                        wx_fp += (run_len as i32) * d_world_fp;
+                        wy_fp -= (run_len as i32) * d_world_fp;
+                        px = run_end;
+                    } else {
+                        // Boundary transition tile: corners stay in registers for the whole run!
+                        for dst in &mut row_slice[px..run_end] {
+                            let fx = ((wx_fp >> 16) & 15) as u32;
+                            let fy = ((wy_fp >> 16) & 15) as u32;
+                            wx_fp += d_world_fp;
+                            wy_fp -= d_world_fp;
+                            let ifx = 16 - fx;
+                            let ify = 16 - fy;
+                            let vis = ((v00 * ifx + v10 * fx) * ify + (v01 * ifx + v11 * fx) * fy) >> 8;
+                            if vis >= 253 {
+                                continue;
+                            }
+                            let inv = 256 - vis;
+                            let d = *dst;
+                            let rb = (((d & 0x00FF_00FF) * vis + 0x0004_0012 * inv) >> 8) & 0x00FF_00FF;
+                            let g = (((d & 0x0000_FF00) * vis + 0x0000_0800 * inv) >> 8) & 0x0000_FF00;
+                            *dst = rb | g;
+                        }
+                        px = run_end;
+                    }
+                }
+
+                // Sparse 32px deep-shroud tactical grid dot (only on 1/32 rows x 1/32 cols = 1/1024 pixels!)
+                if (sy & 31) == 0 {
+                    let mut gpx = (px0 + 31) & !31;
+                    while gpx < px1 {
+                        let gwx = (wx_fp0 + (gpx as i64) * d_i64) as i32;
+                        let gwy = (wy_fp0 - (gpx as i64) * d_i64) as i32;
+                        let tx = (gwx >> 20) as usize;
+                        let ty = (gwy >> 20) as usize;
+                        if fog_blur[ty * MAP_W + tx] < 80 {
+                            row_slice[gpx] = blend_add(row_slice[gpx], 0x16304a, 95);
+                        }
+                        gpx += 32;
+                    }
+                }
+            }
+        });
+    }
+
+    /// Query 3-state Fog of War visibility (`0=Unexplored`, `1=Memory`, `2=Live`) at a world pixel!
+    #[inline(always)]
+    fn world_fog_vis(&self, wx: i32, wy: i32) -> u8 {
+        if !self.fog_of_war {
+            return 2;
+        }
+        let tx = (wx / TILE_PX).clamp(0, MAP_W as i32 - 1) as usize;
+        let ty = (wy / TILE_PX).clamp(0, MAP_H as i32 - 1) as usize;
+        self.fog_vis[ty * MAP_W + tx]
+    }
+
+    /// Determine Fog-of-War visibility tier (`0=Unexplored`, `1=Memory`, `2=Live`) for a smoke cloud
+    /// by probing its center + 8 perimeter points at `r + 16px` so smoke never self-culls!
+    fn smoke_fog_tier(&self, wx: i32, wy: i32, r: i32) -> u8 {
+        if !self.fog_of_war {
+            return 2;
+        }
+        let mut best = 0u8;
+        let probe_r = r + 16;
+        let diag = (probe_r * 707) / 1000;
+        let probes = [
+            (0, 0),
+            (probe_r, 0), (-probe_r, 0), (0, probe_r), (0, -probe_r),
+            (diag, diag), (-diag, diag), (diag, -diag), (-diag, -diag),
+        ];
+        for &(ox, oy) in &probes {
+            let ptx = ((wx + ox) / TILE_PX).clamp(0, MAP_W as i32 - 1) as usize;
+            let pty = ((wy + oy) / TILE_PX).clamp(0, MAP_H as i32 - 1) as usize;
+            let v = self.fog_vis[pty * MAP_W + ptx];
+            if v > best { best = v; }
+            if best == 2 { break; }
+        }
+        best
+    }
+
+    /// Dynamic Blade Runner Tech-Noir Ground Lighting Pass:
+    ///   1. Neon billboard & sodium-vapor streetlamp reflection pools cast onto rain-slicked roads
+    ///   2. Sweeping volumetric warm sodium-amber headlight beams ahead of Striders, IFVs & Supply Rigs
+    ///   3. Brief wet-asphalt reflection glints beneath active muzzle beams & explosions!
+    fn draw_blade_runner_ground_lights(&mut self, s: &SimState) {
+        if self.zoom < 0.45 { return; }
+        let fw = self.fb_w as i32;
+        let lay = self.layout;
+        let pad = (90.0 * self.zoom).round() as i32;
+
+        // 1. Urban Neon Storefront & Hydroponic Bio-Dome Spill Pools (only zoomed-in >= 0.75x; zoomed-out uses free baked streetlamps!)
+        if self.zoom >= 0.75 {
+            let nb = (s.bldg_count as usize).min(MAX_BUILDINGS);
+            for b in 0..nb {
+                if s.b_active[b] == 0 { continue; }
+                let var = s.b_variant[b];
+                let (col, rad, alpha) = match var {
+                    BVAR_COMMERCIAL => (if (b & 1) == 0 { 0xf43f7e } else { 0x22e5e5 }, 38, 42),
+                    BVAR_ARCOLOGY if s.b_stories[b] >= 3 => (0x22e5e5, 42, 36),
+                    BVAR_HYDROPONIC => (0x22e5a8, 36, 38),
+                    BVAR_FACTORY => (0xd97324, 34, 34),
+                    BVAR_TENEMENT if (b % 3) == 0 => (0xd97324, 28, 30),
+                    _ => continue,
+                };
+                // Anchor pool slightly forward (+X, +Y) onto the rain-wet avenue in front of the facade!
+                let wx = (s.b_x[b] as i32 + s.b_w[b] as i32) * TILE_PX + 2;
+                let wy = (s.b_y[b] as i32 + s.b_h[b] as i32) * TILE_PX + 2;
+                if self.fog_of_war && self.world_fog_vis(wx, wy) == 0 { continue; }
+                let ez = elev_z_px(s.building_base_elev(b));
+                let (sx, sy) = self.world3_to_fb(wx, wy, ez);
+                if sx < -pad || sx > fw + pad || sy < lay.map_y0 - pad || sy > lay.map_y1 + pad {
+                    continue;
+                }
+                self.draw_iso_world_circle_add(wx, wy, ez, rad, col, alpha);
+            }
+        }
+
+        // 2. Volumetric Warm Sodium-Amber Headlight Cones for Armored Walkers, IFVs, APCs & Supply Rigs!
+        for i in 0..MAX_UNITS {
+            if s.u_active[i] == 0 || s.u_state[i] == STATE_EMBARKED { continue; }
+            if self.fog_of_war && s.u_team[i] == 1 && (s.u_spotted[i] & 1) == 0 { continue; }
+            let ut = s.u_type[i];
+            if !matches!(ut, UTYPE_WALKER | UTYPE_IFV | UTYPE_APC | UTYPE_SUPPLY) { continue; }
+
+            let (wx_f, wy_f) = self.unit_interp_world(s, i);
+            let wx = wx_f.round() as i32;
+            let wy = wy_f.round() as i32;
+            let ez = world_elev_z(s, wx, wy);
+            let (sx, sy) = self.world3_to_fb(wx, wy, ez);
+            if sx < -pad * 2 || sx > fw + pad * 2 || sy < lay.map_y0 - pad * 2 || sy > lay.map_y1 + pad * 2 {
+                continue;
+            }
+
+            let h256 = if ut == UTYPE_WALKER { s.u_turret_heading[i] } else { s.u_heading[i] };
+            let beam_len = match ut {
+                UTYPE_WALKER => 68,
+                UTYPE_IFV | UTYPE_APC => 60,
+                _ => 48,
+            };
+            let spread = 18i16; // ~25 deg conical headlight spread
+            let ca = cos_256(h256) as i32;
+            let sa = sin_256(h256) as i32;
+            let ox = wx + ((ca * 10) >> 8);
+            let oy = wy + ((sa * 10) >> 8);
+            let p0 = self.world3_to_fb(ox, oy, ez + 2);
+
+            let a_l = ((h256 as i32 - spread as i32) & 255) as i16;
+            let a_r = ((h256 as i32 + spread as i32) & 255) as i16;
+            let p1 = self.world3_to_fb(
+                ox + ((cos_256(a_l) as i32 * beam_len) >> 8),
+                oy + ((sin_256(a_l) as i32 * beam_len) >> 8),
+                ez,
+            );
+            let p2 = self.world3_to_fb(
+                ox + ((cos_256(a_r) as i32 * beam_len) >> 8),
+                oy + ((sin_256(a_r) as i32 * beam_len) >> 8),
+                ez,
+            );
+            // Outer warm sodium-amber wash + tighter bright inner core!
+            self.fill_triangle_add_beam(p0, p1, p2, 0xd97324, 52);
+            let a_li = ((h256 as i32 - 8) & 255) as i16;
+            let a_ri = ((h256 as i32 + 8) & 255) as i16;
+            let pi1 = self.world3_to_fb(
+                ox + ((cos_256(a_li) as i32 * (beam_len * 3 / 4)) >> 8),
+                oy + ((sin_256(a_li) as i32 * (beam_len * 3 / 4)) >> 8),
+                ez,
+            );
+            let pi2 = self.world3_to_fb(
+                ox + ((cos_256(a_ri) as i32 * (beam_len * 3 / 4)) >> 8),
+                oy + ((sin_256(a_ri) as i32 * (beam_len * 3 / 4)) >> 8),
+                ez,
+            );
+            self.fill_triangle_add_beam(p0, pi1, pi2, 0xf9bc56, 48);
+        }
+
+        // 3. Dynamic Combat Wet-Asphalt Reflections beneath Muzzle Beams (strictly FOW-gated!)
+        for bi in 0..self.beams.len() {
+            let b = &self.beams[bi];
+            if self.fog_of_war && self.world_fog_vis(b.wx0, b.wy0) < 2 { continue; }
+            let ez = world_elev_z(s, b.wx0, b.wy0);
+            let a = ((b.life as u32) * 58) / (b.max_life.max(1) as u32);
+            self.draw_iso_world_circle_add(b.wx0, b.wy0, ez, 24, b.col, a);
+        }
+    }
+
+    /// Lightweight deterministic Blade Runner diagonal acid-rain streak pass!
+    /// Fast O(180 streaks) integer loop (~50 us), adds rich rainy night motion without hurting clarity.
+    fn draw_acid_rain_pass(&mut self, tick: i32) {
+        let fw = self.fb_w as i32;
+        let my0 = self.layout.map_y0;
+        let my1 = self.layout.map_y1;
+        let vh = (my1 - my0).max(1);
+        let n_drops = ((fw * vh) / 9200).clamp(80, 220) as u32;
+        let cam_ox = (self.cam_x * self.zoom) as i32;
+        let cam_oy = (self.cam_y * self.zoom) as i32;
+
+        for k in 0..n_drops {
+            let mut h = k.wrapping_mul(374_761_393).wrapping_add(1_442_695_041);
+            h = (h ^ (h >> 13)).wrapping_mul(1_274_126_177);
+            let rx = (h & 0xffff) as i32;
+            let ry = ((h >> 16) & 0xffff) as i32;
+            let spd = 11 + ((k & 3) as i32) * 3;
+            let len = 8 + ((k & 3) as i32) * 3;
+            let sx = ((rx - cam_ox - tick * (spd / 3)).rem_euclid(fw + 24)) - 12;
+            let sy = my0 + ((ry - cam_oy + tick * spd).rem_euclid(vh + 24)) - 12;
+            let col = if (k % 7) == 0 { 0x67d8e8 } else { 0x487a96 };
+            let alpha = 34 + ((k & 3) * 8);
+            self.draw_line_clipped(sx, sy, sx - (len / 3), sy + len, col, alpha, true);
+        }
+    }
+
+    /// Ground-layer pass for ALL active smoke cast shadows & tactical LOS-footprint rings!
+    /// Runs BEFORE buildings, ground units, and ALL volumetric smoke layers so no smoke shadow
+    /// can ever draw over another smoke cloud or roof.
+    fn draw_volumetric_smoke_shadows(&mut self, s: &SimState) {
+        if s.smoke_alive == 0 { return; }
+        let fw_i = self.fb_w as i32;
+        let my0 = self.layout.map_y0;
+        let my1 = self.layout.map_y1;
+        for k in 0..MAX_SMOKES {
+            if s.s_active[k] == 0 { continue; }
+            let wx = s.s_x[k] >> FP_SHIFT;
+            let wy = s.s_y[k] >> FP_SHIFT;
+            let r = (s.s_radius[k] as i32).max(20);
+            let ez = world_elev_z(s, wx, wy);
+            let (csx, csy) = self.world3_to_fb(wx, wy, ez);
+            let cull = ((r as f32) * 1.8 * self.zoom) as i32 + 24;
+            if csx < -cull || csx > fw_i + cull || csy < my0 - cull || csy > my1 + cull { continue; }
+            let fog_tier = self.smoke_fog_tier(wx, wy, r);
+            if fog_tier == 0 { continue; }
+            let ttl = s.s_ttl[k] as i32;
+            let is_collapse_soot = r <= 44;
+            let max_ttl = if is_collapse_soot { 110 } else { 320 };
+            let age = (max_ttl - ttl).max(0);
+            let grow = if age < 14 { 0.42 + (age as f32 / 14.0) * 0.58 } else { 1.0 };
+            let fade_out = if ttl < 55 { (ttl as f32 / 55.0).clamp(0.0, 1.0) } else { 1.0 };
+            let fog_mul = if fog_tier == 1 { 0.56f32 } else { 1.0f32 };
+            if fade_out * fog_mul < 0.04 { continue; }
+
+            // Soft feathered ground shadow cast strictly on the terrain plane!
+            let sh_r = ((r as f32) * grow * 1.02) as i32;
+            self.draw_iso_world_circle_filled(wx + 7, wy + 6, ez, sh_r, 0x04070e, (fade_out * fog_mul * 78.0) as u32);
+            self.draw_iso_world_circle_filled(wx + 5, wy + 4, ez, (sh_r * 74) / 100, 0x04070e, (fade_out * fog_mul * 62.0) as u32);
+
+            // Subtle tactical ground dashed ring marking exact LOS-blocking footprint
+            if !is_collapse_soot {
+                self.draw_iso_world_circle_outline(wx, wy, ez, ((r as f32) * grow) as i32, 0xe2e8f0, (fade_out * fog_mul * 115.0) as u32, true);
+            }
+        }
+    }
+
+    /// Translucent Pre-Battle Deployment Zone Overlays (MAIN 22% / RECON FORWARD 36% / INFILTRATOR 43%)!
+    fn draw_deploy_zones(&mut self, s: &SimState) {
+        let fw = self.fb_w;
+        let fh = self.fb_h;
+        let lay = self.layout;
+        let (x_min_t, x_main_t) = deploy_max_x(0, DEPLOY_MAIN);
+        let (_, x_recon_t) = deploy_max_x(0, DEPLOY_RECON);
+        let (_, x_infil_t) = deploy_max_x(0, DEPLOY_INFILTRATE);
+        let y0_px = 2 * TILE_PX;
+        let y1_px = (MAP_H as i32 - 2) * TILE_PX;
+
+        let active_tier = match self.ability_mode {
+            AbilityMode::Spawn(ut) if (ut as usize) < UNIT_DEFS.len() => Some(UNIT_DEFS[ut as usize].deploy_tier),
+            _ => None,
+        };
+
+        let belts = [
+            (DEPLOY_MAIN,       x_min_t,   x_main_t,  0x0ea5e9, 0x22d3ee, "MAIN BELT (22%)"),
+            (DEPLOY_RECON,      x_main_t,  x_recon_t, 0x22c55e, 0x4ade80, "RECON FORWARD (SNP/UAV)"),
+            (DEPLOY_INFILTRATE, x_recon_t, x_infil_t, 0xf97316, 0xfb923c, "INFILTRATOR (JMP/PHS)"),
+        ];
+
+        // 1. Translucent isometric ground wash per deployment belt (exact 2-triangle quad!)
+        for &(tier, tx0, tx1, fill_col, border_col, _) in &belts {
+            let wx0 = tx0 * TILE_PX;
+            let wx1 = tx1 * TILE_PX;
+            let p0 = self.world_to_fb(wx0, y0_px);
+            let p1 = self.world_to_fb(wx1, y0_px);
+            let p2 = self.world_to_fb(wx1, y1_px);
+            let p3 = self.world_to_fb(wx0, y1_px);
+            let is_hl = active_tier == Some(tier);
+            let wash_a = if is_hl { 36 } else { 22 };
+            self.fill_triangle_alpha(p0, p1, p2, fill_col, wash_a);
+            self.fill_triangle_alpha(p0, p2, p3, fill_col, wash_a);
+
+            // Smooth terrain-draped anti-aliased deployment belt boundary ribbon!
+            let line_a = if is_hl { 248 } else { 210 };
+            let z_cl = self.zoom.clamp(0.55, 1.35);
+            let steps = 48usize;
+            let mut belt_pts = Vec::with_capacity(steps + 1);
+            for k in 0..=steps {
+                let wy_f = (y0_px as f32) + ((y1_px - y0_px) as f32) * (k as f32) / (steps as f32);
+                let ez = world_elev_z_smooth(s, wx1 as f32, wy_f);
+                belt_pts.push(self.world3_to_fb_subpx(wx1 as f32, wy_f, ez));
+            }
+            let belt_cols = vec![Some(border_col); steps];
+            let belt_style = RibbonStyle {
+                core_r: (if is_hl { 1.15 } else { 0.85 }) * z_cl,
+                core_aa: 1.0,
+                core_alpha: line_a,
+                outer_dark_r: 2.2,
+                outer_dark_alpha: 88,
+                inner_glow_w: (if is_hl { 9.0 } else { 6.0 }) * z_cl,
+                inner_glow_alpha: if is_hl { 72 } else { 44 },
+                outer_col_r: 0.0,
+                outer_col: 0,
+                outer_col_alpha: 0,
+                inner_col_override: None,
+                dash_period: 0.0,
+                dash_duty: 1.0,
+            };
+            self.draw_aa_ribbon_polyline(&belt_pts, false, &belt_cols, belt_style);
+            // Subtle west belt edge on Main belt
+            if tier == DEPLOY_MAIN {
+                self.draw_dashed_line_clipped(p0.0, p0.1, p3.0, p3.1, border_col, 110, 6);
+            }
+        }
+
+        // 2. Crisp dark-backed pill labels staggered at 3 latitudes so belts are readable at EVERY zoom!
+        for &(_, _, tx1, _, border_col, lbl) in &belts {
+            let wx = tx1 * TILE_PX;
+            let pw = (lbl.len() as i32) * 6 + 10;
+            for &ty in &[56i32, 120i32, 184i32] {
+                let wy = ty * TILE_PX;
+                let (lx, ly) = self.world3_to_fb(wx, wy, world_elev_z(s, wx, wy) + 6);
+                if lx + pw / 2 >= 4 && lx - pw / 2 < fw as i32 - 4 && ly >= lay.map_y0 + 18 && ly < lay.map_y1 - 28 {
+                    self.fill_rect_alpha(lx - pw / 2, ly - 5, pw, 12, 0x070b12, 215);
+                    self.stroke_rect(lx - pw / 2, ly - 5, pw, 12, border_col);
+                    draw_text_centered(&mut self.fb, fw, fh, lx, ly - 2, lbl, border_col, 1);
+                }
+            }
+        }
+    }
+
+    /// Interactive RMB-drag ghost formation slot preview + directional facing arrow!
+    fn draw_rmb_formation_preview(&mut self, s: &SimState, selected: &BTreeSet<usize>) {
+        let Some(prev) = self.rmb_drag_preview else { return; };
+        if !prev.dragged || selected.is_empty() { return; }
+
+        let ids: Vec<u16> = selected
+            .iter()
+            .copied()
+            .filter(|&u| u < MAX_UNITS && s.u_active[u] != 0 && s.u_team[u] == 0 && s.u_state[u] != STATE_EMBARKED)
+            .map(|u| u as u16)
+            .collect();
+        if ids.is_empty() { return; }
+
+        let is_deploy_place = s.phase == PHASE_DEPLOY && !prev.queue_order;
+        let slots = if is_deploy_place {
+            plan_deploy_formation(s, 0, &ids, prev.anchor_wx << FP_SHIFT, prev.anchor_wy << FP_SHIFT, prev.facing256, self.active_formation)
+        } else {
+            plan_oriented_formation(s, 0, &ids, prev.anchor_wx << FP_SHIFT, prev.anchor_wy << FP_SHIFT, prev.facing256, self.active_formation)
+        };
+
+        let col = if is_deploy_place {
+            0x4ade80
+        } else if prev.queue_order {
+            0xfacc15
+        } else if self.reverse_move_mode {
+            0xfb923c
+        } else {
+            0x22d3ee
+        };
+
+        let fw = self.fb_w;
+        let fh = self.fb_h;
+        let lay = self.layout;
+
+        // 1. Anchor & Facing Direction Arrow
+        let aez = world_elev_z(s, prev.anchor_wx, prev.anchor_wy);
+        let arrow_len = 46i32;
+        let dir_x = prev.anchor_wx + ((cos_256(prev.facing256) as i32 * arrow_len) >> 8);
+        let dir_y = prev.anchor_wy + ((sin_256(prev.facing256) as i32 * arrow_len) >> 8);
+        let dez = world_elev_z(s, dir_x, dir_y);
+        let (ax, ay) = self.world3_to_fb(prev.anchor_wx, prev.anchor_wy, aez + 2);
+        let (dx, dy) = self.world3_to_fb(dir_x, dir_y, dez + 2);
+        self.draw_iso_world_circle_outline(prev.anchor_wx, prev.anchor_wy, aez, 8, col, 235, false);
+        self.draw_arrow_clipped(ax, ay, dx, dy, col, 245, false);
+        self.draw_arrow_clipped(ax, ay - 1, dx, dy - 1, col, 180, false);
+
+        // 2. Individual Ghost Formation Slot Markers + Facing Ticks + Tethers!
+        let show_codes = slots.len() <= 14;
+        for &(uid, sx_fp, sy_fp) in &slots {
+            if uid >= MAX_UNITS || s.u_active[uid] == 0 { continue; }
+            let swx = sx_fp >> FP_SHIFT;
+            let swy = sy_fp >> FP_SHIFT;
+            let sez = world_elev_z(s, swx, swy);
+            let def = &UNIT_DEFS[s.u_type[uid] as usize];
+            let r = if def.id == UTYPE_WALKER { 14 } else if def.front_armor > 0 { 11 } else { 7 };
+
+            // Tether line from unit to planned ghost slot
+            let uwx = s.u_x[uid] >> FP_SHIFT;
+            let uwy = s.u_y[uid] >> FP_SHIFT;
+            let uez = world_elev_z(s, uwx, uwy);
+            let (ux, uy) = self.world3_to_fb(uwx, uwy, uez + 2);
+            let (gx, gy) = self.world3_to_fb(swx, swy, sez + 2);
+            self.draw_dashed_line_clipped(ux, uy, gx, gy, col, 115, 4);
+
+            // Ghost circle + crisp facing tick
+            self.draw_iso_world_circle_filled(swx, swy, sez, r, col, 52);
+            self.draw_iso_world_circle_outline(swx, swy, sez, r, col, 235, false);
+            let fx = swx + ((cos_256(prev.facing256) as i32 * (r + 10)) >> 8);
+            let fy = swy + ((sin_256(prev.facing256) as i32 * (r + 10)) >> 8);
+            let (tfx, tfy) = self.world3_to_fb(fx, fy, sez + 2);
+            self.draw_line_clipped(gx, gy, tfx, tfy, 0xffffff, 220, false);
+
+            if show_codes && gy >= lay.map_y0 + 12 && gy < lay.map_y1 - 8 {
+                draw_text_centered(&mut self.fb, fw, fh, gx, gy - 11, def.code, col, 1);
+            }
+        }
+
+        // 3. Crisp Floating Header Pill Describing Active Formation Action!
+        let f_lbl = formation_label(self.active_formation);
+        let hdr = if is_deploy_place {
+            format!("DEPLOY FORM: {} ({} UNITS)", f_lbl, slots.len())
+        } else if prev.queue_order {
+            format!("QUEUE MOVE: {} ({} UNITS)", f_lbl, slots.len())
+        } else if self.reverse_move_mode {
+            format!("REVERSE FORM: {} ({} UNITS)", f_lbl, slots.len())
+        } else {
+            format!("MOVE FORM: {} ({} UNITS)", f_lbl, slots.len())
+        };
+        let pw = (hdr.len() as i32) * 6 + 10;
+        let bx = (ax - pw / 2).clamp(6, fw as i32 - pw - 6);
+        let by = (ay - 28).clamp(lay.map_y0 + 8, lay.map_y1 - 24);
+        self.fill_rect_alpha(bx, by, pw, 13, 0x070b12, 230);
+        self.stroke_rect(bx, by, pw, 13, col);
+        draw_text(&mut self.fb, fw, fh, bx + 5, by + 3, &hdr, col, 1);
+    }
+
+    /// Clickable Squad Control Group Pills (`[1]x4`, `[2]x2`...) + Active Status Strip along bottom-left of viewport!
+    fn draw_control_group_pills(&mut self, s: &SimState, selected: &BTreeSet<usize>) {
+        let fw = self.fb_w;
+        let fh = self.fb_h;
+        let lay = self.layout;
+        let py = lay.map_y1 - 21;
+        let mut px = 8i32;
+
+        for slot in 0..10 {
+            let mut alive_unembarked = 0usize;
+            let mut alive_total = 0usize;
+            let mut any_selected = false;
+            for &u in &self.control_groups[slot] {
+                if u < MAX_UNITS && s.u_active[u] != 0 && s.u_team[u] == 0 {
+                    alive_total += 1;
+                    if s.u_state[u] != STATE_EMBARKED {
+                        alive_unembarked += 1;
+                        if selected.contains(&u) {
+                            any_selected = true;
+                        }
+                    }
+                }
+            }
+            if alive_total == 0 {
+                self.layout.group_pills[slot] = Rect::new(0, 0, 0, 0);
+                continue;
+            }
+            let key_num = if slot == 9 { 0 } else { slot + 1 };
+            let lbl = if alive_unembarked == alive_total {
+                format!("[{}]X{}", key_num, alive_unembarked)
+            } else {
+                format!("[{}]X{}*", key_num, alive_unembarked)
+            };
+            let pw = ((lbl.len() as i32) * 6 + 8).max(38);
+            if px + pw > fw as i32 - 8 {
+                self.layout.group_pills[slot] = Rect::new(0, 0, 0, 0);
+                continue;
+            }
+            let r = Rect::new(px, py, pw, 17);
+            self.layout.group_pills[slot] = r;
+            let hover = r.contains(self.mouse_fb_x, self.mouse_fb_y);
+            let bg = if any_selected { 0x103042 } else if hover { 0x182538 } else { 0x0a101b };
+            let border = if any_selected { 0x22d3ee } else if hover { 0x67e8f9 } else { 0x334155 };
+            let fg = if any_selected { 0xfacc15 } else if hover { 0x67e8f9 } else { 0xcbd5e1 };
+            self.fill_rect_alpha(r.x, r.y, r.w, r.h, bg, 225);
+            self.stroke_rect(r.x, r.y, r.w, r.h, border);
+            draw_text_centered(&mut self.fb, fw, fh, r.x + r.w / 2, r.y + 5, &lbl, fg, 1);
+            px += pw + 4;
+        }
+
+        // Compact Reverse-Move status badge when Z-toggle is active!
+        if self.reverse_move_mode && px + 116 < fw as i32 - 8 {
+            let lbl = "REVERSE [Z]";
+            let pw = (lbl.len() as i32) * 6 + 10;
+            self.fill_rect_alpha(px, py, pw, 17, 0x2a1d06, 230);
+            self.stroke_rect(px, py, pw, 17, 0xfacc15);
+            draw_text_centered(&mut self.fb, fw, fh, px + pw / 2, py + 5, lbl, 0xfacc15, 1);
+        }
+    }
+
+    /// Render clear 3D Line of Sight, Weapon Range & Field of View graphics for selected units!
+    ///   - `ground_fill_pass == true` : reuses cached world-space 128-ray LOS distances whenever unit
+    ///     position/terrain/smoke are unchanged (still re-projecting to camera every frame!), and
+    ///     rasterizes all FOV polygons in parallel horizontal strips with SWAR pre-scaled spans!
+    ///   - `ground_fill_pass == false`: REUSES cached rays (ZERO redundant raycasting!) to draw crisp
+    ///     FOV occlusion border, cone rays, LOS-split green/red range arcs, cover-spot ring & readout chip!
+    fn draw_selected_units_fov_layer(&mut self, s: &SimState, selected: &BTreeSet<usize>, ground_fill_pass: bool) {
+        const RAYS: usize = FOV_RAYS;
+        let sel_count = selected.len();
+        let max_shown = if sel_count == 1 { 1 } else { 4 };
+        let is_single = sel_count == 1;
+
+        let smoke_hash = if ground_fill_pass && s.smoke_alive > 0 {
+            let mut h = (s.smoke_alive as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            for k in 0..MAX_SMOKES {
+                if s.s_active[k] != 0 {
+                    let v = ((s.s_x[k] as u64) << 32) ^ ((s.s_y[k] as u32) as u64) ^ ((s.s_radius[k] as u64) << 16);
+                    h = (h ^ v).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                }
+            }
+            h
+        } else {
+            0
+        };
+
+        let mut fill_tris: Vec<AlphaTri> = if ground_fill_pass { Vec::with_capacity(max_shown * RAYS) } else { Vec::new() };
+        let prev_caches = self.fov_cache;
+        if ground_fill_pass {
+            self.fov_cache = [None; 4];
+        }
+
+        for (shown_idx, &u) in selected.iter().enumerate() {
+            if shown_idx >= max_shown { break; }
+            if u >= MAX_UNITS || s.u_active[u] == 0 || s.u_state[u] == STATE_EMBARKED { continue; }
+            let def = &UNIT_DEFS[s.u_type[u] as usize];
+
+            let cached = if !ground_fill_pass {
+                self.fov_cache[shown_idx].filter(|c| c.unit_id == u)
+            } else {
+                None
+            };
+
+            let fc = if let Some(c) = cached {
+                c
+            } else {
+                let (wx_f, wy_f) = self.unit_interp_world(s, u);
+                let ox = wx_f.round() as i32;
+                let oy = wy_f.round() as i32;
+                let base_ez = world_elev_z(s, ox, oy);
+                let obs_el = Simulation::unit_optical_elev(s, u);
+                let obs_bldg = s.u_garrison_bldg[u];
+                let g_st = Simulation::unit_garrison_stories(s, u);
+
+                let vis_r = Simulation::unit_vision_radius_px(s, u);
+                let eff_rng = Simulation::unit_effective_range_px(s, u, 1);
+                let cov_r = Simulation::unit_cover_spot_radius_px(s, u);
+                let max_r = vis_r.max(eff_rng);
+                if max_r <= 0 { continue; }
+
+                let origin_fb = self.world3_to_fb(ox, oy, base_ez + if g_st > 0 { 4 } else { 0 });
+                let facing_256 = if def.id == UTYPE_WALKER || def.id == UTYPE_IFV {
+                    s.u_turret_heading[u] as i32
+                } else {
+                    s.u_heading[u] as i32
+                };
+
+                // Reuse exact world-space LOS raycast distances across steady/pan/zoom frames when
+                // observer position, elevation, terrain_ver, and active smokes are unchanged!
+                let reuse_rays = prev_caches.iter().flatten().find(|c| {
+                    c.unit_id == u
+                        && c.map_id == s.map_id
+                        && c.is_air == def.is_air
+                        && c.ox == ox
+                        && c.oy == oy
+                        && c.obs_el == obs_el
+                        && c.obs_bldg == obs_bldg
+                        && c.max_r == max_r
+                        && c.terrain_ver == s.terrain_ver
+                        && c.smoke_alive == s.smoke_alive
+                        && c.smoke_hash == smoke_hash
+                });
+
+                let mut clear_d = if let Some(rc) = reuse_rays { rc.clear_d } else { [0i32; RAYS] };
+                let need_cast = reuse_rays.is_none();
+                let mut fov_pts = [(0i32, 0i32); RAYS];
+                let mut rng_pts = [(0i32, 0i32); RAYS];
+                let mut clr_rng_pts = [(0i32, 0i32); RAYS];
+                let mut in_cone = [false; RAYS];
+
+                for r in 0..RAYS {
+                    let a = (((r * 256) / RAYS) & 255) as i16;
+                    let ca = cos_256(a) as i32;
+                    let sa = sin_256(a) as i32;
+                    let cd = if need_cast {
+                        let d = Simulation::cast_los_ray_px(s, ox, oy, obs_el, obs_bldg, def.is_air, ca, sa, max_r);
+                        clear_d[r] = d;
+                        d
+                    } else {
+                        clear_d[r]
+                    };
+
+                    let mut adiff = (a as i32) - facing_256;
+                    while adiff > 128 { adiff -= 256; }
+                    while adiff < -128 { adiff += 256; }
+                    in_cone[r] = adiff.abs() <= 30;
+
+                    let fd = cd.min(vis_r);
+                    let fwx = ox + ((ca * fd) >> 8);
+                    let fwy = oy + ((sa * fd) >> 8);
+                    fov_pts[r] = self.world3_to_fb(fwx, fwy, world_elev_z(s, fwx, fwy));
+
+                    if eff_rng > 0 {
+                        let rwx = ox + ((ca * eff_rng) >> 8);
+                        let rwy = oy + ((sa * eff_rng) >> 8);
+                        rng_pts[r] = self.world3_to_fb(rwx, rwy, world_elev_z(s, rwx, rwy));
+
+                        let crd = cd.min(eff_rng);
+                        let cwx = ox + ((ca * crd) >> 8);
+                        let cwy = oy + ((sa * crd) >> 8);
+                        clr_rng_pts[r] = self.world3_to_fb(cwx, cwy, world_elev_z(s, cwx, cwy));
+                    }
+                }
+                let built = FovRayCache {
+                    unit_id: u,
+                    map_id: s.map_id,
+                    is_air: def.is_air,
+                    ox,
+                    oy,
+                    base_ez,
+                    obs_el,
+                    obs_bldg,
+                    max_r,
+                    terrain_ver: s.terrain_ver,
+                    smoke_alive: s.smoke_alive,
+                    smoke_hash,
+                    vis_r,
+                    eff_rng,
+                    cov_r,
+                    facing_256,
+                    origin_fb,
+                    clear_d,
+                    fov_pts,
+                    rng_pts,
+                    clr_rng_pts,
+                    in_cone,
+                };
+                if ground_fill_pass {
+                    self.fov_cache[shown_idx] = Some(built);
+                }
+                built
+            };
+
+            if ground_fill_pass {
+                let base_a = if is_single { 24 } else { 14 };
+                let cone_a = if is_single { 44 } else { 24 };
+                let mut push_tri = |p0: (i32, i32), p1: (i32, i32), p2: (i32, i32), col: u32, alpha: u32| {
+                    let y_min = p0.1.min(p1.1).min(p2.1);
+                    let y_max = p0.1.max(p1.1).max(p2.1);
+                    if y_max < self.layout.map_y0 || y_min >= self.layout.map_y1 { return; }
+                    let x_min = p0.0.min(p1.0).min(p2.0);
+                    let x_max = p0.0.max(p1.0).max(p2.0);
+                    if x_max < 0 || x_min >= self.fb_w as i32 { return; }
+                    fill_tris.push(AlphaTri {
+                        p0,
+                        p1,
+                        p2,
+                        col,
+                        alpha,
+                        y_min: y_min.clamp(-32000, 32000) as i16,
+                        y_max: y_max.clamp(-32000, 32000) as i16,
+                    });
+                };
+                for r in 0..RAYS {
+                    let rn = (r + 1) % RAYS;
+                    let a = if fc.in_cone[r] { cone_a } else { base_a };
+                    let col = if fc.in_cone[r] { 0x38bdf8 } else { 0x22d3ee };
+                    push_tri(fc.origin_fb, fc.fov_pts[r], fc.fov_pts[rn], col, a);
+
+                    if fc.eff_rng > 0 && is_single && (fc.clear_d[r] < fc.eff_rng - 6 || fc.clear_d[rn] < fc.eff_rng - 6) {
+                        push_tri(fc.clr_rng_pts[r], fc.rng_pts[r], fc.rng_pts[rn], 0xef4444, 24);
+                        push_tri(fc.clr_rng_pts[r], fc.rng_pts[rn], fc.clr_rng_pts[rn], 0xef4444, 24);
+                    }
+                }
+            } else {
+                for r in 0..RAYS {
+                    let rn = (r + 1) % RAYS;
+                    let blocked_vis = fc.clear_d[r] < fc.vis_r - 8 || fc.clear_d[rn] < fc.vis_r - 8;
+                    if blocked_vis {
+                        self.draw_line_clipped(fc.fov_pts[r].0, fc.fov_pts[r].1, fc.fov_pts[rn].0, fc.fov_pts[rn].1, 0xf59e0b, if is_single { 155 } else { 95 }, false);
+                    } else if is_single || (r & 1) == 0 {
+                        let col = if fc.in_cone[r] { 0x67e8f9 } else { 0x38bdf8 };
+                        self.draw_line_clipped(fc.fov_pts[r].0, fc.fov_pts[r].1, fc.fov_pts[rn].0, fc.fov_pts[rn].1, col, if fc.in_cone[r] { 175 } else { 105 }, false);
+                    }
+                }
+
+                for delta in [-30i32, 30i32] {
+                    let a = ((fc.facing_256 + delta) & 255) as i16;
+                    let ca = cos_256(a) as i32;
+                    let sa = sin_256(a) as i32;
+                    let cd = Simulation::cast_los_ray_px(s, fc.ox, fc.oy, fc.obs_el, fc.obs_bldg, def.is_air, ca, sa, fc.vis_r);
+                    let ewx = fc.ox + ((ca * cd) >> 8);
+                    let ewy = fc.oy + ((sa * cd) >> 8);
+                    let ep = self.world3_to_fb(ewx, ewy, world_elev_z(s, ewx, ewy));
+                    self.draw_line_clipped(fc.origin_fb.0, fc.origin_fb.1, ep.0, ep.1, 0x67e8f9, if is_single { 150 } else { 85 }, false);
+                }
+
+                if fc.eff_rng > 0 {
+                    if is_single && fc.eff_rng > def.range_px {
+                        self.draw_iso_world_circle_outline(fc.ox, fc.oy, fc.base_ez, def.range_px, 0x94a3b8, 70, true);
+                    }
+                    for r in 0..RAYS {
+                        let rn = (r + 1) % RAYS;
+                        let clear_shot = fc.clear_d[r] >= fc.eff_rng - 8 && fc.clear_d[rn] >= fc.eff_rng - 8;
+                        if clear_shot {
+                            let col = if fc.in_cone[r] { 0x4ade80 } else { 0x22d3ee };
+                            let a = if is_single { 220 } else { 150 };
+                            self.draw_line_clipped(fc.rng_pts[r].0, fc.rng_pts[r].1, fc.rng_pts[rn].0, fc.rng_pts[rn].1, col, a, false);
+                            if is_single {
+                                self.draw_line_clipped(fc.rng_pts[r].0, fc.rng_pts[r].1 - 1, fc.rng_pts[rn].0, fc.rng_pts[rn].1 - 1, col, 130, false);
+                            }
+                        } else if (r & 1) == 0 {
+                            self.draw_line_clipped(fc.rng_pts[r].0, fc.rng_pts[r].1, fc.rng_pts[rn].0, fc.rng_pts[rn].1, 0xef4444, if is_single { 165 } else { 100 }, false);
+                        }
+                    }
+                }
+
+                if is_single {
+                    let cov_col = if def.optics >= 7000 { 0xa78bfa } else { 0x2dd4bf };
+                    self.draw_iso_world_circle_outline(fc.ox, fc.oy, fc.base_ez, fc.cov_r, cov_col, 130, true);
+
+                    if self.zoom >= 0.55 {
+                        let top_r = fc.eff_rng.max(fc.vis_r);
+                        let (lx, ly) = self.world3_to_fb(fc.ox, fc.oy - top_r, fc.base_ez);
+                        let label = if fc.eff_rng > def.range_px {
+                            format!("{} +{}% RNG:{} | VIS:{} | COV:{}", def.code, ((fc.eff_rng * 100) / def.range_px.max(1)) - 100, fc.eff_rng, fc.vis_r, fc.cov_r)
+                        } else if fc.eff_rng > 0 {
+                            format!("{} RNG:{} | VIS:{} | COV:{}", def.code, fc.eff_rng, fc.vis_r, fc.cov_r)
+                        } else {
+                            format!("{} VIS:{} | COV:{}", def.code, fc.vis_r, fc.cov_r)
+                        };
+                        let pw = (label.len() as i32) * 6 + 10;
+                        let bx = (lx - pw / 2).clamp(6, self.fb_w as i32 - pw - 6);
+                        let by = (ly - 14).clamp(self.layout.map_y0 + 6, self.layout.map_y1 - 16);
+                        self.fill_rect_alpha(bx, by, pw, 12, 0x070b12, 225);
+                        self.stroke_rect(bx, by, pw, 12, 0x38bdf8);
+                        draw_text(&mut self.fb, self.fb_w, self.fb_h, bx + 5, by + 2, &label, 0x67e8f9, 1);
+                    }
+                }
+            }
+        }
+
+        if ground_fill_pass && !fill_tris.is_empty() {
+            let fw = self.fb_w;
+            let my0 = self.layout.map_y0 as usize;
+            let my1 = self.layout.map_y1 as usize;
+            let tris_ref = &fill_tris;
+            let n_strips = if tris_ref.len() >= 32 && fw * (my1 - my0) >= 250_000 { 16 } else { 1 };
+            parallel_strips(&mut self.fb, fw, my0, my1, n_strips, |strip, sy0, sy1| {
+                let y_off = sy0 as i32;
+                let clip_y0 = sy0 as i32;
+                let clip_y1 = sy1 as i32;
+                for t in tris_ref {
+                    if (t.y_max as i32) < clip_y0 || (t.y_min as i32) >= clip_y1 { continue; }
+                    Self::fill_triangle_alpha_strip(strip, fw, y_off, clip_y0, clip_y1, t.p0, t.p1, t.p2, t.col, t.alpha);
+                }
+            });
+        }
+    }
+
+    fn draw_los_overlay(&mut self, s: &SimState, selected: &BTreeSet<usize>) {
+        const RAYS: usize = 96;
+        let mut max_r = 320;
+        let mut is_air = false;
+        if selected.len() == 1 {
+            let id = *selected.iter().next().unwrap();
+            if s.u_active[id] != 0 {
+                let d = &UNIT_DEFS[s.u_type[id] as usize];
+                max_r = Simulation::unit_vision_radius_px(s, id).max(d.range_px);
+                is_air = d.is_air;
+            }
+        }
+        let ox = self.mouse_world_x;
+        let oy = self.mouse_world_y;
+        let tx = ((ox / TILE_PX).clamp(0, MAP_W as i32 - 1)) as usize;
+        let ty = ((oy / TILE_PX).clamp(0, MAP_H as i32 - 1)) as usize;
+        let b_hov = s.building_at_world(ox, oy);
+        let (obs_el, obs_bldg, oez) = if b_hov >= 0 {
+            let hb = b_hov as usize;
+            let st = s.b_stories[hb].min(3) as usize;
+            max_r = (max_r * BLDG_RANGE_PCT[st]) / 100;
+            (s.tile_elev[ty * MAP_W + tx].saturating_add(st as u8), b_hov, world_elev_z(s, ox, oy) + BLDG_ROOF_Z_PX[st])
+        } else {
+            (s.tile_elev[ty * MAP_W + tx], -1, world_elev_z(s, ox, oy))
+        };
+        let (sox, soy) = self.world3_to_fb(ox, oy, oez);
+        let origin_g = self.world3_to_fb(ox, oy, world_elev_z(s, ox, oy));
+
+        let mut clr_pts = [(0i32, 0i32); RAYS];
+        let mut max_pts = [(0i32, 0i32); RAYS];
+        let mut clr_d = [0i32; RAYS];
+        for r in 0..RAYS {
+            let a = (((r * 256) / RAYS) & 255) as i16;
+            let ca = cos_256(a) as i32;
+            let sa = sin_256(a) as i32;
+            let cd = Simulation::cast_los_ray_px(s, ox, oy, obs_el, obs_bldg, is_air, ca, sa, max_r);
+            clr_d[r] = cd;
+            let ewx = ox + ((ca * cd) >> 8);
+            let ewy = oy + ((sa * cd) >> 8);
+            let fwx = ox + ((ca * max_r) >> 8);
+            let fwy = oy + ((sa * max_r) >> 8);
+            clr_pts[r] = self.world3_to_fb(ewx, ewy, world_elev_z(s, ewx, ewy));
+            max_pts[r] = self.world3_to_fb(fwx, fwy, world_elev_z(s, fwx, fwy));
+        }
+
+        for r in 0..RAYS {
+            let rn = (r + 1) % RAYS;
+            self.fill_triangle_alpha(origin_g, clr_pts[r], clr_pts[rn], 0x4ade80, 32);
+            if clr_d[r] < max_r - 6 || clr_d[rn] < max_r - 6 {
+                self.fill_triangle_alpha(clr_pts[r], max_pts[r], max_pts[rn], 0xef4444, 30);
+                self.fill_triangle_alpha(clr_pts[r], max_pts[rn], clr_pts[rn], 0xef4444, 30);
+                self.draw_line_clipped(clr_pts[r].0, clr_pts[r].1, clr_pts[rn].0, clr_pts[rn].1, 0xf59e0b, 185, false);
+                if (r & 1) == 0 {
+                    self.draw_line_clipped(max_pts[r].0, max_pts[r].1, max_pts[rn].0, max_pts[rn].1, 0xef4444, 145, false);
+                }
+            } else {
+                self.draw_line_clipped(clr_pts[r].0, clr_pts[r].1, clr_pts[rn].0, clr_pts[rn].1, 0x4ade80, 195, false);
+            }
+        }
+
+        let tp = &TERRAIN_PROPS[s.tile_type[ty * MAP_W + tx] as usize];
+        let bx = (sox + 10).min(self.fb_w as i32 - 224);
+        let by = (soy - 24).max(self.layout.map_y0 + 4);
+        self.fill_rect_alpha(bx, by, 218, 22, 0x090d14, 235);
+        self.stroke_rect(bx, by, 218, 22, 0x4ade80);
+        if b_hov >= 0 {
+            let hb = b_hov as usize;
+            let st = s.b_stories[hb].min(3) as usize;
+            draw_text(&mut self.fb, self.fb_w, self.fb_h, bx + 4, by + 4, &format!("LOS // {} (+{}% RNG)", BLDG_TIER_NAME[st], BLDG_RANGE_PCT[st] - 100), 0xfacc15, 1);
+            draw_text(&mut self.fb, self.fb_w, self.fb_h, bx + 4, by + 13, &format!("CAP {}/{} | HP {}/{} | 55% COV", s.b_occ_cnt[hb], s.b_cap[hb], s.b_hp[hb], s.b_max_hp[hb]), 0xcbd5e1, 1);
+        } else {
+            let el_lbl = match s.tile_elev[ty * MAP_W + tx] { 0 => "LOW", 2 => "HIGH+10%", _ => "MID" };
+            draw_text(&mut self.fb, self.fb_w, self.fb_h, bx + 4, by + 4, &format!("{} [{}] COV:{}%", tp.name, el_lbl, (100 - tp.inf_dmg_pct).max(0)), 0x4ade80, 1);
+            let spd_line = if s.tile_type[ty * MAP_W + tx] == TERRAIN_WATER {
+                format!("MCH WADE:{}% | INF/WHL BLOCKED", tp.speed_wlk_pct)
+            } else {
+                format!("SPD INF:{}% WHL:{}% MCH:{}%", tp.speed_inf_pct, tp.speed_whl_pct, tp.speed_wlk_pct)
+            };
+            draw_text(&mut self.fb, self.fb_w, self.fb_h, bx + 4, by + 13, &spd_line, 0x38bdf8, 1);
+        }
+    }
+
+    fn draw_objectives_panel(&mut self, s: &SimState) {
+        let px = self.fb_w as i32 - 278;
+        let py = self.layout.map_y0 + 8;
+        self.fill_rect_alpha(px, py, 270, 96, 0x090d16, 228);
+        self.stroke_rect(px, py, 270, 96, 0x253247);
+        self.fill_rect(px, py, 3, 96, 0x22d3ee);
+        let title = format!("OP // {} [240X240]", s.map_spec().code);
+        draw_text(&mut self.fb, self.fb_w, self.fb_h, px + 8, py + 6, &title, 0x22d3ee, 1);
+        self.fill_rect(px + 8, py + 16, 254, 1, 0x1e293b);
+
+        let items = [
+            (OBJ_SPOT_ENEMY,    "SPOT NEXUS W/ KESTREL DRONE"),
+            (OBJ_JETPACK_VAULT, "VAULT WALL/RIDGE W/ JUMP [J]"),
+            (OBJ_PHASE_FLANK,   "PHASE [P] OR REAR-PEN STRIDER"),
+            (OBJ_SMOKE_OR_DROP, "IFV SMOKE [G] OR UNLOAD [U]"),
+            (OBJ_CAP_BRAVO,     "CAP BRAVO (+2) W/ COMMAND CV"),
+        ];
+        for (idx, &(bit, label)) in items.iter().enumerate() {
+            let done = (s.obj_flags & bit) != 0;
+            let row_y = py + 22 + (idx as i32) * 14;
+            let col = if done { 0x4ade80 } else { 0xdce6f2 };
+            let txt = format!("{} {}", if done { "[OK]" } else { "[  ]" }, label);
+            draw_text(&mut self.fb, self.fb_w, self.fb_h, px + 8, row_y, &txt, col, 1);
+        }
+    }
+
+    fn draw_button(&mut self, r: Rect, label: &str, active: bool, accent: u32) {
+        let hover = r.contains(self.mouse_fb_x, self.mouse_fb_y);
+        let bg = if active { 0x102838 } else if hover { 0x1a2638 } else { 0x131a27 };
+        let border = if active || hover { accent } else { 0x26354d };
+        let fg = if active || hover { accent } else { 0xdce6f2 };
+        self.fill_rect(r.x, r.y, r.w, r.h, bg);
+        self.stroke_rect(r.x, r.y, r.w, r.h, border);
+        draw_text_centered(&mut self.fb, self.fb_w, self.fb_h, r.x + r.w / 2, r.y + (r.h - 7) / 2, label, fg, 1);
+    }
+
+    fn draw_top_bar(&mut self, session: &GameSession, audio: &AudioHudState) {
+        let s = &*session.state;
+        let fw = self.fb_w;
+        let fh = self.fb_h;
+        self.fill_rect(0, 0, fw as i32, TOP_H, 0x0c111c);
+        self.fill_rect(0, TOP_H - 1, fw as i32, 1, 0x253247);
+
+        let (mb, mc) = if session.mode == SessionMode::Replay {
+            ("REPLAY", 0xfacc15)
+        } else if s.winner == 0 {
+            ("VICTORY", 0x4ade80)
+        } else if s.winner == 1 {
+            ("DEFEAT", 0xf87171)
+        } else if s.phase == PHASE_DEPLOY {
+            ("DEPLOY", 0x4ade80)
+        } else {
+            ("LIVE", 0x22d3ee)
+        };
+        let short_map = match s.map_id { 0 => "FULDA SPRAWL", 1 => "BLACK FOREST", _ => "AIRFIELD" };
+        draw_text_shadow(&mut self.fb, fw, fh, 6, 10, short_map, 0x22d3ee, 1);
+        self.fill_rect(86, 6, 46, 16, 0x090d14);
+        self.stroke_rect(86, 6, 46, 16, mc);
+        draw_text_centered(&mut self.fb, fw, fh, 109, 10, mb, mc, 1);
+
+        let next_inc_s = ((INCOME_PULSE_TICKS - (s.tick % INCOME_PULSE_TICKS)) + 19) / 20;
+        let req_str = format!("REQ:{} (+30/{}S)", s.req[0], next_inc_s);
+        draw_text(&mut self.fb, fw, fh, 138, 10, &req_str, 0xfacc15, 1);
+        let mut cx = 138 + (req_str.len() as i32) * 6 + 8;
+
+        let (b_rate, r_rate) = Simulation::conquest_vp_rates(s);
+        let b_str = format!("B:{}/{}", s.score[0], CONQUEST_WIN_VP);
+        draw_text(&mut self.fb, fw, fh, cx, 10, &b_str, 0x38bdf8, 1);
+        cx += (b_str.len() as i32) * 6;
+        if b_rate > 0 {
+            let br_str = format!(" (+{}/S)", b_rate);
+            let br_col = if b_rate >= 7 { 0xfacc15 } else { 0x4ade80 };
+            draw_text(&mut self.fb, fw, fh, cx, 10, &br_str, br_col, 1);
+            cx += (br_str.len() as i32) * 6;
+        }
+        cx += 8;
+
+        let sectors = s.map_spec().sectors;
+        for k in 0..NUM_SECTORS {
+            let sx = cx + (k as i32) * 23;
+            let col = if s.sec_contested[k] != 0 {
+                0xe2e8f0
+            } else {
+                match s.sec_owner[k] {
+                    0 => 0x22d3ee,
+                    1 => 0xf87171,
+                    _ => 0x94a3b8,
+                }
+            };
+            self.fill_rect(sx, 6, 20, 16, 0x090d14);
+            // When contested, show exact Blue vs Red area-control split inside the sector pill!
+            if s.sec_contested[k] != 0 {
+                let fb_p = s.sec_force_blue[k].max(0);
+                let fr_p = s.sec_force_red[k].max(0);
+                let tot = (fb_p + fr_p).max(1);
+                let bw = ((fb_p * 18) / tot).clamp(2, 16);
+                self.fill_rect_alpha(sx + 1, 7, bw, 14, 0x22d3ee, 85);
+                self.fill_rect_alpha(sx + 1 + bw, 7, 18 - bw, 14, 0xf87171, 85);
+            }
+            self.stroke_rect(sx, 6, 20, 16, col);
+            let lbl = format!("{}{}", sectors[k].code, sectors[k].vp_weight);
+            draw_text_centered(&mut self.fb, fw, fh, sx + 10, 10, &lbl, col, 1);
+        }
+        cx += (NUM_SECTORS as i32) * 23 + 4;
+
+        let r_str = format!("R:{}/{}", s.score[1], CONQUEST_WIN_VP);
+        draw_text(&mut self.fb, fw, fh, cx, 10, &r_str, 0xf87171, 1);
+        cx += (r_str.len() as i32) * 6;
+        if r_rate > 0 {
+            let rr_str = format!(" (+{}/S)", r_rate);
+            let rr_col = if r_rate >= 7 { 0xfacc15 } else { 0xfb923c };
+            draw_text(&mut self.fb, fw, fh, cx, 10, &rr_str, rr_col, 1);
+            cx += (rr_str.len() as i32) * 6;
+        }
+        // Authentic WARNO Conquest ETA countdown at current net tick rate (or EVEN when tied!)
+        if fw >= 1040 {
+            let (eta_str, eta_col) = if b_rate > 0 {
+                let rem_s = ((CONQUEST_WIN_VP - s.score[0]).max(0) + b_rate - 1) / b_rate;
+                (format!(" | WIN {:02}:{:02}", rem_s / 60, rem_s % 60), 0x22d3ee)
+            } else if r_rate > 0 {
+                let rem_s = ((CONQUEST_WIN_VP - s.score[1]).max(0) + r_rate - 1) / r_rate;
+                (format!(" | LOSS {:02}:{:02}", rem_s / 60, rem_s % 60), 0xf87171)
+            } else {
+                (" | EVEN".to_string(), 0x94a3b8)
+            };
+            draw_text(&mut self.fb, fw, fh, cx + 2, 10, &eta_str, eta_col, 1);
+            cx += (eta_str.len() as i32) * 6 + 2;
+        }
+        let left_end = cx + 8;
+
+        // Cache 1 Hz SimState checksum so HUD never hashes 565 KB 60x/sec!
+        if self.last_checksum_tick < 0 || s.tick < self.last_checksum_tick || (s.tick - self.last_checksum_tick) >= 20 {
+            self.last_checksum_val = s.checksum();
+            self.last_checksum_tick = s.tick;
+        }
+        // Right-anchored telemetry adapts smoothly to ANY window width without overlapping scores!
+        let tel = if fw >= 1120 {
+            format!(
+                "{}X{} Z:{:.2}X | T:{} U:{} SIM:{:.0}US RND:{:.1}MS VOX:{} #{:08X}",
+                fw, fh, self.zoom, s.tick, s.unit_alive, session.last_tick_us, self.last_render_ms, audio.active_voices, self.last_checksum_val
+            )
+        } else {
+            format!("{}X{} Z:{:.2}X U:{} {:.1}MS", fw, fh, self.zoom, s.unit_alive, self.last_render_ms)
+        };
+        let avail_w = (fw as i32) - left_end - 8;
+        if avail_w >= 110 {
+            let max_chars = ((avail_w - 12) / 6).max(12) as usize;
+            let tel_clip = if tel.len() > max_chars { &tel[..max_chars] } else { &tel };
+            let tw = ((tel_clip.len() as i32) * 6 + 12).min(avail_w);
+            let tx = (fw as i32) - tw - 6;
+            self.fill_rect(tx, 5, tw, 18, 0x080b11);
+            self.stroke_rect(tx, 5, tw, 18, 0x1b2638);
+            draw_text(&mut self.fb, fw, fh, tx + 6, 10, tel_clip, 0xcbd5e1, 1);
+        }
+    }
+
+    fn draw_replay_bar(&mut self, session: &GameSession, paused: bool, speed: f32, audio: &AudioHudState) {
+        let lay = self.layout;
+        let fw = self.fb_w;
+        let fh = self.fb_h;
+        self.fill_rect(0, lay.replay_y0, fw as i32, REPLAY_H, 0x0b1019);
+        self.fill_rect(0, lay.replay_y0, fw as i32, 1, 0x253247);
+        self.fill_rect(0, lay.replay_y1 - 1, fw as i32, 1, 0x182233);
+
+        self.draw_button(lay.btn_pause, if paused { "PLAY" } else { "PAUSE" }, paused, 0x22d3ee);
+        self.draw_button(lay.btn_replay, if session.mode == SessionMode::Replay { "LIVE" } else { "REPLAY" }, session.mode == SessionMode::Replay, 0xfacc15);
+        let spd_lbl = if speed < 0.9 { ".5X" } else { match speed as i32 { 2 => "2X", 4 => "4X", _ => "1X" } };
+        self.draw_button(lay.btn_speed, spd_lbl, speed != 1.0, 0x22d3ee);
+
+        let cur = session.state.tick;
+        let max_t = session.max_recorded_tick.max(1);
+        draw_text(&mut self.fb, fw, fh, lay.tick_text_x, lay.replay_y0 + 10, &format!("{}/{}", cur, session.max_recorded_tick), 0x94a3b8, 1);
+
+        let sr = lay.scrub_rect;
+        self.fill_rect(sr.x, sr.y + 10, sr.w, 4, 0x1e293b);
+        let fill_w = ((cur as i64 * sr.w as i64) / max_t as i64).clamp(0, sr.w as i64) as i32;
+        self.fill_rect(sr.x, sr.y + 10, fill_w, 4, 0x22d3ee);
+        self.fill_rect(sr.x + fill_w - 2, sr.y + 7, 5, 10, 0x67e8f9);
+        for m in &session.markers {
+            let px = sr.x + (((m.tick as i64) * (sr.w as i64)) / (max_t as i64)).clamp(0, sr.w as i64) as i32;
+            self.fill_rect(px, sr.y + 1, 3, 6, m.color);
+        }
+
+        let compact = fw < 960;
+        self.draw_button(lay.btn_ai, if session.state.blue_ai == 1 { "AI:ON" } else if compact { "AI:--" } else { "AI:OFF" }, session.state.blue_ai == 1, 0x22d3ee);
+        self.draw_button(lay.btn_rollback, if compact { "RB20" } else { "RB-20" }, false, 0xfb923c);
+        self.draw_button(lay.btn_verify, if compact { "VRFY" } else { "VERFY" }, false, 0x4ade80);
+        self.draw_button(lay.btn_stress, "+300", false, 0xfb923c);
+        self.draw_button(lay.btn_los, "LOS", self.show_los_tool, 0x4ade80);
+        self.draw_button(lay.btn_fog, "FOG", self.fog_of_war, 0x22d3ee);
+        self.draw_button(lay.btn_music, if audio.music_on { "MUS" } else if compact { "M:--" } else { "M:OFF" }, audio.music_on && !audio.muted, 0xa78bfa);
+        self.draw_button(lay.btn_mute, if audio.muted { "MUTE" } else { "SFX" }, !audio.muted, 0x4ade80);
+        self.draw_button(lay.btn_save, "SAVE", false, 0x22d3ee);
+        self.draw_button(lay.btn_load, "LOAD", false, 0xfacc15);
+        self.draw_button(lay.btn_keys, "KEYS", self.show_keys_overlay, 0xfacc15);
+        self.draw_button(lay.btn_video, if compact { "VID" } else { "VIDEO" }, self.show_video_menu, 0x38bdf8);
+        self.draw_button(lay.btn_menu, "MENU", self.show_launch_menu, 0x22d3ee);
+    }
+
+    fn draw_bottom_dock(&mut self, session: &GameSession, selected: &BTreeSet<usize>) {
+        let s = &*session.state;
+        let lay = self.layout;
+        let fw = self.fb_w;
+        let fh = self.fb_h;
+        self.fill_rect(0, lay.dock_y0, fw as i32, DOCK_H, 0x0e131d);
+
+        // Box 1: Squad & Terrain Inspector
+        let ir = lay.inspector_rect;
+        self.fill_rect(ir.x, ir.y, ir.w, ir.h, 0x0a0e16);
+        self.stroke_rect(ir.x, ir.y, ir.w, ir.h, 0x253247);
+        let mtx = ((self.mouse_world_x / TILE_PX).clamp(0, MAP_W as i32 - 1)) as usize;
+        let mty = ((self.mouse_world_y / TILE_PX).clamp(0, MAP_H as i32 - 1)) as usize;
+        let mtp = &TERRAIN_PROPS[s.tile_type[mty * MAP_W + mtx] as usize];
+        let mel = match s.tile_elev[mty * MAP_W + mtx] { 2 => "HI", 0 => "LO", _ => "LV1" };
+        let max_chars = ((ir.w - 12) / 6).max(16) as usize;
+        let clip = |t: String| -> String { if t.len() > max_chars { t[..max_chars].to_string() } else { t } };
+
+        let b_hov = s.building_at_world(self.mouse_world_x, self.mouse_world_y);
+        if b_hov >= 0 {
+            let hb = b_hov as usize;
+            let st = s.b_stories[hb].min(3) as usize;
+            let (bcx, bcy) = s.building_center_px(hb);
+            let b_vis = self.world_fog_vis(bcx, bcy);
+            let occ_known = !self.fog_of_war
+                || s.b_team[hb] == 0
+                || (b_vis >= 2 && (s.b_team[hb] != 1 || (0..MAX_UNITS).any(|u| s.u_active[u] != 0 && s.u_garrison_bldg[u] == hb as i16 && (s.u_spotted[u] & 1) != 0)));
+            let bldg_txt = if self.fog_of_war && b_vis == 0 && s.b_team[hb] != 0 {
+                format!("{}F +{}% | UNEXPLORED", st, BLDG_RANGE_PCT[st] - 100)
+            } else if occ_known {
+                format!("{}F +{}% | HP:{} CAP:{}/{}", st, BLDG_RANGE_PCT[st] - 100, s.b_hp[hb], s.b_occ_cnt[hb], s.b_cap[hb])
+            } else {
+                format!("{}F +{}% | CAP:?/{}", st, BLDG_RANGE_PCT[st] - 100, s.b_cap[hb])
+            };
+            draw_text(&mut self.fb, fw, fh, ir.x + 6, ir.y + 5, &clip(bldg_txt), 0xfacc15, 1);
+        } else {
+            let mtt = s.tile_type[mty * MAP_W + mtx];
+            let tcol = if mtt == TERRAIN_WRECK { 0xf97316 } else if mtt == TERRAIN_FORD { 0x38bdf8 } else if mtt == TERRAIN_WATER { 0x0ea5e9 } else { 0x4ade80 };
+            draw_text(&mut self.fb, fw, fh, ir.x + 6, ir.y + 5, &clip(format!("{} [{}] {}%CV", mtp.name, mel, (100 - mtp.inf_dmg_pct).max(0))), tcol, 1);
+        }
+        if selected.is_empty() {
+            let mtt = s.tile_type[mty * MAP_W + mtx];
+            let spd_txt = if mtt == TERRAIN_WRECK {
+                "BLOCKS VEH/MECH | INF COVER 42%".to_string()
+            } else if mtt == TERRAIN_WATER {
+                format!("DEEP RIVER: MCH WADE {}% ONLY", mtp.speed_wlk_pct)
+            } else if mtt == TERRAIN_FORD {
+                format!("FORD SPD I:{}% W:{}% M:{}%", mtp.speed_inf_pct, mtp.speed_whl_pct, mtp.speed_wlk_pct)
+            } else {
+                format!("SPD INF:{}% WHL:{}% MCH:{}%", mtp.speed_inf_pct, mtp.speed_whl_pct, mtp.speed_wlk_pct)
+            };
+            draw_text(&mut self.fb, fw, fh, ir.x + 6, ir.y + 18, &clip(spd_txt), 0x38bdf8, 1);
+            draw_text(&mut self.fb, fw, fh, ir.x + 6, ir.y + 30, &clip("1-0:GRPS | RMB-DRAG:FORM".to_string()), 0x94a3b8, 1);
+            draw_text(&mut self.fb, fw, fh, ir.x + 6, ir.y + 42, &clip("U:DROP Y:DROP@ L:BOARD K:KEYS".to_string()), 0x7c8ea6, 1);
+        } else if selected.len() == 1 {
+            let id = *selected.iter().next().unwrap();
+            if s.u_active[id] != 0 {
+                let def = &UNIT_DEFS[s.u_type[id] as usize];
+                let st = s.u_stress[id];
+                let coh = if st < 250 { "HIGH" } else if st < 500 { "NORM" } else if st < 750 { "SHAKEN" } else if st < 950 { "PANIC" } else { "ROUTED" };
+                let g_st = Simulation::unit_garrison_stories(s, id);
+                let hg = if g_st > 0 { format!(" [{}F+{}%]", g_st, BLDG_RANGE_PCT[g_st] - 100) } else if (s.u_order_flags[id] & FLAG_HIGH_GROUND) != 0 { " ^HI".to_string() } else { String::new() };
+                draw_text(&mut self.fb, fw, fh, ir.x + 6, ir.y + 17, &clip(format!("{} V:{}{}", def.name, s.u_vet[id], hg)), def.accent_rgb, 1);
+                // Live terrain movement speed multiplier for selected unit!
+                let utx = ((s.u_x[id] >> (FP_SHIFT + 4)).clamp(0, MAP_W as i32 - 1)) as usize;
+                let uty = ((s.u_y[id] >> (FP_SHIFT + 4)).clamp(0, MAP_H as i32 - 1)) as usize;
+                let utt = s.tile_type[uty * MAP_W + utx];
+                let utp = &TERRAIN_PROPS[utt as usize];
+                let cur_spd_pct = match def.move_class {
+                    MOVE_INFANTRY => utp.speed_inf_pct,
+                    MOVE_WHEEL => utp.speed_whl_pct,
+                    MOVE_WALKER => utp.speed_wlk_pct,
+                    _ => 100,
+                };
+                draw_text(&mut self.fb, fw, fh, ir.x + 6, ir.y + 28, &clip(format!("HP:{}/{} {} SPD:{}%", s.u_hp[id], s.u_max_hp[id], coh, cur_spd_pct)), 0xdce6f2, 1);
+                if def.transport_cap > 0 {
+                    // Draw crisp cyan Transport Passenger Pips [■□] right in the Inspector Box!
+                    let cap = def.transport_cap as i32;
+                    let cnt = s.u_passenger_cnt[id] as i32;
+                    for p in 0..cap {
+                        let px = ir.x + 6 + p * 8;
+                        let py = ir.y + 40;
+                        if p < cnt {
+                            self.fill_rect(px, py, 6, 6, 0x22d3ee);
+                        } else {
+                            self.stroke_rect(px, py, 6, 6, 0x475569);
+                        }
+                    }
+                    let txt_x = ir.x + 8 + cap * 8;
+                    let rem_chars = ((ir.x + ir.w - 4 - txt_x) / 6).max(8) as usize;
+                    let cargo_s = if cnt > 0 {
+                        format!("CARGO {}/{} [U:DRP Y:AT]", cnt, cap)
+                    } else {
+                        format!("CARGO 0/{} [L/RMB:BRD]", cap)
+                    };
+                    let cargo_clip = if cargo_s.len() > rem_chars { &cargo_s[..rem_chars] } else { &cargo_s };
+                    draw_text(&mut self.fb, fw, fh, txt_x, ir.y + 40, cargo_clip, 0x34d399, 1);
+                    draw_text(&mut self.fb, fw, fh, ir.x + 6, ir.y + 52, &clip(format!("F{}/S{}/R{} AM:{}", def.front_armor, def.side_armor, def.rear_armor, s.u_ammo[id])), 0xfacc15, 1);
+                } else {
+                    let l3 = if g_st > 0 {
+                        format!("GARRISON RNG:{}PX | E:EVAC", Simulation::unit_effective_range_px(s, id, 1))
+                    } else if utt == TERRAIN_WATER {
+                        format!("WADING DEEP RIVER ({}% SPD)", cur_spd_pct)
+                    } else if utt == TERRAIN_FORD {
+                        format!("CROSSING RIVER FORD ({}% SPD)", cur_spd_pct)
+                    } else if def.front_armor > 0 {
+                        format!("F{}/S{}/R{} ERA:{} AM:{}", def.front_armor, def.side_armor, def.rear_armor, s.u_era[id], s.u_ammo[id])
+                    } else {
+                        format!("{} AM:{} ({} MEN)", def.role, s.u_ammo[id], def.squad_size)
+                    };
+                    draw_text(&mut self.fb, fw, fh, ir.x + 6, ir.y + 41, &clip(l3), 0xfacc15, 1);
+                }
+            }
+        } else {
+            draw_text(&mut self.fb, fw, fh, ir.x + 6, ir.y + 18, &clip(format!("{} SQUADS | FORM:{}", selected.len(), formation_label(self.active_formation))), 0x22d3ee, 1);
+            draw_text(&mut self.fb, fw, fh, ir.x + 6, ir.y + 30, &clip("RMB-DRAG:LINE | T:FORM | CTRL+1-0".to_string()), 0x94a3b8, 1);
+            draw_text(&mut self.fb, fw, fh, ir.x + 6, ir.y + 42, &clip("U:DROP Y:DROP@ L:BOARD Z:REV".to_string()), 0xfacc15, 1);
+        }
+
+        // Box 2: 11-Card Responsive Tactical Deck (6x2 grid: 11 units incl. APC + 12th slot Formation selector!)
+        let dr = lay.deck_rect;
+        self.fill_rect(dr.x, dr.y, dr.w, dr.h, 0x0a0e16);
+        self.stroke_rect(dr.x, dr.y, dr.w, dr.h, 0x253247);
+        for (idx, def) in UNIT_DEFS.iter().enumerate() {
+            if idx >= lay.deck_btns.len() { break; }
+            let r = lay.deck_btns[idx];
+            let active = matches!(self.ability_mode, AbilityMode::Spawn(u) if u == idx as u8);
+            let hover = r.contains(self.mouse_fb_x, self.mouse_fb_y);
+            self.fill_rect(r.x, r.y, r.w, r.h, if active { 0x262008 } else if hover { 0x162133 } else { 0x0e1420 });
+            self.stroke_rect(r.x, r.y, r.w, r.h, if active { 0xfacc15 } else if hover { 0x22d3ee } else { 0x223044 });
+            // Forward deploy tier corner stripe (emerald=Recon, orange=Infiltrator)
+            if def.deploy_tier == DEPLOY_RECON {
+                self.fill_rect(r.x + 1, r.y + 1, 2, r.h - 2, 0x4ade80);
+            } else if def.deploy_tier == DEPLOY_INFILTRATE {
+                self.fill_rect(r.x + 1, r.y + 1, 2, r.h - 2, 0xfb923c);
+            }
+            let fkey = match idx {
+                0..=8 => format!("F{}", idx + 1),
+                9 => "F10".to_string(),
+                _ => "F12".to_string(),
+            };
+            let title = if r.w >= 86 {
+                format!("[{}]{}", fkey, def.code)
+            } else {
+                format!("{}{}", fkey, def.code)
+            };
+            draw_text(&mut self.fb, fw, fh, r.x + 4, r.y + 3, &title, def.accent_rgb, 1);
+            let cost_s = format!("{}", def.cost);
+            let cost_x = r.x + r.w - (cost_s.len() as i32) * 6 - 3;
+            draw_text(&mut self.fb, fw, fh, cost_x, r.y + 3, &cost_s, 0xfacc15, 1);
+            let sub_max = ((r.w - 8) / 6).max(6) as usize;
+            let sub = if def.role.len() > sub_max { &def.role[..sub_max] } else { def.role };
+            draw_text(&mut self.fb, fw, fh, r.x + 4, r.y + 14, sub, 0x7c8ea6, 1);
+        }
+        // 12th slot: Clickable Squad Formation Mode Cycle Card ([T] FORM: KEEP/LINE/WEDGE/COL/SPREAD)
+        {
+            let fr = lay.btn_formation;
+            let hover = fr.contains(self.mouse_fb_x, self.mouse_fb_y);
+            self.fill_rect(fr.x, fr.y, fr.w, fr.h, if hover { 0x123044 } else { 0x0d1b29 });
+            self.stroke_rect(fr.x, fr.y, fr.w, fr.h, if hover { 0x67e8f9 } else { 0x22d3ee });
+            draw_text(&mut self.fb, fw, fh, fr.x + 4, fr.y + 3, "[T] FORM", 0xfacc15, 1);
+            let flbl = format!("MODE:{}", formation_label(self.active_formation));
+            let fmax = ((fr.w - 8) / 6).max(6) as usize;
+            let ftxt = if flbl.len() > fmax { formation_label(self.active_formation) } else { &flbl };
+            draw_text(&mut self.fb, fw, fh, fr.x + 4, fr.y + 14, ftxt, 0x4ade80, 1);
+        }
+
+        // Box 3: Conflict-Free Quick Controls Reference (clickable -> opens full [KEYS] overlay!)
+        let cr = lay.controls_rect;
+        if cr.w > 0 {
+            let hov = cr.contains(self.mouse_fb_x, self.mouse_fb_y);
+            self.fill_rect(cr.x, cr.y, cr.w, cr.h, if hov { 0x111a28 } else { 0x0a0e16 });
+            self.stroke_rect(cr.x, cr.y, cr.w, cr.h, if hov { 0xfacc15 } else { 0x253247 });
+            draw_text(&mut self.fb, fw, fh, cr.x + 6, cr.y + 5,  "1-0:GRPS CTRL:SET", 0x67e8f9, 1);
+            draw_text(&mut self.fb, fw, fh, cr.x + 6, cr.y + 17, "RMB-DRAG:FORM [T]", 0xdce6f2, 1);
+            draw_text(&mut self.fb, fw, fh, cr.x + 6, cr.y + 29, "U:DRP Y:AT L:BRD", 0x34d399, 1);
+            draw_text(&mut self.fb, fw, fh, cr.x + 6, cr.y + 41, "Q:AMV Z:REV E:EV", 0xdce6f2, 1);
+            draw_text(&mut self.fb, fw, fh, cr.x + 6, cr.y + 53, "[K] ALL KEYS [V]", 0xfacc15, 1);
+        }
+
+        // Box 4: Interactive Elevation-Shaded Minimap (precomputed X-LUT + SWAR blending!)
+        let mr = lay.minimap_rect;
+        self.fill_rect(mr.x, mr.y, mr.w, mr.h, 0x070a0f);
+        let mut zcols = [0x94a3b8u32; NUM_SECTORS];
+        for k in 0..NUM_SECTORS {
+            zcols[k] = if s.sec_contested[k] != 0 {
+                0xe2e8f0
+            } else if s.sec_owner[k] == 0 {
+                0x22d3ee
+            } else if s.sec_owner[k] == 1 {
+                0xf87171
+            } else {
+                0x94a3b8
+            };
+        }
+        let mw = (mr.w.max(0) as usize).min(256);
+        let mut x_tx = [0usize; 256];
+        let mut x_ax0 = [0usize; 256];
+        let mut x_ax1 = [0usize; 256];
+        let mut x_ta = [0.0f32; 256];
+        let inv_mw_aoc = (AOC_W as f32) / (mr.w.max(1) as f32);
+        for px in 0..mw {
+            x_tx[px] = (((px as i32) * MAP_W as i32) / mr.w).clamp(0, MAP_W as i32 - 1) as usize;
+            let afx = (((px as f32) + 0.5) * inv_mw_aoc - 0.5).clamp(0.0, (AOC_W - 1) as f32);
+            let ax0 = afx.floor() as usize;
+            x_ax0[px] = ax0;
+            x_ax1[px] = (ax0 + 1).min(AOC_W - 1);
+            x_ta[px] = afx - (ax0 as f32);
+        }
+        let inv_mh_aoc = (AOC_H as f32) / (mr.h.max(1) as f32);
+        for py in 0..mr.h {
+            let ty = ((py * MAP_H as i32) / mr.h).clamp(0, MAP_H as i32 - 1) as usize;
+            let afy = (((py as f32) + 0.5) * inv_mh_aoc - 0.5).clamp(0.0, (AOC_H - 1) as f32);
+            let ay0 = afy.floor() as usize;
+            let ay1 = (ay0 + 1).min(AOC_H - 1);
+            let ty_a = afy - (ay0 as f32);
+            let ity_a = 1.0 - ty_a;
+            let aoc_r0 = ay0 * AOC_W;
+            let aoc_r1 = ay1 * AOC_W;
+            let map_row = ty * MAP_W;
+            let drow = ((mr.y + py) as usize) * fw + (mr.x as usize);
+            let dst_row = &mut self.fb[drow..(drow + mw)];
+            for px in 0..mw {
+                let tx = x_tx[px];
+                let ax0 = x_ax0[px];
+                let ax1 = x_ax1[px];
+                let tx_a = x_ta[px];
+                let idx = map_row + tx;
+                let mut col = self.mini_cache[idx];
+                let z = s.tile_zone[idx];
+                if z >= 0 && (z as usize) < NUM_SECTORS {
+                    let zk = z as usize;
+                    let on_z_edge = (tx > 0 && s.tile_zone[idx - 1] != z)
+                        || (tx + 1 < MAP_W && s.tile_zone[idx + 1] != z)
+                        || (ty > 0 && s.tile_zone[idx - MAP_W] != z)
+                        || (ty + 1 < MAP_H && s.tile_zone[idx + MAP_W] != z);
+                    let is_split = s.sec_contested[zk] != 0
+                        || (s.sec_owner[zk] == -1 && (s.sec_force_blue[zk] > 0 || s.sec_force_red[zk] > 0));
+                    if is_split {
+                        let a00 = s.aoc_val[aoc_r0 + ax0] as f32;
+                        let a10 = s.aoc_val[aoc_r0 + ax1] as f32;
+                        let a01 = s.aoc_val[aoc_r1 + ax0] as f32;
+                        let a11 = s.aoc_val[aoc_r1 + ax1] as f32;
+                        let av = (a00 + (a10 - a00) * tx_a) * ity_a + (a01 + (a11 - a01) * tx_a) * ty_a;
+                        let is_hot_px = a00.max(a10).max(a01).max(a11) >= 16.0
+                            && a00.min(a10).min(a01).min(a11) <= -16.0
+                            && av.abs() < 24.0;
+                        let zc = if is_hot_px {
+                            0xe2e8f0
+                        } else if av >= 12.0 {
+                            0x22d3ee
+                        } else if av <= -12.0 && (!self.fog_of_war || self.fog_vis[idx] > 0) {
+                            0xf87171
+                        } else {
+                            0x94a3b8
+                        };
+                        col = blend_alpha(col, zc, if on_z_edge { 215 } else if is_hot_px { 195 } else { 52 });
+                    } else {
+                        col = blend_alpha(col, zcols[zk], if on_z_edge { 210 } else { 36 });
+                    }
+                }
+                if self.fog_of_war {
+                    let vis = self.fog_blur[idx] as u32;
+                    if vis < 252 {
+                        let inv = 256 - vis;
+                        let rb = (((col & 0x00FF_00FF) * vis + 0x0004_0012 * inv) >> 8) & 0x00FF_00FF;
+                        let g = (((col & 0x0000_FF00) * vis + 0x0000_0800 * inv) >> 8) & 0x0000_FF00;
+                        col = rb | g;
+                    }
+                }
+                dst_row[px] = col;
+            }
+        }
+        for i in 0..MAX_UNITS {
+            if s.u_active[i] == 0 || s.u_state[i] == STATE_EMBARKED { continue; }
+            if self.fog_of_war && s.u_team[i] == 1 && (s.u_spotted[i] & 1) == 0 { continue; }
+            let mx = mr.x + ((s.u_x[i] >> FP_SHIFT) * mr.w) / WORLD_W_PX;
+            let my = mr.y + ((s.u_y[i] >> FP_SHIFT) * mr.h) / WORLD_H_PX;
+            let col = if s.u_team[i] == 0 { 0x38bdf8 } else { 0xf87171 };
+            self.fill_rect(mx - 1, my - 1, 2, 2, col);
+        }
+        let (cwx, cwy) = self.fb_to_world(lay.view_w / 2, lay.map_y0 + lay.view_h / 2);
+        let cmx = mr.x + (cwx * mr.w) / WORLD_W_PX;
+        let cmy = mr.y + (cwy * mr.h) / WORLD_H_PX;
+        let bw = (((lay.view_w as f32) / (ISO_W as f32 * self.zoom)) * (mr.w as f32)).clamp(10.0, mr.w as f32) as i32;
+        let bh = (((lay.view_h as f32) / (ISO_H as f32 * self.zoom)) * (mr.h as f32)).clamp(7.0, mr.h as f32) as i32;
+        self.stroke_rect((cmx - bw / 2).clamp(mr.x, mr.x + mr.w - bw), (cmy - bh / 2).clamp(mr.y, mr.y + mr.h - bh), bw, bh, 0xfacc15);
+        self.stroke_rect(mr.x, mr.y, mr.w, mr.h, 0x253247);
+    }
+
+    fn draw_launch_overlay(&mut self) {
+        let lay = self.layout;
+        let fw = self.fb_w;
+        let fh = self.fb_h;
+        self.fill_rect_alpha(0, lay.map_y0, fw as i32, lay.view_h, 0x05080e, 200);
+        let card = lay.launch_card;
+        self.fill_rect(card.x, card.y, card.w, card.h, 0x0d1422);
+        self.stroke_rect(card.x, card.y, card.w, card.h, 0x22d3ee);
+        self.stroke_rect(card.x + 2, card.y + 2, card.w - 4, card.h - 4, 0x164e63);
+
+        draw_text_shadow(&mut self.fb, fw, fh, card.x + 20, card.y + 16, "NEON ORDER // STRATEGIC RTS", 0x22d3ee, 2);
+        self.draw_button(lay.launch_btn_keys, "KEYS [K]", self.show_keys_overlay, 0xfacc15);
+        self.draw_button(lay.launch_btn_video, "DISPLAY [V]", false, 0x38bdf8);
+        draw_text(&mut self.fb, fw, fh, card.x + 20, card.y + 40, "240X240 WARNO-SCALE 3-LANE MAPS | SMOOTH ZOOM & NATIVE RESOLUTION", 0x94a3b8, 1);
+        draw_text(&mut self.fb, fw, fh, card.x + 20, card.y + 54, "SELECT THEATER OF OPERATIONS:", 0xfacc15, 1);
+
+        for (idx, m) in MAPS.iter().enumerate() {
+            let r = lay.launch_map_tabs[idx];
+            let active = self.selected_map_id == idx as i32;
+            let hover = r.contains(self.mouse_fb_x, self.mouse_fb_y);
+            self.fill_rect(r.x, r.y, r.w, r.h, if active { 0x123045 } else if hover { 0x162234 } else { 0x0a101b });
+            self.stroke_rect(r.x, r.y, r.w, r.h, if active { 0x22d3ee } else if hover { 0x67e8f9 } else { 0x26354d });
+            draw_text_centered(&mut self.fb, fw, fh, r.x + r.w / 2, r.y + 6, m.code, if active { 0x22d3ee } else { 0xdce6f2 }, 1);
+            let tag = match idx { 0 => "3-LANE COMBINED ARMS", 1 => "URBAN RIVER WARFARE", _ => "AIRFIELD ARMOR & MESA" };
+            draw_text_centered(&mut self.fb, fw, fh, r.x + r.w / 2, r.y + 19, tag, 0x7c8ea6, 1);
+        }
+
+        let cards = [
+            ("GUIDED COMBINED-ARMS OP",    "1. OP FULDA SPRAWL",          "DRONE RECON, RIDGE VAULT [J],",   "PHASE [P], APC/IFV DROPS, CAP +2"),
+            ("LIVE 3-LANE AI VS AI",       "2. AUTO-DEMO THEATER",        "WATCH AEGIS VS IRON CLASH ACROSS", "ALL 5 SECTORS OR SCRUB REPLAYS!"),
+            ("PRE-BATTLE DEPLOY SETUP",    "3. CONQUEST SKIRMISH [DEPLOY]", "BELTS (MAIN/RECON/INFIL) + DRAG",  "FORMATIONS, APC DROPS, SPACE=GO!"),
+            ("WARNO-SCALE BENCHMARK",      "4. MEGA-BATTLE (300+)",       "300+ UNITS PUSHING ALL 3 LANES",  "+ 64-VOICE LOCK-FREE SPATIAL AUDIO"),
+        ];
+        for (i, (tag, title, d1, d2)) in cards.iter().enumerate() {
+            let r = lay.launch_modes[i];
+            let hover = r.contains(self.mouse_fb_x, self.mouse_fb_y);
+            let is_deploy_card = i == 2;
+            self.fill_rect(r.x, r.y, r.w, r.h, if hover { 0x132638 } else if is_deploy_card { 0x091915 } else { 0x0a101b });
+            self.stroke_rect(r.x, r.y, r.w, r.h, if hover { 0x22d3ee } else if is_deploy_card { 0x4ade80 } else { 0x26354d });
+            draw_text(&mut self.fb, fw, fh, r.x + 10, r.y + 8, tag, if is_deploy_card { 0x4ade80 } else { 0xfacc15 }, 1);
+            draw_text_shadow(&mut self.fb, fw, fh, r.x + 10, r.y + 22, title, 0xffffff, 1);
+            if r.h >= 72 {
+                draw_text(&mut self.fb, fw, fh, r.x + 10, r.y + 40, d1, 0x94a3b8, 1);
+                draw_text(&mut self.fb, fw, fh, r.x + 10, r.y + 52, d2, 0x94a3b8, 1);
+            }
+        }
+
+        let sel_sub = MAPS[(self.selected_map_id as usize) % NUM_MAPS].subtitle;
+        draw_text_centered(&mut self.fb, fw, fh, card.x + card.w / 2, card.y + card.h - 32, sel_sub, 0x67e8f9, 1);
+        draw_text_centered(&mut self.fb, fw, fh, card.x + card.w / 2, card.y + card.h - 18, "CTRL+1-0:SQUAD GRPS | RMB-DRAG:FORMATIONS | [K] KEYS | [V] VIDEO", 0x4ade80, 1);
+    }
+
+    fn draw_keys_overlay(&mut self) {
+        let lay = self.layout;
+        let fw = self.fb_w;
+        let fh = self.fb_h;
+        self.fill_rect_alpha(0, lay.map_y0, fw as i32, lay.view_h, 0x04070d, 215);
+        let c = lay.keys_card;
+        self.fill_rect(c.x, c.y, c.w, c.h, 0x0c1322);
+        self.stroke_rect(c.x, c.y, c.w, c.h, 0xfacc15);
+        self.stroke_rect(c.x + 2, c.y + 2, c.w - 4, c.h - 4, 0x3b3010);
+
+        draw_text_shadow(&mut self.fb, fw, fh, c.x + 18, c.y + 12, "NEON ORDER // TACTICAL KEYBOARD & MOUSE COMMANDS", 0xfacc15, 1);
+        self.fill_rect(c.x + 16, c.y + 25, c.w - 32, 1, 0x253247);
+
+        let col_l = c.x + 18;
+        let col_r = c.x + c.w / 2 + 6;
+        let key_col_w = 82;
+        let max_ch = (((c.w / 2) - 24 - key_col_w) / 6).max(16) as usize;
+        let clip_s = |s: &'static str| if s.len() > max_ch { &s[..max_ch] } else { s };
+        let row_step = if c.h >= 340 { 14 } else { 12 };
+
+        // Left Column: Squad Groups + Movement & Formations
+        let mut y = c.y + 34;
+        draw_text(&mut self.fb, fw, fh, col_l, y, "SQUAD CONTROL GROUPS & SELECTION", 0x22d3ee, 1);
+        y += 14;
+        for (k, d) in [
+            ("1-9, 0",       "SELECT GROUP (2X TAP = CENTER CAM)"),
+            ("CTRL + 1-0",   "ASSIGN SELECTED SQUADS TO GROUP"),
+            ("SHIFT + 1-0",  "ADD SELECTED SQUADS INTO GROUP"),
+            ("LMB / DRAG",   "SELECT / BOX (2X = ALL SAME TYPE)"),
+        ] {
+            draw_text(&mut self.fb, fw, fh, col_l, y, k, 0xfacc15, 1);
+            draw_text(&mut self.fb, fw, fh, col_l + key_col_w, y, clip_s(d), 0xdce6f2, 1);
+            y += row_step;
+        }
+
+        y += 10;
+        draw_text(&mut self.fb, fw, fh, col_l, y, "MOVEMENT, FORMATIONS & DEPLOY", 0x4ade80, 1);
+        y += 14;
+        for (k, d) in [
+            ("RMB / DRAG",   "MOVE / DRAG FORMATION FACING LINE"),
+            ("T",            "CYCLE FORM (KEEP/LINE/WEDGE/COL/SPRD)"),
+            ("Q",            "ATTACK-MOVE (ENGAGE ON SIGHT)"),
+            ("Z",            "REVERSE MOVE (HOLD W/ RMB OR TOGGLE)"),
+            ("X",            "STOP / HALT SELECTED SQUADS"),
+            ("DEPLOY RMB",   "INSTANT PLACE IN LEGAL BELT (SHIFT=Q)"),
+            ("SPACE",        "LAUNCH BATTLE (DEPLOY) / PAUSE"),
+        ] {
+            draw_text(&mut self.fb, fw, fh, col_l, y, k, 0xfacc15, 1);
+            draw_text(&mut self.fb, fw, fh, col_l + key_col_w, y, clip_s(d), 0xdce6f2, 1);
+            y += row_step;
+        }
+
+        // Right Column: Transports + Units/Abilities + Camera
+        let mut yr = c.y + 34;
+        draw_text(&mut self.fb, fw, fh, col_r, yr, "WARNO TRANSPORTS & BUILDINGS", 0x34d399, 1);
+        yr += 14;
+        for (k, d) in [
+            ("U",            "UNLOAD SELECTED IFV/APC IMMEDIATELY"),
+            ("Y",            "UNLOAD AT POS OR GARRISON BUILDING!"),
+            ("L / RMB APC",  "BOARD INFANTRY INTO IFV OR APC"),
+            ("RMB BLDG",     "GARRISON INF / DEMOLISH (ALT=FORCE)"),
+            ("E",            "EVACUATE GARRISONED SQUADS"),
+        ] {
+            draw_text(&mut self.fb, fw, fh, col_r, yr, k, 0xfacc15, 1);
+            draw_text(&mut self.fb, fw, fh, col_r + key_col_w, yr, clip_s(d), 0xdce6f2, 1);
+            yr += row_step;
+        }
+
+        yr += 10;
+        draw_text(&mut self.fb, fw, fh, col_r, yr, "DECK, ABILITIES & CAMERA", 0xa78bfa, 1);
+        yr += 14;
+        for (k, d) in [
+            ("ALT+1-0/F1-10","BUY & DEPLOY UNIT (F12 / DECK = APC)"),
+            ("G / J / P",    "SMOKE / JETPACK VAULT / PHASE BLINK"),
+            ("C (HOLD)",     "3D LINE OF SIGHT & RANGE RAYCASTER"),
+            ("F / R",        "FOG OF WAR TOGGLE / ACID RAIN FX"),
+            ("WASD / MMB",   "PAN CAMERA | WHEEL: SMOOTH ZOOM"),
+            ("HOME / F11",   "CENTER MAP / BORDERLESS FULLSCREEN"),
+            ("K / V / M",    "KEYS OVERLAY / DISPLAY / MUSIC"),
+        ] {
+            draw_text(&mut self.fb, fw, fh, col_r, yr, k, 0xfacc15, 1);
+            draw_text(&mut self.fb, fw, fh, col_r + key_col_w, yr, clip_s(d), 0xdce6f2, 1);
+            yr += row_step;
+        }
+
+        // Bottom Deploy Belts & Transport Legend Strip
+        if c.h >= 320 {
+            let ly = c.y + c.h - 62;
+            self.fill_rect(c.x + 16, ly - 6, c.w - 32, 1, 0x1e293b);
+            draw_text_centered(
+                &mut self.fb, fw, fh, c.x + c.w / 2, ly,
+                "DEPLOY BELTS: MAIN 22% (CYAN) | RECON 36% SNP/UAV (GREEN) | INFIL 43% JMP/PHS (ORANGE)",
+                0x67e8f9, 1,
+            );
+        }
+
+        self.fill_rect(c.x + 16, c.y + c.h - 42, c.w - 32, 1, 0x253247);
+        self.draw_button(lay.keys_close_btn, "CLOSE [K / ESC]", true, 0xfacc15);
+    }
+
+    fn draw_endgame_overlay(&mut self, s: &SimState) {
+        let lay = self.layout;
+        let fw = self.fb_w;
+        let fh = self.fb_h;
+        self.fill_rect_alpha(0, lay.map_y0, fw as i32, lay.view_h, 0x04070d, 212);
+
+        let c = lay.end_card;
+        let blue_won = s.winner == 0;
+        let border_col = if blue_won { 0x22d3ee } else { 0xf87171 };
+        let inner_col  = if blue_won { 0x164e63 } else { 0x7f1d1d };
+        let title_col  = if blue_won { 0xfacc15 } else { 0xf87171 };
+
+        self.fill_rect(c.x, c.y, c.w, c.h, 0x0b1220);
+        self.stroke_rect(c.x, c.y, c.w, c.h, border_col);
+        self.stroke_rect(c.x + 2, c.y + 2, c.w - 4, c.h - 4, inner_col);
+        self.fill_rect(c.x + 3, c.y + 3, c.w - 6, 4, border_col);
+
+        let banner = if blue_won { "AEGIS VICTORY" } else { "IRON SYNDICATE VICTORY" };
+        let sub_hdr = if blue_won {
+            "AEGIS VICTORY // CONQUEST COMPLETE"
+        } else {
+            "IRON SYNDICATE VICTORY // DEFEAT"
+        };
+        let win_idx = if blue_won { 0 } else { 1 };
+        let reason = if s.score[win_idx] >= CONQUEST_WIN_VP {
+            "CONQUEST SCORE LIMIT REACHED"
+        } else {
+            "ALL ENEMY COMMAND UNITS ELIMINATED"
+        };
+
+        draw_text_centered(&mut self.fb, fw, fh, c.x + c.w / 2, c.y + 16, banner, title_col, 2);
+        draw_text_centered(&mut self.fb, fw, fh, c.x + c.w / 2, c.y + 38, sub_hdr, border_col, 1);
+        draw_text_centered(&mut self.fb, fw, fh, c.x + c.w / 2, c.y + 52, reason, 0xcbd5e1, 1);
+        self.fill_rect(c.x + 20, c.y + 66, c.w - 40, 1, 0x253247);
+
+        // Final Conquest Score bars (Blue vs Red)
+        let bx = c.x + 24;
+        let bw = c.w - 48;
+        let b_lbl = format!("BLUE: {} / {}", s.score[0], CONQUEST_WIN_VP);
+        let r_lbl = format!("RED: {} / {}", s.score[1], CONQUEST_WIN_VP);
+        draw_text(&mut self.fb, fw, fh, bx, c.y + 76, &b_lbl, 0x38bdf8, 1);
+        draw_text(&mut self.fb, fw, fh, bx + bw - (r_lbl.len() as i32) * 6, c.y + 76, &r_lbl, 0xf87171, 1);
+
+        let half_w = (bw - 10) / 2;
+        let by = c.y + 88;
+        self.fill_rect(bx, by, half_w, 8, 0x111a2a);
+        self.stroke_rect(bx, by, half_w, 8, 0x1e3a5f);
+        let b_fill = (((s.score[0].max(0) as i64) * ((half_w - 2) as i64)) / (CONQUEST_WIN_VP as i64)).clamp(0, (half_w - 2) as i64) as i32;
+        if b_fill > 0 { self.fill_rect(bx + 1, by + 1, b_fill, 6, 0x22d3ee); }
+
+        let rx = bx + half_w + 10;
+        self.fill_rect(rx, by, half_w, 8, 0x111a2a);
+        self.stroke_rect(rx, by, half_w, 8, 0x5f1e2a);
+        let r_fill = (((s.score[1].max(0) as i64) * ((half_w - 2) as i64)) / (CONQUEST_WIN_VP as i64)).clamp(0, (half_w - 2) as i64) as i32;
+        if r_fill > 0 { self.fill_rect(rx + half_w - 1 - r_fill, by + 1, r_fill, 6, 0xf87171); }
+
+        // Battle Summary Stats Box (Sectors Held, Units Destroyed, Match Duration)
+        let mut b_secs = 0i32;
+        let mut r_secs = 0i32;
+        for k in 0..NUM_SECTORS {
+            if s.sec_owner[k] == 0 { b_secs += 1; }
+            else if s.sec_owner[k] == 1 { r_secs += 1; }
+        }
+        let total_sec = (s.tick / (TICK_RATE as i32)).max(0);
+        let mins = total_sec / 60;
+        let secs = total_sec % 60;
+
+        let sy = c.y + 108;
+        let sh = 64;
+        self.fill_rect(bx, sy, bw, sh, 0x080d17);
+        self.stroke_rect(bx, sy, bw, sh, 0x223044);
+
+        let col_w = bw / 3;
+        let c1 = bx + col_w / 2;
+        let c2 = bx + col_w + col_w / 2;
+        let c3 = bx + col_w * 2 + col_w / 2;
+        self.fill_rect(bx + col_w, sy + 8, 1, sh - 16, 0x1e293b);
+        self.fill_rect(bx + col_w * 2, sy + 8, 1, sh - 16, 0x1e293b);
+
+        draw_text_centered(&mut self.fb, fw, fh, c1, sy + 12, "SECTORS HELD", 0x94a3b8, 1);
+        draw_text_centered(&mut self.fb, fw, fh, c1, sy + 30, &format!("B:{}/5  R:{}/5", b_secs, r_secs), 0x67e8f9, 1);
+
+        draw_text_centered(&mut self.fb, fw, fh, c2, sy + 12, "UNITS DESTROYED", 0x94a3b8, 1);
+        draw_text_centered(&mut self.fb, fw, fh, c2, sy + 30, &format!("B:{}  R:{}", s.kills[0], s.kills[1]), 0xfacc15, 1);
+
+        draw_text_centered(&mut self.fb, fw, fh, c3, sy + 12, "MATCH DURATION", 0x94a3b8, 1);
+        draw_text_centered(&mut self.fb, fw, fh, c3, sy + 30, &format!("{:02}:{:02}", mins, secs), 0x4ade80, 1);
+
+        draw_text_centered(
+            &mut self.fb, fw, fh, c.x + c.w / 2, c.y + c.h - 54,
+            "ENTER: PLAY AGAIN  |  R: WATCH REPLAY  |  ESC: MAIN MENU",
+            0x94a3b8, 1,
+        );
+
+        self.draw_button(lay.btn_end_replay,  "WATCH REPLAY", false, 0xfacc15);
+        self.draw_button(lay.btn_end_rematch, "PLAY AGAIN",   true,  0x4ade80);
+        self.draw_button(lay.btn_end_menu,    "MAIN MENU",    false, 0x38bdf8);
+    }
+
+    fn draw_video_overlay(&mut self, display: &DisplaySettings) {
+        let lay = self.layout;
+        let fw = self.fb_w;
+        let fh = self.fb_h;
+        self.fill_rect_alpha(0, lay.map_y0, fw as i32, lay.view_h, 0x04070d, 215);
+        let c = lay.video_card;
+        self.fill_rect(c.x, c.y, c.w, c.h, 0x0d1524);
+        self.stroke_rect(c.x, c.y, c.w, c.h, 0x38bdf8);
+        self.stroke_rect(c.x + 2, c.y + 2, c.w - 4, c.h - 4, 0x164e63);
+
+        draw_text_shadow(&mut self.fb, fw, fh, c.x + 20, c.y + 14, "DISPLAY & RESOLUTION CONTROLS", 0x38bdf8, 1);
+        let (_, _, dw, dh) = display.present_rect(fw, fh);
+        let info = format!(
+            "WINDOW: {}X{}  ->  RENDER: {}X{}  ->  PRESENT: {}X{} (1:1 SQUARE PX)",
+            display.win_w, display.win_h, fw, fh, dw, dh
+        );
+        draw_text(&mut self.fb, fw, fh, c.x + 20, c.y + 32, &info, 0x4ade80, 1);
+        self.fill_rect(c.x + 20, c.y + 46, c.w - 40, 1, 0x1e293b);
+
+        draw_text(&mut self.fb, fw, fh, c.x + 20, c.y + 62, "INTERNAL RESOLUTION PRESET (AUTO FILLS ANY TILED OR ULTRAWIDE WINDOW):", 0xfacc15, 1);
+        for (i, &p) in ALL_RES_PRESETS.iter().enumerate() {
+            self.draw_button(lay.video_res_btns[i], p.label(), display.preset == p, 0x22d3ee);
+        }
+
+        draw_text(&mut self.fb, fw, fh, c.x + 20, c.y + 116, "PIXEL / UI SCALE (FOR AUTO NATIVE MODE & HIDPI DISPLAYS):", 0xfacc15, 1);
+        for (i, &ps) in ALL_PIXEL_SCALES.iter().enumerate() {
+            self.draw_button(lay.video_scale_btns[i], ps.label(), display.pixel_scale == ps, 0x4ade80);
+        }
+
+        draw_text(&mut self.fb, fw, fh, c.x + 20, c.y + 170, "SCALING FIT (ZERO STRETCH) | WINDOW MODE | CAMERA:", 0xfacc15, 1);
+        self.draw_button(lay.video_fit_btns[0], FitMode::AspectFit.label(), display.fit_mode == FitMode::AspectFit, 0x38bdf8);
+        self.draw_button(lay.video_fit_btns[1], FitMode::Integer.label(), display.fit_mode == FitMode::Integer, 0x38bdf8);
+        self.draw_button(lay.video_fullscreen_btn, if display.fullscreen { "FULL: ON" } else { "FULL [F11]" }, display.fullscreen, 0xfb923c);
+        self.draw_button(lay.video_edgepan_btn, if display.edge_pan { "EDGE PAN:ON" } else { "EDGE PAN:--" }, display.edge_pan, 0xa78bfa);
+
+        draw_text_centered(&mut self.fb, fw, fh, c.x + c.w / 2, c.y + c.h - 56, "TIP: USE WHEEL FOR SMOOTH CURSOR ZOOM, MMB DRAG OR WASD TO PAN, [HOME] TO CENTER", 0x94a3b8, 1);
+        self.draw_button(lay.video_close_btn, "APPLY & CLOSE [ESC]", true, 0x4ade80);
+    }
+
+    pub fn write_png(&self, path: &str) -> std::io::Result<()> {
+        write_rgb_png(path, self.fb_w, self.fb_h, &self.fb)
+    }
+}

@@ -1,0 +1,9 @@
+/target
+/assets/sprites
+/assets/concepts
+*.nor
+*.png
+*.ppm
+*.jpg
+.DS_Store
+*~

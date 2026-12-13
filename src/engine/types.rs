@@ -1,0 +1,553 @@
+// ============================================================================
+// NEON ORDER (Rust) — WARNO-Proportioned Map Scale, Elevation, Roster & Rules
+//
+// Scale Upgrade (directly from WARNO Map Scale & Pacing Research):
+//   - 128 x 80 tiles = 2,048 x 1,280 world px (3,328 x 1,760 isometric px,
+//     ~3x3 native C&C/D.O.R.F. screens — 4.44x playable area!)
+//   - 3-tier elevation heightmap (0 = Sunken Canal/Basin, 1 = Street, 2 = Ridge)
+//   - WARNO Golden Optics Law: Walkers spot covered infantry at ~105px (inside
+//     ambush range), while UAV/Snipers spot covered foes at 275-315px!
+//   - 5 layered Conquest Sectors (+1 home, +1 north, +2 center hub, +1 south, +1 enemy)
+//   - Paused Pre-Game Deployment Phase + Recon/Infiltrator Forward Deploy belts
+//   - Fixed non-snowballing 180 REQ/min income + CV-only sector capture!
+// ============================================================================
+
+use crate::engine::math::FP_SHIFT;
+
+pub const TICK_RATE: u32 = 20; // 20 Hz fixed simulation tick (50 ms)
+pub const TILE_PX: i32 = 16;
+pub const TILE_FP: i32 = TILE_PX << FP_SHIFT;
+
+// Strategic 240x240 Square WARNO 3x3-Scale Battlefield (3,840 x 3,840 world px — 2.68x area!
+// Projects to a true 2:1 widescreen landscape isometric diamond filling 16:9 displays!)
+pub const MAP_W: usize = 240; // 240 * 16 = 3840 world px
+pub const MAP_H: usize = 240; // 240 * 16 = 3840 world px
+pub const MAP_TILES: usize = MAP_W * MAP_H; // 57,600 tiles (< 65535 -> u16 flow indices!)
+pub const WORLD_W_PX: i32 = (MAP_W as i32) * TILE_PX;
+pub const WORLD_H_PX: i32 = (MAP_H as i32) * TILE_PX;
+pub const WORLD_W_FP: i32 = WORLD_W_PX << FP_SHIFT;
+pub const WORLD_H_FP: i32 = WORLD_H_PX << FP_SHIFT;
+
+// Fixed zero-allocation capacities
+pub const MAX_UNITS: usize = 512;
+pub const MAX_PROJ: usize = 1024;
+pub const MAX_SMOKES: usize = 64;
+pub const MAX_FIRES: usize = 64;
+pub const MAX_WRECKS: usize = 64;
+pub const MAX_BUILDINGS: usize = 480; // divisible by 4 -> sprawling asymmetric cities, villages & airbases!
+pub const BLDG_NONE: u16 = 0xFFFF;
+pub const BLDG_VARIANT_COUNT: usize = 8;
+pub const MAX_EVENTS: usize = 160;
+pub const NUM_SECTORS: usize = 5;
+pub const NUM_MAPS: usize = 3;
+
+// Building Height Tiers (Stories -> Weapon Range Bonus, Optics Bonus, Accuracy Bonus, Roof Z)
+//   stories = 1: Low Bunker / Hangar / Warehouse / Bio-Dome (1-2F) -> +12% range, +10% optics
+//   stories = 2: Mid Hab-Block / Tenement / Foundry (3-4F)         -> +24% range, +18% optics
+//   stories = 3: Tall Arcology Spire / Commercial Tower (5F+)      -> +38% range, +28% optics
+pub const BLDG_RANGE_PCT: [i32; 4] = [100, 112, 124, 138];
+pub const BLDG_OPTICS_PCT: [i32; 4] = [100, 110, 118, 128];
+pub const BLDG_ACC_ADD: [i32; 4] = [0, 8, 12, 15];
+pub const BLDG_ROOF_Z_PX: [i32; 4] = [0, 20, 34, 52];
+pub const BLDG_TIER_NAME: [&str; 4] = ["OPEN", "LOW BLDG [1-2F]", "MID BLOCK [3-4F]", "TALL SPIRE [5F+]"];
+
+// Architectural building archetype indices (for lived-in urban, industrial & hydroponic districts!)
+pub const BVAR_ARCOLOGY: u8 = 0;   // Cyber-Arcology Megablock (cyan neon)
+pub const BVAR_FACTORY: u8 = 1;    // Industrial Factory / Foundry Hall (smokestacks + hazard)
+pub const BVAR_COMMERCIAL: u8 = 2; // Downtown Neon Commercial Tower (magenta signage)
+pub const BVAR_HYDROPONIC: u8 = 3; // Futuristic Hydroponic Bio-Dome (UV-magenta & emerald glass)
+pub const BVAR_RELAY: u8 = 4;      // Comms / Radar Relay Complex
+pub const BVAR_TENEMENT: u8 = 5;   // Lived-In Town Residential Block (warm amber windows)
+pub const BVAR_SILO: u8 = 6;       // Industrial Refinery Storage Silo / Tanks
+pub const BVAR_HANGAR: u8 = 7;     // Civic Transit Hub / Armored Hangar
+
+// Spatial Hash Grid (8x8 tiles = 128x128 px per cell -> 30x30 = 900 cells!)
+pub const GRID_SHIFT: i32 = 7 + FP_SHIFT;
+pub const GRID_W: usize = MAP_W >> 3; // 30
+pub const GRID_H: usize = MAP_H >> 3; // 30
+pub const GRID_CELLS: usize = GRID_W * GRID_H; // 900
+
+// Dynamic WARNO / SD2 Area-of-Control (AoC) & Shifting Frontline Grid
+// (4x4 tiles = 64x64 px per cell -> 60x60 = 3,600 cells; 7,200 bytes in SimState!)
+pub const AOC_TILE_SHIFT: i32 = 2; // 4 tiles per AoC cell
+pub const AOC_W: usize = MAP_W >> 2; // 60
+pub const AOC_H: usize = MAP_H >> 2; // 60
+pub const AOC_CELLS: usize = AOC_W * AOC_H; // 3,600
+pub const ZONE_RING_TILES: i32 = 14; // Surrounding/encirclement pressure ring around each Control Area!
+
+// Match phases & Conquest Victory constants (WARNO anti-snowball pacing!)
+pub const PHASE_DEPLOY: i32 = 0;
+pub const PHASE_BATTLE: i32 = 1;
+pub const CONQUEST_WIN_VP: i32 = 2000;
+pub const INCOME_PULSE_TICKS: i32 = 200; // every 10 s -> +30 REQ = fixed 180 REQ/min!
+pub const INCOME_PULSE_REQ: i32 = 30;
+pub const MAX_REQ_BANK: i32 = 2000;
+
+// Terrain types (WARNO Terrains.ndf + D.O.R.F. Industrial / Airfield / Ramp!)
+pub const TERRAIN_OPEN: u8 = 0;        // Open Concrete / Plazas
+pub const TERRAIN_ROAD: u8 = 1;        // Mag-Street Highway (fast road speed!)
+pub const TERRAIN_LIGHT_COVER: u8 = 2; // Sprawl Cover / Crates (65% dmg, 3x stealth)
+pub const TERRAIN_DENSE_COVER: u8 = 3; // Conduit Jungle (60% dmg, 3x stealth, blocks veh & LOS)
+pub const TERRAIN_BUILDING: u8 = 4;    // Hab-Block Garrison (50% dmg, 3x stealth, blocks LOS, destructible)
+pub const TERRAIN_RUIN: u8 = 5;        // Collapsed Ruins (55% dmg, 2.5x stealth, blocks veh)
+pub const TERRAIN_WATER: u8 = 6;       // Deep River / Coolant Canal (Mech Walkers wade @ 42%; blocks inf & wheeled!)
+pub const TERRAIN_WALL: u8 = 7;        // Arcology Blast Wall (impassable LOS wall; Jetpack/Phase bypass!)
+pub const TERRAIN_RAMP: u8 = 8;        // Sloped Concrete Ramp / Hill Pass (bridges elevation levels cleanly!)
+pub const TERRAIN_TARMAC: u8 = 9;      // Airfield Runway / Industrial Apron (fast wheeled/mech, 0% cover!)
+pub const TERRAIN_HYDRO_FARM: u8 = 10; // Futuristic Hydroponic Grow-Beds (muddy furrows slow wheels!)
+pub const TERRAIN_INDUSTRIAL: u8 = 11; // Heavy Industrial Foundry Deck / Grating (fast armor, light cover)
+pub const TERRAIN_PLAZA: u8 = 12;      // Civic Arcology Promenade / Town Pavers (fast infantry & transit!)
+pub const TERRAIN_FORD: u8 = 13;       // Shallow Rocky River Ford (ALL ground units can cross, slow & exposed!)
+pub const TERRAIN_WRECK: u8 = 14;      // Destroyed Vehicle Hulk (blocks vehicles/mechs, tactical cover for infantry!)
+
+pub const TERRAIN_COUNT: usize = 15;
+
+#[derive(Clone, Copy)]
+pub struct TerrainProps {
+    pub name: &'static str,
+    pub blocks_inf: bool,
+    pub blocks_veh: bool,
+    pub blocks_walker: bool,
+    pub blocks_vision: bool,
+    pub optical_height: u8, // added to tile_elev for 3D LOS checks!
+    pub conceal_mul10: i32, // 10=1.0x, 25=2.5x, 30=3.0x
+    pub inf_dmg_pct: i32,   // 50=50% damage taken (50% cover reduction)
+    pub speed_inf_pct: i32, // Foot Infantry speed %
+    pub speed_wlk_pct: i32, // Mech Walker (Bipedal Strider) speed %
+    pub speed_whl_pct: i32, // Wheeled Armor & Supply (6x6 IFV / Mule) speed %
+    pub flammability_pct: i32,
+}
+
+pub const TERRAIN_PROPS: [TerrainProps; TERRAIN_COUNT] = [
+    TerrainProps { name: "OPEN MEADOW",         blocks_inf: false, blocks_veh: false, blocks_walker: false, blocks_vision: false, optical_height: 0, conceal_mul10: 10, inf_dmg_pct: 100, speed_inf_pct: 95,  speed_wlk_pct: 92,  speed_whl_pct: 82,  flammability_pct: 15 },
+    TerrainProps { name: "MAG-HIGHWAY",         blocks_inf: false, blocks_veh: false, blocks_walker: false, blocks_vision: false, optical_height: 0, conceal_mul10: 10, inf_dmg_pct: 100, speed_inf_pct: 120, speed_wlk_pct: 125, speed_whl_pct: 175, flammability_pct: 0  },
+    TerrainProps { name: "LIGHT WOODS",         blocks_inf: false, blocks_veh: false, blocks_walker: false, blocks_vision: false, optical_height: 0, conceal_mul10: 30, inf_dmg_pct: 65,  speed_inf_pct: 76,  speed_wlk_pct: 64,  speed_whl_pct: 40,  flammability_pct: 60 },
+    TerrainProps { name: "DENSE FOREST",        blocks_inf: false, blocks_veh: true,  blocks_walker: true,  blocks_vision: true,  optical_height: 1, conceal_mul10: 30, inf_dmg_pct: 60,  speed_inf_pct: 60,  speed_wlk_pct: 0,   speed_whl_pct: 0,   flammability_pct: 80 },
+    TerrainProps { name: "HAB-BLOCK (GARRISON)",blocks_inf: true,  blocks_veh: true,  blocks_walker: true,  blocks_vision: true,  optical_height: 2, conceal_mul10: 30, inf_dmg_pct: 45,  speed_inf_pct: 50,  speed_wlk_pct: 0,   speed_whl_pct: 0,   flammability_pct: 25 },
+    TerrainProps { name: "COLLAPSED RUINS",     blocks_inf: false, blocks_veh: true,  blocks_walker: true,  blocks_vision: false, optical_height: 0, conceal_mul10: 25, inf_dmg_pct: 55,  speed_inf_pct: 55,  speed_wlk_pct: 0,   speed_whl_pct: 0,   flammability_pct: 20 },
+    TerrainProps { name: "DEEP RIVER",          blocks_inf: true,  blocks_veh: true,  blocks_walker: false, blocks_vision: false, optical_height: 0, conceal_mul10: 10, inf_dmg_pct: 100, speed_inf_pct: 0,   speed_wlk_pct: 42,  speed_whl_pct: 0,   flammability_pct: 0  },
+    TerrainProps { name: "ARCOLOGY BLAST WALL", blocks_inf: true,  blocks_veh: true,  blocks_walker: true,  blocks_vision: true,  optical_height: 2, conceal_mul10: 10, inf_dmg_pct: 100, speed_inf_pct: 0,   speed_wlk_pct: 0,   speed_whl_pct: 0,   flammability_pct: 0  },
+    TerrainProps { name: "HILL PASS / RAMP",    blocks_inf: false, blocks_veh: false, blocks_walker: false, blocks_vision: false, optical_height: 0, conceal_mul10: 10, inf_dmg_pct: 100, speed_inf_pct: 100, speed_wlk_pct: 105, speed_whl_pct: 125, flammability_pct: 0  },
+    TerrainProps { name: "AIRFIELD TARMAC",     blocks_inf: false, blocks_veh: false, blocks_walker: false, blocks_vision: false, optical_height: 0, conceal_mul10: 10, inf_dmg_pct: 105, speed_inf_pct: 110, speed_wlk_pct: 120, speed_whl_pct: 155, flammability_pct: 0  },
+    TerrainProps { name: "HYDROPONIC FARM",     blocks_inf: false, blocks_veh: false, blocks_walker: false, blocks_vision: false, optical_height: 0, conceal_mul10: 22, inf_dmg_pct: 75,  speed_inf_pct: 78,  speed_wlk_pct: 72,  speed_whl_pct: 54,  flammability_pct: 40 },
+    TerrainProps { name: "INDUSTRIAL FOUNDRY",  blocks_inf: false, blocks_veh: false, blocks_walker: false, blocks_vision: false, optical_height: 0, conceal_mul10: 18, inf_dmg_pct: 80,  speed_inf_pct: 95,  speed_wlk_pct: 100, speed_whl_pct: 110, flammability_pct: 30 },
+    TerrainProps { name: "CIVIC PLAZA",         blocks_inf: false, blocks_veh: false, blocks_walker: false, blocks_vision: false, optical_height: 0, conceal_mul10: 12, inf_dmg_pct: 95,  speed_inf_pct: 115, speed_wlk_pct: 110, speed_whl_pct: 135, flammability_pct: 0  },
+    TerrainProps { name: "RIVER FORD",          blocks_inf: false, blocks_veh: false, blocks_walker: false, blocks_vision: false, optical_height: 0, conceal_mul10: 10, inf_dmg_pct: 115, speed_inf_pct: 52,  speed_wlk_pct: 68,  speed_whl_pct: 48,  flammability_pct: 0  },
+    TerrainProps { name: "VEHICLE WRECK",       blocks_inf: false, blocks_veh: true,  blocks_walker: true,  blocks_vision: false, optical_height: 0, conceal_mul10: 24, inf_dmg_pct: 58,  speed_inf_pct: 62,  speed_wlk_pct: 0,   speed_whl_pct: 0,   flammability_pct: 20 },
+];
+
+// Damage families
+pub const DMG_SMALL_ARMS: u8 = 0;
+pub const DMG_AUTOCANNON: u8 = 1;
+pub const DMG_KINETIC_AP: u8 = 2;
+pub const DMG_HEAT_AT: u8 = 3;
+pub const DMG_HE_BLAST: u8 = 4;
+pub const DMG_EMP_PHASE: u8 = 5;
+pub const DMG_AA_FLAK: u8 = 6;
+
+// Movement classes
+pub const MOVE_INFANTRY: u8 = 0;
+pub const MOVE_WHEEL: u8 = 1;
+pub const MOVE_WALKER: u8 = 2;
+pub const MOVE_AIR_DRONE: u8 = 4;
+
+// Unit states
+pub const STATE_IDLE: u8 = 0;
+pub const STATE_MOVE: u8 = 1;
+pub const STATE_ATTACK_MOVE: u8 = 2;
+pub const STATE_JUMPING: u8 = 3;
+pub const STATE_PHASING: u8 = 4;
+pub const STATE_ROUTED: u8 = 5;
+pub const STATE_GARRISONED: u8 = 6;
+pub const STATE_EMBARKED: u8 = 7;
+
+// Order flag bitmask
+pub const FLAG_REVERSE: u8 = 1 << 1;
+pub const FLAG_LEADER_AURA: u8 = 1 << 2;
+pub const FLAG_JAMMED: u8 = 1 << 3;
+pub const FLAG_HIGH_GROUND: u8 = 1 << 4;
+pub const FLAG_ATTACK_BLDG: u8 = 1 << 5;
+pub const FLAG_UNLOAD_AT_DEST: u8 = 1 << 6;
+
+// Tactical formation shapes (used by CMD_MOVE_FORM & CMD_DEPLOY_PLACE)
+pub const FORM_AUTO: u8 = 0;
+pub const FORM_LINE: u8 = 1;
+pub const FORM_WEDGE: u8 = 2;
+pub const FORM_COLUMN: u8 = 3;
+pub const FORM_SPREAD: u8 = 4;
+pub const FORM_PRESERVE: u8 = 5;
+
+// Unit archetype IDs
+pub const UTYPE_BREACHER: u8 = 0;
+pub const UTYPE_JETPACK: u8 = 1;
+pub const UTYPE_PHASE: u8 = 2;
+pub const UTYPE_SNIPER: u8 = 3;
+pub const UTYPE_DRONE: u8 = 4;
+pub const UTYPE_JAMMER: u8 = 5;
+pub const UTYPE_IFV: u8 = 6;
+pub const UTYPE_WALKER: u8 = 7;
+pub const UTYPE_COMMAND: u8 = 8;
+pub const UTYPE_SUPPLY: u8 = 9;
+pub const UTYPE_APC: u8 = 10;
+
+// Forward Deployment Tiers (matching WARNO's 0m / 2,473m Recon / 3,534m Airborne!)
+pub const DEPLOY_MAIN: u8 = 0;       // Standard home deployment belt (0..22% depth)
+pub const DEPLOY_RECON: u8 = 1;      // Recon Forward Belt (up to 36% depth: UAV, Sniper)
+pub const DEPLOY_INFILTRATE: u8 = 2; // Deep Forward Belt (up to 43% depth: Jetpack, Phase-Cell)
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SpecialKind {
+    None,
+    Shock,
+    Jetpack,
+    Phase,
+    Sniper,
+    ReconAir,
+    Jammer,
+    Smoke,
+    Strider,
+    Command,
+    Supply,
+}
+
+#[derive(Clone, Copy)]
+pub struct UnitDef {
+    pub id: u8,
+    pub code: &'static str,
+    pub name: &'static str,
+    pub role: &'static str,
+    pub squad_size: u8,
+    pub cost: i32,
+    pub deploy_tier: u8,
+    pub move_class: u8,
+    pub hp: i16,
+    pub speed_fp: i32,
+    pub front_armor: i16,
+    pub side_armor: i16,
+    pub rear_armor: i16,
+    pub era: u8,
+    pub optics: i32,
+    pub stealth10: i32,
+    pub range_px: i32,
+    pub dmg_family: u8,
+    pub alt_dmg_family: u8,
+    pub damage: i16,
+    pub alt_damage: i16,
+    pub pen: i16,
+    pub alt_pen: i16,
+    pub suppress: i16,
+    pub aim_ticks: i16,
+    pub reload_ticks: i16,
+    pub base_acc: i32,
+    pub ammo: i16,
+    pub noise_ticks: i16,
+    pub special: SpecialKind,
+    pub special_cd: i16,
+    pub special_range_px: i32,
+    pub special_energy: i16,
+    pub can_garrison: bool,
+    pub is_air: bool,
+    pub is_command: bool,
+    pub is_supply: bool,
+    pub is_jammer: bool,
+    pub transport_cap: u8,
+    pub accent_rgb: u32,
+}
+
+// Re-proportioned to WARNO 128x80 (2048px) battlefield scale!
+// Golden Optics Law: Walker spots covered Inf at ~105px (inside Breacher AT 155px!),
+// while Sniper (7067) / UAV (8834) spot covered Inf at 245-305px!
+pub const UNIT_DEFS: [UnitDef; 11] = [
+    UnitDef {
+        id: 0, code: "BRC", name: "BREACHER SQUAD", role: "GARRISON & CQB",
+        squad_size: 5, cost: 40, deploy_tier: DEPLOY_MAIN, move_class: MOVE_INFANTRY,
+        hp: 100, speed_fp: 225, front_armor: 0, side_armor: 0, rear_armor: 0, era: 0,
+        optics: 3180, stealth10: 20, range_px: 155,
+        dmg_family: DMG_SMALL_ARMS, alt_dmg_family: DMG_HEAT_AT,
+        damage: 11, alt_damage: 25, pen: 2, alt_pen: 9,
+        suppress: 48, aim_ticks: 10, reload_ticks: 18, base_acc: 64, ammo: 60, noise_ticks: 30,
+        special: SpecialKind::Shock, special_cd: 0, special_range_px: 0, special_energy: 0,
+        can_garrison: true, is_air: false, is_command: false, is_supply: false, is_jammer: false,
+        transport_cap: 0, accent_rgb: 0x38bdf8,
+    },
+    UnitDef {
+        id: 1, code: "JMP", name: "VALKYRIE JUMPERS", role: "FWD VAULT [J]",
+        squad_size: 3, cost: 65, deploy_tier: DEPLOY_INFILTRATE, move_class: MOVE_INFANTRY,
+        hp: 80, speed_fp: 270, front_armor: 0, side_armor: 0, rear_armor: 0, era: 0,
+        optics: 3800, stealth10: 18, range_px: 145,
+        dmg_family: DMG_SMALL_ARMS, alt_dmg_family: DMG_HE_BLAST,
+        damage: 14, alt_damage: 22, pen: 3, alt_pen: 5,
+        suppress: 75, aim_ticks: 8, reload_ticks: 15, base_acc: 68, ammo: 48, noise_ticks: 34,
+        special: SpecialKind::Jetpack, special_cd: 120, special_range_px: 235, special_energy: 400,
+        can_garrison: true, is_air: false, is_command: false, is_supply: false, is_jammer: false,
+        transport_cap: 0, accent_rgb: 0xfb923c,
+    },
+    UnitDef {
+        id: 2, code: "PHS", name: "WRAITH PHASE-CELL", role: "FWD BLINK [P]",
+        squad_size: 2, cost: 80, deploy_tier: DEPLOY_INFILTRATE, move_class: MOVE_INFANTRY,
+        hp: 58, speed_fp: 290, front_armor: 0, side_armor: 0, rear_armor: 0, era: 0,
+        optics: 4800, stealth10: 25, range_px: 120,
+        dmg_family: DMG_EMP_PHASE, alt_dmg_family: DMG_HEAT_AT,
+        damage: 18, alt_damage: 36, pen: 12, alt_pen: 15,
+        suppress: 140, aim_ticks: 6, reload_ticks: 16, base_acc: 78, ammo: 32, noise_ticks: 20,
+        special: SpecialKind::Phase, special_cd: 140, special_range_px: 195, special_energy: 450,
+        can_garrison: true, is_air: false, is_command: false, is_supply: false, is_jammer: false,
+        transport_cap: 0, accent_rgb: 0x22d3ee,
+    },
+    UnitDef {
+        id: 3, code: "SNP", name: "GHOST SPOTTERS", role: "RECON SNIPER",
+        squad_size: 2, cost: 50, deploy_tier: DEPLOY_RECON, move_class: MOVE_INFANTRY,
+        hp: 48, speed_fp: 250, front_armor: 0, side_armor: 0, rear_armor: 0, era: 0,
+        optics: 7067, stealth10: 28, range_px: 340,
+        dmg_family: DMG_SMALL_ARMS, alt_dmg_family: DMG_SMALL_ARMS,
+        damage: 28, alt_damage: 28, pen: 4, alt_pen: 4,
+        suppress: 95, aim_ticks: 16, reload_ticks: 34, base_acc: 84, ammo: 30, noise_ticks: 12,
+        special: SpecialKind::Sniper, special_cd: 0, special_range_px: 0, special_energy: 0,
+        can_garrison: true, is_air: false, is_command: false, is_supply: false, is_jammer: false,
+        transport_cap: 0, accent_rgb: 0xa78bfa,
+    },
+    UnitDef {
+        id: 4, code: "UAV", name: "KESTREL DRONE", role: "RECON OPTICS",
+        squad_size: 1, cost: 45, deploy_tier: DEPLOY_RECON, move_class: MOVE_AIR_DRONE,
+        hp: 38, speed_fp: 520, front_armor: 0, side_armor: 0, rear_armor: 0, era: 0,
+        optics: 8834, stealth10: 15, range_px: 195,
+        dmg_family: DMG_SMALL_ARMS, alt_dmg_family: DMG_SMALL_ARMS,
+        damage: 4, alt_damage: 4, pen: 1, alt_pen: 1,
+        suppress: 24, aim_ticks: 8, reload_ticks: 16, base_acc: 70, ammo: 80, noise_ticks: 16,
+        special: SpecialKind::ReconAir, special_cd: 0, special_range_px: 0, special_energy: 0,
+        can_garrison: false, is_air: true, is_command: false, is_supply: false, is_jammer: false,
+        transport_cap: 0, accent_rgb: 0x4ade80,
+    },
+    UnitDef {
+        id: 5, code: "ECM", name: "STATIC EW TEAM", role: "AA FLAK & JAM",
+        squad_size: 2, cost: 55, deploy_tier: DEPLOY_MAIN, move_class: MOVE_INFANTRY,
+        hp: 60, speed_fp: 220, front_armor: 0, side_armor: 0, rear_armor: 0, era: 0,
+        optics: 5300, stealth10: 22, range_px: 265,
+        dmg_family: DMG_AA_FLAK, alt_dmg_family: DMG_EMP_PHASE,
+        damage: 17, alt_damage: 13, pen: 3, alt_pen: 3,
+        suppress: 115, aim_ticks: 9, reload_ticks: 15, base_acc: 74, ammo: 50, noise_ticks: 24,
+        special: SpecialKind::Jammer, special_cd: 0, special_range_px: 0, special_energy: 0,
+        can_garrison: true, is_air: false, is_command: false, is_supply: false, is_jammer: true,
+        transport_cap: 0, accent_rgb: 0xf472b6,
+    },
+    UnitDef {
+        id: 6, code: "IFV", name: "RAZORBACK IFV", role: "SMOKE[G]/DROP[U]",
+        squad_size: 1, cost: 90, deploy_tier: DEPLOY_MAIN, move_class: MOVE_WHEEL,
+        hp: 150, speed_fp: 470, front_armor: 6, side_armor: 3, rear_armor: 2, era: 0,
+        optics: 3180, stealth10: 14, range_px: 255,
+        dmg_family: DMG_AUTOCANNON, alt_dmg_family: DMG_AA_FLAK,
+        damage: 19, alt_damage: 18, pen: 6, alt_pen: 4,
+        suppress: 85, aim_ticks: 9, reload_ticks: 14, base_acc: 66, ammo: 80, noise_ticks: 40,
+        special: SpecialKind::Smoke, special_cd: 150, special_range_px: 150, special_energy: 300,
+        can_garrison: false, is_air: false, is_command: false, is_supply: false, is_jammer: false,
+        transport_cap: 1, accent_rgb: 0xfacc15,
+    },
+    UnitDef {
+        id: 7, code: "MCH", name: "VANGUARD STRIDER", role: "MECH ARMOR+WADE",
+        squad_size: 1, cost: 160, deploy_tier: DEPLOY_MAIN, move_class: MOVE_WALKER,
+        hp: 250, speed_fp: 295, front_armor: 14, side_armor: 7, rear_armor: 3, era: 2,
+        optics: 2473, stealth10: 10, range_px: 315,
+        dmg_family: DMG_KINETIC_AP, alt_dmg_family: DMG_HE_BLAST,
+        damage: 36, alt_damage: 40, pen: 13, alt_pen: 15,
+        suppress: 125, aim_ticks: 14, reload_ticks: 24, base_acc: 70, ammo: 45, noise_ticks: 50,
+        special: SpecialKind::Strider, special_cd: 0, special_range_px: 0, special_energy: 0,
+        can_garrison: false, is_air: false, is_command: false, is_supply: false, is_jammer: false,
+        transport_cap: 0, accent_rgb: 0xef4444,
+    },
+    UnitDef {
+        id: 8, code: "CMD", name: "COMMAND LINK CV", role: "CAP & +1 VET",
+        squad_size: 3, cost: 95, deploy_tier: DEPLOY_MAIN, move_class: MOVE_INFANTRY,
+        hp: 90, speed_fp: 235, front_armor: 0, side_armor: 0, rear_armor: 0, era: 0,
+        optics: 4500, stealth10: 20, range_px: 135,
+        dmg_family: DMG_SMALL_ARMS, alt_dmg_family: DMG_SMALL_ARMS,
+        damage: 9, alt_damage: 9, pen: 2, alt_pen: 2,
+        suppress: 35, aim_ticks: 10, reload_ticks: 18, base_acc: 62, ammo: 40, noise_ticks: 24,
+        special: SpecialKind::Command, special_cd: 0, special_range_px: 0, special_energy: 0,
+        can_garrison: true, is_air: false, is_command: true, is_supply: false, is_jammer: false,
+        transport_cap: 0, accent_rgb: 0xf59e0b,
+    },
+    UnitDef {
+        id: 9, code: "SUP", name: "MULE SUPPLY RIG", role: "AMMO & REPAIR",
+        squad_size: 1, cost: 50, deploy_tier: DEPLOY_MAIN, move_class: MOVE_WHEEL,
+        hp: 75, speed_fp: 390, front_armor: 1, side_armor: 1, rear_armor: 1, era: 0,
+        optics: 1590, stealth10: 12, range_px: 0,
+        dmg_family: DMG_SMALL_ARMS, alt_dmg_family: DMG_SMALL_ARMS,
+        damage: 0, alt_damage: 0, pen: 0, alt_pen: 0,
+        suppress: 0, aim_ticks: 0, reload_ticks: 0, base_acc: 0, ammo: 700, noise_ticks: 0,
+        special: SpecialKind::Supply, special_cd: 0, special_range_px: 0, special_energy: 0,
+        can_garrison: false, is_air: false, is_command: false, is_supply: true, is_jammer: false,
+        transport_cap: 0, accent_rgb: 0x2dd4bf,
+    },
+    UnitDef {
+        id: 10, code: "APC", name: "STRYKER APC", role: "CARRY 2X INF",
+        squad_size: 1, cost: 40, deploy_tier: DEPLOY_MAIN, move_class: MOVE_WHEEL,
+        hp: 115, speed_fp: 500, front_armor: 4, side_armor: 2, rear_armor: 1, era: 0,
+        optics: 2850, stealth10: 14, range_px: 195,
+        dmg_family: DMG_SMALL_ARMS, alt_dmg_family: DMG_SMALL_ARMS,
+        damage: 10, alt_damage: 10, pen: 2, alt_pen: 2,
+        suppress: 52, aim_ticks: 8, reload_ticks: 14, base_acc: 66, ammo: 90, noise_ticks: 30,
+        special: SpecialKind::None, special_cd: 0, special_range_px: 0, special_energy: 0,
+        can_garrison: false, is_air: false, is_command: false, is_supply: false, is_jammer: false,
+        transport_cap: 2, accent_rgb: 0x34d399,
+    },
+];
+
+// Asymmetric Factions (AEGIS CORP vs IRON SYNDICATE)
+#[derive(Clone, Copy)]
+pub struct FactionBonus {
+    pub code: &'static str,
+    pub optics_bonus_pct: i32,
+    pub energy_regen_add: i16,
+    pub armor_hp_pct: i32,
+    pub inf_cost_pct: i32,
+}
+
+pub const FACTIONS: [FactionBonus; 2] = [
+    FactionBonus { code: "AEGIS", optics_bonus_pct: 112, energy_regen_add: 1, armor_hp_pct: 100, inf_cost_pct: 100 },
+    FactionBonus { code: "IRON",  optics_bonus_pct: 100, energy_regen_add: 0, armor_hp_pct: 112, inf_cost_pct: 90 },
+];
+
+// Guided Mission Objectives bitmask
+pub const OBJ_SPOT_ENEMY: i32 = 1 << 0;
+pub const OBJ_JETPACK_VAULT: i32 = 1 << 1;
+pub const OBJ_PHASE_FLANK: i32 = 1 << 2;
+pub const OBJ_SMOKE_OR_DROP: i32 = 1 << 3;
+pub const OBJ_CAP_BRAVO: i32 = 1 << 4;
+
+// WARNO Cohesion & Veterancy Modifiers (Patch v210942.0.0)
+pub const COHESION_ACC_PCT: [i32; 5] = [100, 90, 70, 50, 0];
+pub const COHESION_RELOAD_PCT: [i32; 5] = [100, 110, 120, 140, 200];
+pub const COHESION_SPEED_PCT: [i32; 5] = [100, 95, 90, 85, 110];
+
+pub const VET_SUPP_TAKEN_PCT: [i32; 4] = [100, 86, 78, 68];
+pub const VET_RELOAD_PCT: [i32; 4] = [100, 90, 85, 80];
+pub const VET_ACC_ADD: [i32; 4] = [0, 5, 10, 15];
+pub const VET_REGEN_PER_TICK: [i16; 4] = [2, 4, 5, 7];
+
+#[derive(Clone, Copy)]
+pub struct SectorDef {
+    pub code: &'static str,
+    pub name: &'static str,
+    pub terrain_tag: &'static str,   // Tactical terrain class ("URBAN CITADEL", "FORTIFIED WOODS", etc.)
+    pub x_tiles: i32,                // Anchor / label centroid X
+    pub y_tiles: i32,                // Anchor / label centroid Y
+    pub radius_tiles: i32,           // Coarse bounding radius for distance heuristics
+    pub vp_weight: i32,              // Base strategic importance (+1 depot, +2 fortified ridge/woods, +3 citadel!)
+    pub poly: &'static [(i16, i16)], // Terrain-hugging sculpted polygon vertices (tile coords; auto-trimmed to riverbanks!)
+}
+
+// Deterministic Player / AI Commands (Event Sourcing)
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Command {
+    pub op: u8,
+    pub team: u8,
+    pub unit_ids: Vec<u16>,
+    pub x_fp: i32,
+    pub y_fp: i32,
+    pub flags: u8,
+    pub target_id: i16,
+    pub unit_type: u8,
+    pub count: u16,
+}
+
+pub const CMD_MOVE: u8 = 1;
+pub const CMD_ATTACK_UNIT: u8 = 2;
+pub const CMD_SPECIAL: u8 = 3;
+pub const CMD_SPAWN: u8 = 4;
+pub const CMD_STOP: u8 = 5;
+pub const CMD_STRESS_TEST: u8 = 6;
+pub const CMD_LOAD: u8 = 7;
+pub const CMD_UNLOAD: u8 = 8;
+pub const CMD_SET_BLUE_AI: u8 = 9;
+pub const CMD_LAUNCH_BATTLE: u8 = 10; // Transitions PHASE_DEPLOY -> PHASE_BATTLE!
+pub const CMD_GARRISON: u8 = 11;      // Foot infantry enter target building (excess wrap around!)
+pub const CMD_EVACUATE: u8 = 12;      // Evacuate garrisoned squads out onto building perimeter
+pub const CMD_ATTACK_BLDG: u8 = 13;   // Direct fire / demolish target building (and any garrison inside!)
+pub const CMD_UNLOAD_AT: u8 = 14;     // Transport drives to (x_fp, y_fp) or target_bldg & auto-disembarks!
+pub const CMD_DEPLOY_PLACE: u8 = 15;  // Pre-battle PHASE_DEPLOY formation repositioning inside legal belt!
+pub const CMD_MOVE_FORM: u8 = 16;     // Oriented formation move (facing256 in target_id, shape in (flags>>2)&7)!
+
+impl Command {
+    pub fn move_units(team: u8, unit_ids: Vec<u16>, x_fp: i32, y_fp: i32, flags: u8) -> Self {
+        Self { op: CMD_MOVE, team, unit_ids, x_fp, y_fp, flags, target_id: -1, unit_type: 0, count: 0 }
+    }
+    pub fn attack_unit(team: u8, unit_ids: Vec<u16>, target_id: i16) -> Self {
+        Self { op: CMD_ATTACK_UNIT, team, unit_ids, x_fp: 0, y_fp: 0, flags: 0, target_id, unit_type: 0, count: 0 }
+    }
+    pub fn special(team: u8, unit_ids: Vec<u16>, x_fp: i32, y_fp: i32) -> Self {
+        Self { op: CMD_SPECIAL, team, unit_ids, x_fp, y_fp, flags: 0, target_id: -1, unit_type: 0, count: 0 }
+    }
+    pub fn spawn(team: u8, unit_type: u8, x_fp: i32, y_fp: i32) -> Self {
+        Self { op: CMD_SPAWN, team, unit_ids: Vec::new(), x_fp, y_fp, flags: 0, target_id: -1, unit_type, count: 0 }
+    }
+    pub fn stop(team: u8, unit_ids: Vec<u16>) -> Self {
+        Self { op: CMD_STOP, team, unit_ids, x_fp: 0, y_fp: 0, flags: 0, target_id: -1, unit_type: 0, count: 0 }
+    }
+    pub fn stress_test(team: u8, count: u16) -> Self {
+        Self { op: CMD_STRESS_TEST, team, unit_ids: Vec::new(), x_fp: 0, y_fp: 0, flags: 0, target_id: -1, unit_type: 0, count }
+    }
+    pub fn load(team: u8, unit_ids: Vec<u16>, carrier_id: i16) -> Self {
+        Self { op: CMD_LOAD, team, unit_ids, x_fp: 0, y_fp: 0, flags: 0, target_id: carrier_id, unit_type: 0, count: 0 }
+    }
+    pub fn unload(team: u8, carrier_ids: Vec<u16>) -> Self {
+        Self { op: CMD_UNLOAD, team, unit_ids: carrier_ids, x_fp: 0, y_fp: 0, flags: 0, target_id: -1, unit_type: 0, count: 0 }
+    }
+    pub fn set_blue_ai(enabled: bool) -> Self {
+        Self { op: CMD_SET_BLUE_AI, team: 0, unit_ids: Vec::new(), x_fp: 0, y_fp: 0, flags: if enabled { 1 } else { 0 }, target_id: -1, unit_type: 0, count: 0 }
+    }
+    pub fn launch_battle() -> Self {
+        Self { op: CMD_LAUNCH_BATTLE, team: 0, unit_ids: Vec::new(), x_fp: 0, y_fp: 0, flags: 0, target_id: -1, unit_type: 0, count: 0 }
+    }
+    pub fn garrison(team: u8, unit_ids: Vec<u16>, bldg_id: i16) -> Self {
+        Self { op: CMD_GARRISON, team, unit_ids, x_fp: 0, y_fp: 0, flags: 0, target_id: bldg_id, unit_type: 0, count: 0 }
+    }
+    pub fn evacuate(team: u8, unit_ids: Vec<u16>) -> Self {
+        Self { op: CMD_EVACUATE, team, unit_ids, x_fp: 0, y_fp: 0, flags: 0, target_id: -1, unit_type: 0, count: 0 }
+    }
+    pub fn attack_building(team: u8, unit_ids: Vec<u16>, bldg_id: i16) -> Self {
+        Self { op: CMD_ATTACK_BLDG, team, unit_ids, x_fp: 0, y_fp: 0, flags: 0, target_id: bldg_id, unit_type: 0, count: 0 }
+    }
+    pub fn unload_at(team: u8, unit_ids: Vec<u16>, x_fp: i32, y_fp: i32, target_bldg: i16) -> Self {
+        Self { op: CMD_UNLOAD_AT, team, unit_ids, x_fp, y_fp, flags: 0, target_id: target_bldg, unit_type: 0, count: 0 }
+    }
+    pub fn deploy_place(team: u8, unit_ids: Vec<u16>, x_fp: i32, y_fp: i32, facing256: i16, form_shape: u8) -> Self {
+        Self { op: CMD_DEPLOY_PLACE, team, unit_ids, x_fp, y_fp, flags: form_shape, target_id: facing256, unit_type: 0, count: 0 }
+    }
+    pub fn move_formation(team: u8, unit_ids: Vec<u16>, x_fp: i32, y_fp: i32, facing256: i16, flags: u8) -> Self {
+        Self { op: CMD_MOVE_FORM, team, unit_ids, x_fp, y_fp, flags, target_id: facing256, unit_type: 0, count: 0 }
+    }
+}
+
+// Visual-only event types (NEVER hashed or snapshotted)
+#[derive(Clone, Copy)]
+pub struct VisualEvent {
+    pub kind: u8,
+    pub team: u8,
+    pub x0: i16,
+    pub y0: i16,
+    pub x1: i16,
+    pub y1: i16,
+    pub val: i16,
+    pub text: &'static str,
+}
+
+impl Default for VisualEvent {
+    fn default() -> Self {
+        Self { kind: 0, team: 0, x0: 0, y0: 0, x1: 0, y1: 0, val: 0, text: "" }
+    }
+}
+
+pub const VEV_MUZZLE: u8 = 1;
+pub const VEV_HIT: u8 = 2;
+pub const VEV_EXPLOSION: u8 = 3;
+pub const VEV_JUMP_TAKEOFF: u8 = 4;
+pub const VEV_JUMP_LAND: u8 = 5;
+pub const VEV_PHASE_BLINK: u8 = 6;
+pub const VEV_SMOKE_POP: u8 = 7;
+pub const VEV_BUILDING_COLLAPSE: u8 = 8;
+pub const VEV_FLOAT_TEXT: u8 = 9;
+pub const VEV_BOUNCE: u8 = 10;
+pub const VEV_UNLOAD: u8 = 11;
+pub const VEV_BLDG_HIT: u8 = 12;
+pub const VEV_GARRISON: u8 = 13;
+pub const VEV_RESUPPLY: u8 = 14;

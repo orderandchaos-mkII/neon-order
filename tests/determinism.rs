@@ -1,0 +1,3109 @@
+// ============================================================================
+// NEON ORDER (Rust) — Integration Tests & WARNO-Scale Latency Benchmarks
+// Run: cargo test --release -- --nocapture
+// ============================================================================
+
+use std::time::Instant;
+use neon_order::engine::math::FP_SHIFT;
+use neon_order::engine::replay::GameSession;
+use neon_order::engine::state::{SimState, STATE_BYTE_SIZE};
+use neon_order::engine::types::*;
+
+#[test]
+fn test_1_mission_determinism_flow_bridge_and_ifv_unload() {
+    let seed = 0x51a7_c0de;
+    let mut a = GameSession::new(seed, 0);
+    let mut b = GameSession::new(seed, 0);
+    a.sim.emit_visual_events = false;
+    b.sim.emit_visual_events = false;
+
+    assert_eq!(a.state.u_passenger[9], 3);
+    assert_eq!(a.state.u_state[3], STATE_EMBARKED);
+
+    let scripted: [(i32, Command); 7] = [
+        (4,  Command::move_units(0, vec![11], (116 * TILE_PX) << FP_SHIFT, (122 * TILE_PX) << FP_SHIFT, 1)),
+        (8,  Command::move_units(0, vec![7],  (116 * TILE_PX) << FP_SHIFT, (122 * TILE_PX) << FP_SHIFT, 0)),
+        (12, Command::special(0, vec![4], (108 * TILE_PX) << FP_SHIFT, (114 * TILE_PX) << FP_SHIFT)),
+        (18, Command::special(0, vec![5], (116 * TILE_PX) << FP_SHIFT, (128 * TILE_PX) << FP_SHIFT)),
+        (22, Command::special(0, vec![9], (86 * TILE_PX) << FP_SHIFT, (98 * TILE_PX) << FP_SHIFT)),
+        (26, Command::unload(0, vec![9])),
+        (45, Command::spawn(0, UTYPE_BREACHER, (116 * TILE_PX) << FP_SHIFT, (122 * TILE_PX) << FP_SHIFT)),
+    ];
+
+    for t in 0..260 {
+        for (st, cmd) in &scripted {
+            if *st == t {
+                a.enqueue_command(cmd.clone());
+                b.enqueue_command(cmd.clone());
+            }
+        }
+        a.step_live();
+        b.step_live();
+        assert_eq!(a.state.checksum(), b.state.checksum(), "Desync at tick {}", t + 1);
+    }
+
+    assert_eq!(a.state.u_passenger[9], -1, "IFV #9 should unload Breacher #3");
+    assert_ne!(a.state.obj_flags & OBJ_JETPACK_VAULT, 0);
+    assert_ne!(a.state.obj_flags & OBJ_PHASE_FLANK, 0);
+    assert_ne!(a.state.obj_flags & OBJ_SMOKE_OR_DROP, 0);
+
+    let walker_tx = a.state.u_x[11] >> (FP_SHIFT + 4);
+    assert!(walker_tx >= 98, "Walker should cross curved Fulda River bridge via Elevation Flow Field (tile_x={walker_tx})");
+
+    let ver = a.verify_determinism();
+    assert!(ver.ok);
+    println!(
+        "[PASS] Test 1: Mission determinism + bridge crossing + IFV unload (hash=0x{:08x}, verify={:.1} µs, ff={}/{})",
+        ver.actual_hash, ver.micros, a.sim.flow_cache.hits, a.sim.flow_cache.builds
+    );
+}
+
+#[test]
+fn test_2_binary_replay_roundtrip_and_memento_seeking() {
+    let mut sess = GameSession::new(0x1234_5678, 2); // Auto-Demo AI vs AI
+    sess.sim.emit_visual_events = false;
+    let mut hashes = vec![0u32; 251];
+    hashes[0] = sess.state.checksum();
+
+    for t in 0..250 {
+        sess.step_live();
+        hashes[t + 1] = sess.state.checksum();
+    }
+
+    let bin = sess.export_binary_replay();
+    let mut imported = GameSession::new(0x9999_9999, 1);
+    let (end_t, kfs, final_hash, load_us) = imported.load_binary_replay(&bin).expect("decode replay");
+    assert_eq!(end_t, 250);
+    assert_eq!(final_hash, hashes[250]);
+
+    let mut max_seek_us = 0.0f64;
+    for target in [200, 73, 189, 12, 249, 0, 144, 60, 120, 250] {
+        let res = imported.seek_to_tick(target);
+        max_seek_us = max_seek_us.max(res.micros);
+        assert_eq!(imported.state.tick, target);
+        assert_eq!(imported.state.checksum(), hashes[target as usize]);
+    }
+    println!(
+        "[PASS] Test 2: Binary .nor Replay ({} bytes, {} kfs, load={:.1} µs) + 10 seeks (max={:.1} µs, hash=0x{:08x})",
+        bin.len(), kfs, load_us, max_seek_us, final_hash
+    );
+}
+
+#[test]
+fn test_3_ggpo_rollback_equivalence() {
+    let seed = 0xcafe_babe;
+    let late_tick = 112;
+    let late_cmd = Command::spawn(0, UTYPE_WALKER, (96 * TILE_PX) << FP_SHIFT, (56 * TILE_PX) << FP_SHIFT);
+
+    let mut canonical = GameSession::new_on_map(seed, 2, 1); // Twin Arcologies map!
+    canonical.sim.emit_visual_events = false;
+    for t in 0..150 {
+        if t == late_tick { canonical.enqueue_command(late_cmd.clone()); }
+        canonical.step_live();
+    }
+
+    let mut rolled = GameSession::new_on_map(seed, 2, 1);
+    rolled.sim.emit_visual_events = false;
+    for _ in 0..140 { rolled.step_live(); }
+    let rb = rolled.inject_late_command_and_rollback(late_tick, late_cmd);
+    assert_eq!(rb.rolled_back, 28);
+    for _ in 140..150 { rolled.step_live(); }
+
+    assert_eq!(rolled.state.checksum(), canonical.state.checksum());
+    println!(
+        "[PASS] Test 3: GGPO Rollback ({} ticks in {:.1} µs) matches canonical bit-for-bit (0x{:08x})",
+        rb.rolled_back, rb.micros, rolled.state.checksum()
+    );
+}
+
+#[test]
+fn test_4_warno_scale_320_unit_benchmark() {
+    let mut bench = GameSession::new(0x9999_0001, 3); // Mega-Battle AI vs AI!
+    bench.sim.emit_visual_events = false;
+    bench.enqueue_command(Command::stress_test(0, 165));
+    bench.step_live();
+
+    let alive_start = bench.state.unit_alive;
+    assert!(alive_start >= 250, "Expected >=250 active units, got {alive_start}");
+
+    for _ in 0..20 { bench.step_live(); }
+
+    let ticks = 200;
+    let t0 = Instant::now();
+    for _ in 0..ticks { bench.step_live(); }
+    let avg_tick_us = (t0.elapsed().as_secs_f64() * 1_000_000.0) / (ticks as f64);
+
+    let mut snap_dst = SimState::new_boxed();
+    let s0 = Instant::now();
+    for _ in 0..2000 {
+        bench.state.copy_into(std::hint::black_box(&mut snap_dst));
+        std::hint::black_box(snap_dst.tick);
+    }
+    let snap_us = (s0.elapsed().as_secs_f64() * 1_000_000.0) / 2000.0;
+
+    let h0 = Instant::now();
+    let mut h_acc = 0u32;
+    for _ in 0..2000 { h_acc ^= bench.state.checksum(); }
+    let hash_us = (h0.elapsed().as_secs_f64() * 1_000_000.0) / 2000.0;
+
+    let ver = bench.verify_determinism();
+    assert!(ver.ok);
+
+    let ff_tot = bench.sim.flow_cache.hits + bench.sim.flow_cache.builds;
+    let hit_pct = if ff_tot > 0 { (bench.sim.flow_cache.hits as f64 / ff_tot as f64) * 100.0 } else { 0.0 };
+
+    println!("[PASS] Test 4: WARNO-Scale Native Rust Benchmark ({alive_start} -> {} active units, SimState={:.2} KB)", bench.state.unit_alive, STATE_BYTE_SIZE as f64 / 1024.0);
+    println!("       • Avg Sim Tick Latency : {:.1} µs ({:.3} ms)  [{:.0}x headroom @ 20Hz!]", avg_tick_us, avg_tick_us / 1000.0, 50_000.0 / avg_tick_us);
+    println!("       • Flow-Field Cache     : {} builds / {} hits ({:.2}% hit rate)", bench.sim.flow_cache.builds, bench.sim.flow_cache.hits, hit_pct);
+    println!("       • Memento Snapshot copy: {:.2} µs / snapshot", snap_us);
+    println!("       • FNV-1a State Checksum: {:.2} µs / hash (0x{:08x}, acc={})", hash_us, ver.actual_hash, h_acc);
+    println!("       • Binary .nor Replay   : {} bytes for {} ticks!", bench.export_binary_replay().len(), bench.state.tick);
+}
+
+#[test]
+fn test_5_isometric_projection_and_full_rotation_baker() {
+    use neon_order::render::framebuffer::{iso_to_world, world_to_iso};
+    use neon_order::render::iso_baker::{OPAQUE_FLAG, SHADOW_FLAG};
+    use neon_order::render::sprites::SpriteAtlas;
+
+    // Exact algebraic inverse across full 64x36 tile grid (even world coords are exact 1:1!)
+    for ty in (0..MAP_H as i32).step_by(3) {
+        for tx in (0..MAP_W as i32).step_by(3) {
+            let wx = tx * TILE_PX + 8;
+            let wy = ty * TILE_PX + 8;
+            let (ix, iy) = world_to_iso(wx, wy);
+            let (rx, ry) = iso_to_world(ix, iy);
+            assert_eq!((rx, ry), (wx, wy), "Iso inverse mismatch for ({wx},{wy})");
+        }
+    }
+
+    let t0 = Instant::now();
+    let atlas = SpriteAtlas::new();
+    let bake_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+    assert_eq!(atlas.units.len(), 11);
+    for (u_idx, sheet) in atlas.units.iter().enumerate() {
+        let sp = atlas.get_body(0, u_idx as u8, 32, 0);
+        let solid = sp.pixels.iter().filter(|&&p| (p & OPAQUE_FLAG) == OPAQUE_FLAG).count();
+        assert!(solid > 40, "Unit {} baked frame should have solid pixels, got {}", sheet.code, solid);
+        if u_idx != UTYPE_DRONE as usize {
+            let sh = sp.pixels.iter().filter(|&&p| p == SHADOW_FLAG).count();
+            assert!(sh > 5, "Ground unit {} should cast a baked z=0 shadow", sheet.code);
+        }
+        if u_idx == UTYPE_WALKER as usize || u_idx == UTYPE_IFV as usize {
+            assert_eq!(sheet.facings, 32);
+            assert!(atlas.get_turret(0, u_idx as u8, 128).is_some());
+        } else if u_idx == UTYPE_APC as usize {
+            assert_eq!(sheet.facings, 32);
+            assert!(atlas.get_turret(0, u_idx as u8, 128).is_none());
+        }
+    }
+    println!("[PASS] Test 5: 2:1 Iso exact inverse + 11-unit 3D-to-pixel baker ({:.1} ms parallel bake)", bake_ms);
+}
+
+#[test]
+fn test_6_lockfree_audio_mixer_and_reactive_music_stress() {
+    use neon_order::audio::mixer::{AudioShared, PlayCmd, RealtimeMixer};
+    use neon_order::audio::synth::{SfxId, SoundBank, SFX_COUNT};
+
+    let t0 = Instant::now();
+    let bank = SoundBank::build(None);
+    let synth_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(bank.buffers.len(), SFX_COUNT);
+    for (i, b) in bank.buffers.iter().enumerate() {
+        assert!(!b.is_empty(), "SFX {i} buffer empty");
+        assert!(b.iter().all(|s| s.is_finite() && s.abs() <= 1.01));
+    }
+
+    let shared = AudioShared::new(bank);
+    let mut mixer = RealtimeMixer::new(shared.clone(), 48_000);
+
+    // Flood lock-free queue with 120 simultaneous combat events (300-unit mega-battle burst!)
+    for k in 0..120 {
+        let sfx = match k % 5 {
+            0 => SfxId::SmallArms,
+            1 => SfxId::Autocannon,
+            2 => SfxId::RailCannon,
+            3 => SfxId::ExplosionHeavy,
+            _ => SfxId::PhaseBlink,
+        };
+        shared.queue.push(PlayCmd {
+            sfx,
+            pan: ((k % 11) as f32 - 5.0) * 0.16,
+            gain: 1.0,
+            pitch: 1.0,
+            lowpass: 0.75,
+        });
+    }
+
+    // Render 2,048 stereo frames (42.6 ms @ 48 kHz) on hot path & verify zero clipping / NaN!
+    let mut buf = vec![0.0f32; 2048 * 2];
+    let m0 = Instant::now();
+    mixer.render_interleaved(&mut buf, 2);
+    let mix_us = m0.elapsed().as_secs_f64() * 1_000_000.0;
+
+    let mut peak = 0.0f32;
+    let mut rms = 0.0f64;
+    for &s in &buf {
+        assert!(s.is_finite(), "Non-finite audio sample!");
+        peak = peak.max(s.abs());
+        rms += (s as f64) * (s as f64);
+    }
+    rms = (rms / buf.len() as f64).sqrt();
+    let vox = shared.active_voices.load(std::sync::atomic::Ordering::Relaxed);
+    assert!(vox >= 5, "Expected active SFX voices mixed (throttled per-class), got {vox}");
+    assert!(peak > 0.35 && peak <= 1.0, "Expected punchy bounded SFX+music output, peak={peak}");
+    println!(
+        "[PASS] Test 6: Lock-free 64-voice cpal mixer (synth={:.1} ms, 2048-frame mix={:.1} µs, peak={:.3}, rms={:.3}, active_vox={})",
+        synth_ms, mix_us, peak, rms, vox
+    );
+}
+
+#[test]
+fn test_7_strategic_maps_elevation_los_deploy_phase_and_cv_conquest() {
+    use neon_order::engine::sim::Simulation;
+
+    // 1. All 3 strategic maps build deterministically & encode/decode cleanly in NOR3 replays!
+    for map_id in 0..NUM_MAPS as i32 {
+        let mut s = GameSession::new_on_map(0x4242_0001 + map_id as u32, 1, map_id);
+        assert_eq!(s.state.phase, PHASE_DEPLOY, "Skirmish must start in WARNO Deploy Phase");
+        assert_eq!(s.state.map_id, map_id);
+
+        // During DEPLOY PHASE, deploy a Recon Sniper forward on open terrain and launch battle!
+        let before_alive = s.state.unit_alive;
+        let deploy_y = s.state.map_spec().blue_entry[0].1;
+        s.enqueue_command(Command::spawn(0, UTYPE_SNIPER, (72 * TILE_PX) << FP_SHIFT, (deploy_y * TILE_PX) << FP_SHIFT));
+        s.step_live();
+        assert_eq!(s.state.unit_alive, before_alive + 1, "Forward-deployed Sniper should appear instantly in Deploy Phase");
+        assert_eq!(s.state.phase, PHASE_DEPLOY);
+
+        s.enqueue_command(Command::launch_battle());
+        for _ in 0..80 { s.step_live(); }
+        assert_eq!(s.state.phase, PHASE_BATTLE);
+
+        // Verify NOR3 replay round-trip preserves map_id & exact hash across deploy + battle!
+        let bin = s.export_binary_replay();
+        let mut reloaded = GameSession::new_on_map(0x1, 0, 0);
+        let (et, _, h, _) = reloaded.load_binary_replay(&bin).expect("decode NOR3");
+        assert_eq!(reloaded.map_id, map_id);
+        assert_eq!(et, s.state.tick);
+        assert_eq!(h, s.state.checksum());
+    }
+
+    // 2. Verify Dense Forest / Building LOS occlusion on Map 1 (Black Forest // Dark Stream):
+    //    Ground observer cannot see straight through deep old-growth pine woodland!
+    let bf = GameSession::new_on_map(0x1111, 1, 1);
+    let forest_los = Simulation::has_line_of_sight(
+        &bf.state,
+        (170 * TILE_PX) << FP_SHIFT, (170 * TILE_PX) << FP_SHIFT,
+        (220 * TILE_PX) << FP_SHIFT, (170 * TILE_PX) << FP_SHIFT,
+        false, false,
+    );
+    assert!(!forest_los, "Deep old-growth forest on Black Forest must strictly block ground LOS for stealth/CQB!");
+
+    // 3. Verify CV-only capture & fixed income on Map 0:
+    //    Blue starts with a CV inside Alpha (22, 40) -> captures Alpha cleanly after ~6s!
+    let mut conq = GameSession::new_on_map(0x2222, 2, 0);
+    conq.sim.emit_visual_events = false;
+    for _ in 0..220 { conq.step_live(); }
+    assert_eq!(conq.state.sec_owner[0], 0, "Blue CV inside Alpha should capture Home sector");
+    assert_eq!(conq.state.sec_owner[4], 1, "Red CV inside Charlie should capture Home sector");
+    println!("[PASS] Test 7: 3 Strategic Maps + Deploy Phase + NOR3 map_id + 3D Elevation LOS + CV Conquest!");
+}
+
+#[test]
+fn test_8_smooth_cursor_zoom_and_responsive_multi_resolution_layout() {
+    use std::collections::BTreeSet;
+    use neon_order::render::framebuffer::{
+        AudioHudState, DisplaySettings, FitMode, PixelRenderer, ResolutionPreset, UiLayout,
+    };
+
+    // 1. Verify exact aspect-preserving present_rect across ultrawide, 16:9, 4:3 & tall Hyprland splits!
+    let cases = [
+        (1920, 1080, ResolutionPreset::AutoWindow, FitMode::AspectFit),
+        (2560, 1080, ResolutionPreset::R1280x720,  FitMode::AspectFit),
+        (2560, 1440, ResolutionPreset::R1280x720,  FitMode::Integer),
+        (840,  920,  ResolutionPreset::AutoWindow, FitMode::AspectFit),
+        (760,  540,  ResolutionPreset::R1024x704,  FitMode::AspectFit),
+    ];
+    for (ww, wh, preset, fit) in cases {
+        let ds = DisplaySettings { win_w: ww, win_h: wh, preset, fit_mode: fit, ..DisplaySettings::default() };
+        let (fw, fh) = ds.target_fb_size();
+        let (dx, dy, dw, dh) = ds.present_rect(fw, fh);
+        assert!(dx + dw <= ww && dy + dh <= wh, "present rect out of window bounds");
+        let fb_ar = (fw as f64) / (fh as f64);
+        let dst_ar = (dw as f64) / (dh as f64);
+        assert!((fb_ar - dst_ar).abs() < 0.02, "Aspect distortion detected: fb={fb_ar:.3} dst={dst_ar:.3}");
+
+        // Verify UiLayout never puts any widget outside [0..fw, 0..fh]
+        let lay = UiLayout::compute(fw, fh);
+        assert!(lay.minimap_rect.x + lay.minimap_rect.w <= fw as i32);
+        assert!(lay.scrub_rect.w >= 40);
+        assert!(lay.deck_btns[9].x + lay.deck_btns[9].w <= fw as i32);
+        assert!(lay.deck_btns[10].x + lay.deck_btns[10].w <= fw as i32);
+    }
+
+    // 2. Verify smooth cursor-anchored zoom keeps world point pinned under the cursor!
+    let mut r = PixelRenderer::with_size(1280, 720);
+    r.set_zoom_instant(0.8);
+    r.center_camera_on_world(1024, 640);
+    let cfx = 920;
+    let cfy = 240;
+    let (wx_before, wy_before) = r.fb_to_world(cfx, cfy);
+    r.apply_scroll_zoom(2.5, cfx, cfy);
+    for _ in 0..40 {
+        r.update_camera(0.016, 0.0, 0.0);
+    }
+    assert!(r.zoom > 1.1, "Zoom should smoothly increase toward target");
+    let (wx_after, wy_after) = r.fb_to_world(cfx, cfy);
+    assert!((wx_before - wx_after).abs() <= 2 && (wy_before - wy_after).abs() <= 2,
+        "Cursor-anchored zoom drifted: before=({wx_before},{wy_before}) after=({wx_after},{wy_after})");
+
+    // 3. Verify rendering cleanly at 1920x1080 & 840x920 with zero panics!
+    let sess = GameSession::new_on_map(0x51a7_c0de, 0, 0);
+    let sel = BTreeSet::new();
+    let disp = DisplaySettings { win_w: 1920, win_h: 1080, ..DisplaySettings::default() };
+    r.show_launch_menu = false;
+    r.resize_fb(1920, 1080);
+    r.render(&sess, &sel, false, 1.0, AudioHudState::default(), &disp);
+    r.resize_fb(840, 920);
+    r.render(&sess, &sel, false, 1.0, AudioHudState::default(), &disp);
+    println!("[PASS] Test 8: Smooth cursor-anchored zoom + aspect-locked multi-res layout (760..2560px)!");
+}
+
+#[test]
+fn test_9_formations_building_garrison_caps_height_range_and_destruction() {
+    use neon_order::engine::sim::Simulation;
+
+    let mut sess = GameSession::new_on_map(0x7777_0001, 0, 0);
+    sess.sim.emit_visual_events = false;
+    sess.sim.enable_red_ai = false;
+    // Clear pre-spawned enemy units for clean isolated formation & garrison-cap measurement (Part 4 tests live enemy demolition!)
+    for i in 0..MAX_UNITS {
+        if sess.state.u_active[i] != 0 && sess.state.u_team[i] == 1 {
+            if sess.state.u_garrison_bldg[i] >= 0 {
+                sess.state.evacuate_unit_from_building(i, (120 * TILE_PX) << FP_SHIFT, (56 * TILE_PX) << FP_SHIFT);
+            }
+            sess.state.u_active[i] = 0;
+            sess.state.unit_alive -= 1;
+        }
+    }
+
+    // 1. Formation spreading AROUND buildings (multi-squad order + sequential same-point order!)
+    let mut squad_ids = Vec::new();
+    for k in 0..6i32 {
+        let u = sess.state.spawn_unit(0, UTYPE_BREACHER, (112 * TILE_PX) << FP_SHIFT, ((115 + k) * TILE_PX) << FP_SHIFT, 1);
+        assert!(u >= 0);
+        squad_ids.push(u as u16);
+    }
+    // Order all 6 squads onto the exact same urban building cluster coordinate (118, 114)
+    let goal_x = (118 * TILE_PX) << FP_SHIFT;
+    let goal_y = (114 * TILE_PX) << FP_SHIFT;
+    sess.enqueue_command(Command::move_units(0, squad_ids.clone(), goal_x, goal_y, 0));
+    sess.step_live();
+
+    let mut targets = Vec::new();
+    for &uid in &squad_ids {
+        let u = uid as usize;
+        let tx = sess.state.u_target_x[u] >> FP_SHIFT;
+        let ty = sess.state.u_target_y[u] >> FP_SHIFT;
+        let tile = sess.state.tile_type[(ty / TILE_PX) as usize * MAP_W + (tx / TILE_PX) as usize];
+        assert_ne!(tile, TERRAIN_BUILDING, "Formation slot must wrap around buildings, never inside!");
+        assert_ne!(tile, TERRAIN_WALL, "Formation slot must never land inside blast walls!");
+        targets.push((tx, ty));
+    }
+    for a in 0..targets.len() {
+        for b in (a + 1)..targets.len() {
+            let dx = targets[a].0 - targets[b].0;
+            let dy = targets[a].1 - targets[b].1;
+            assert!(dx * dx + dy * dy >= 22 * 22, "Formation slots too close: {:?} vs {:?}", targets[a], targets[b]);
+        }
+    }
+
+    // Sequential separate order of a 7th squad to the EXACT SAME point must ALSO spread!
+    let extra = sess.state.spawn_unit(0, UTYPE_BREACHER, (112 * TILE_PX) << FP_SHIFT, (124 * TILE_PX) << FP_SHIFT, 1) as u16;
+    sess.enqueue_command(Command::move_units(0, vec![extra], goal_x, goal_y, 0));
+    sess.step_live();
+    let ex = sess.state.u_target_x[extra as usize] >> FP_SHIFT;
+    let ey = sess.state.u_target_y[extra as usize] >> FP_SHIFT;
+    for &(tx, ty) in &targets {
+        let dx = ex - tx;
+        let dy = ey - ty;
+        assert!(dx * dx + dy * dy >= 22 * 22, "Sequential same-point order must spread away from existing formation!");
+    }
+
+    // 2. Size-based garrison caps (2x2 -> 2 squads, 3x2 -> 3 squads) + overflow perimeter guard + Evacuate!
+    let b_small = sess.state.building_at_world(135 * TILE_PX, 109 * TILE_PX); // 2x2 Mid Block -> cap 2!
+    let b_large = sess.state.building_at_world(129 * TILE_PX, 114 * TILE_PX); // 3x2 Tall Spire -> cap 3!
+    assert!(b_small >= 0 && b_large >= 0);
+    assert_eq!(sess.state.b_cap[b_small as usize], 2, "2x2 building must cap at 2 squads");
+    assert_eq!(sess.state.b_cap[b_large as usize], 3, "3x2 building must cap at 3 squads");
+
+    let mut g_squads = Vec::new();
+    for k in 0..4i32 {
+        let u = sess.state.spawn_unit(0, UTYPE_BREACHER, (132 * TILE_PX) << FP_SHIFT, ((107 + k) * TILE_PX) << FP_SHIFT, 1) as u16;
+        g_squads.push(u);
+    }
+    let escort_mech = sess.state.spawn_unit(0, UTYPE_WALKER, (131 * TILE_PX) << FP_SHIFT, (109 * TILE_PX) << FP_SHIFT, 1) as u16;
+    let mut mixed_group = g_squads.clone();
+    mixed_group.push(escort_mech);
+
+    sess.enqueue_command(Command::garrison(0, mixed_group, b_small));
+    for _ in 0..65 { sess.step_live(); }
+    assert_eq!(sess.state.b_occ_cnt[b_small as usize], 2, "Small 2x2 building must hold exactly 2 squads (overflow guards outside!)");
+    assert_eq!(sess.state.u_garrison_bldg[escort_mech as usize], -1, "Walker mech must stay outside as perimeter escort");
+
+    // Evacuate small building -> resets occupancy cleanly
+    let inside_small: Vec<u16> = g_squads.iter().copied()
+        .filter(|&u| sess.state.u_garrison_bldg[u as usize] == b_small).collect();
+    assert_eq!(inside_small.len(), 2);
+    sess.enqueue_command(Command::evacuate(0, inside_small));
+    sess.step_live();
+    assert_eq!(sess.state.b_occ_cnt[b_small as usize], 0);
+    assert_eq!(sess.state.b_team[b_small as usize], -1);
+
+    // Order all 4 foot squads into the large 3x2 building -> exactly 3 enter!
+    sess.enqueue_command(Command::garrison(0, g_squads.clone(), b_large));
+    for _ in 0..190 { sess.step_live(); }
+    assert_eq!(sess.state.b_occ_cnt[b_large as usize], 3, "Large 3x2 building must hold exactly 3 squads!");
+
+    // 3. Building Height affects weapon range (1F < 2F < 3F!) + firing out of Tall 3F Spire!
+    let mut h_sess = GameSession::new_on_map(0x8888_0001, 0, 0);
+    h_sess.sim.emit_visual_events = false;
+    h_sess.sim.enable_red_ai = false;
+    let b_1f = h_sess.state.building_at_world(78 * TILE_PX, 133 * TILE_PX);  // 1F Hangar
+    let b_2f = h_sess.state.building_at_world(135 * TILE_PX, 109 * TILE_PX); // 2F Mid Block
+    let b_3f = h_sess.state.building_at_world(129 * TILE_PX, 114 * TILE_PX); // 3F Tall Spire (evac red first)
+    assert!(b_1f >= 0 && b_2f >= 0 && b_3f >= 0);
+    assert_eq!(h_sess.state.b_stories[b_1f as usize], 1);
+    assert_eq!(h_sess.state.b_stories[b_2f as usize], 2);
+    assert_eq!(h_sess.state.b_stories[b_3f as usize], 3);
+    for u in 0..MAX_UNITS {
+        if h_sess.state.u_active[u] != 0 && h_sess.state.u_garrison_bldg[u] == b_3f {
+            h_sess.state.evacuate_unit_from_building(u, (126 * TILE_PX) << FP_SHIFT, (122 * TILE_PX) << FP_SHIFT);
+        }
+    }
+
+    let snp_street = h_sess.state.spawn_unit(0, UTYPE_SNIPER, (60 * TILE_PX) << FP_SHIFT, (122 * TILE_PX) << FP_SHIFT, 2) as usize;
+    let snp_1f = h_sess.state.spawn_unit(0, UTYPE_SNIPER, (75 * TILE_PX) << FP_SHIFT, (133 * TILE_PX) << FP_SHIFT, 2) as usize;
+    let snp_2f = h_sess.state.spawn_unit(0, UTYPE_SNIPER, (132 * TILE_PX) << FP_SHIFT, (109 * TILE_PX) << FP_SHIFT, 2) as usize;
+    let snp_3f = h_sess.state.spawn_unit(0, UTYPE_SNIPER, (126 * TILE_PX) << FP_SHIFT, (114 * TILE_PX) << FP_SHIFT, 2) as usize;
+    assert!(h_sess.state.garrison_unit_into_building(snp_1f, b_1f as usize));
+    assert!(h_sess.state.garrison_unit_into_building(snp_2f, b_2f as usize));
+    assert!(h_sess.state.garrison_unit_into_building(snp_3f, b_3f as usize));
+
+    let r0 = Simulation::unit_effective_range_px(&h_sess.state, snp_street, 1);
+    let r1 = Simulation::unit_effective_range_px(&h_sess.state, snp_1f, 1);
+    let r2 = Simulation::unit_effective_range_px(&h_sess.state, snp_2f, 1);
+    let r3 = Simulation::unit_effective_range_px(&h_sess.state, snp_3f, 1);
+    assert!(r0 < r1 && r1 < r2 && r2 < r3, "Taller buildings must grant strictly greater range: {r0} < {r1} < {r2} < {r3}");
+
+    // Place a Red target at ~415px West of b_3f over open river (beyond street range 340px, inside 3F Spire 469px!)
+    let (s3x, s3y) = (h_sess.state.u_x[snp_3f] >> FP_SHIFT, h_sess.state.u_y[snp_3f] >> FP_SHIFT);
+    let red_tgt = h_sess.state.spawn_unit(1, UTYPE_WALKER, (s3x - 415) << FP_SHIFT, (s3y + 24) << FP_SHIFT, 1) as usize;
+    h_sess.state.u_spotted[red_tgt] = 3;
+    let ammo_before = h_sess.state.u_ammo[snp_3f];
+    for _ in 0..80 {
+        h_sess.state.u_spotted[red_tgt] = 3;
+        h_sess.step_live();
+    }
+    assert!(h_sess.state.u_ammo[snp_3f] < ammo_before, "Sniper garrisoned in 3F Tall Spire must fire out of building at extended 415px target!");
+
+    // 4. Whole-Building Destruction -> all footprint tiles become TERRAIN_RUIN & garrison collapses!
+    let mut d_sess = GameSession::new_on_map(0x9999_0002, 0, 0);
+    d_sess.sim.emit_visual_events = false;
+    d_sess.sim.enable_red_ai = false;
+    let target_spire = d_sess.state.building_at_world(129 * TILE_PX, 114 * TILE_PX); // Pre-garrisoned by Red Breacher!
+    assert!(target_spire >= 0);
+    let tb = target_spire as usize;
+    assert_eq!(d_sess.state.b_active[tb], 1);
+    assert!(d_sess.state.b_occ_cnt[tb] >= 1, "Bravo Spire should have pre-garrisoned Red defender");
+    let bx = d_sess.state.b_x[tb] as usize;
+    let by = d_sess.state.b_y[tb] as usize;
+    let bw = d_sess.state.b_w[tb] as usize;
+    let bh = d_sess.state.b_h[tb] as usize;
+    let ver_before = d_sess.state.terrain_ver;
+
+    let m1 = d_sess.state.spawn_unit(0, UTYPE_WALKER, (122 * TILE_PX) << FP_SHIFT, (114 * TILE_PX) << FP_SHIFT, 2) as u16;
+    let m2 = d_sess.state.spawn_unit(0, UTYPE_WALKER, (122 * TILE_PX) << FP_SHIFT, (116 * TILE_PX) << FP_SHIFT, 2) as u16;
+    d_sess.enqueue_command(Command::attack_building(0, vec![m1, m2], target_spire));
+    for _ in 0..240 {
+        d_sess.step_live();
+        if d_sess.state.b_active[tb] == 0 { break; }
+    }
+    assert_eq!(d_sess.state.b_active[tb], 0, "Focused Walker fire must demolish standing building!");
+    assert!(d_sess.state.terrain_ver > ver_before, "Building collapse must bump terrain_ver for Flow-Field invalidation");
+    assert_eq!(d_sess.state.b_occ_cnt[tb], 0, "Collapsed building must have 0 garrisoned squads");
+    for ty in by..(by + bh) {
+        for tx in bx..(bx + bw) {
+            assert_eq!(d_sess.state.tile_type[ty * MAP_W + tx], TERRAIN_RUIN, "Every collapsed building tile must turn into TERRAIN_RUIN");
+            assert_eq!(d_sess.state.tile_bldg[ty * MAP_W + tx], BLDG_NONE);
+        }
+    }
+
+    // 5. Binary .nor replay determinism round-trip with CMD_GARRISON / CMD_EVACUATE / CMD_ATTACK_BLDG!
+    let mut rep_sess = GameSession::new_on_map(0x5555_1234, 0, 0);
+    rep_sess.sim.emit_visual_events = false;
+    let rep_b = rep_sess.state.building_at_world(135 * TILE_PX, 109 * TILE_PX);
+    let rep_enemy_b = rep_sess.state.building_at_world(129 * TILE_PX, 114 * TILE_PX);
+    rep_sess.enqueue_command(Command::garrison(0, vec![2, 8], rep_b));
+    rep_sess.enqueue_command(Command::attack_building(0, vec![11], rep_enemy_b));
+    for _ in 0..60 { rep_sess.step_live(); }
+    rep_sess.enqueue_command(Command::evacuate(0, vec![2, 8]));
+    for _ in 0..40 { rep_sess.step_live(); }
+    let bin = rep_sess.export_binary_replay();
+    let mut reloaded = GameSession::new_on_map(1, 0, 0);
+    let (et, _, h, _) = reloaded.load_binary_replay(&bin).expect("decode replay with garrison/demolish");
+    assert_eq!(et, rep_sess.state.tick);
+    assert_eq!(h, rep_sess.state.checksum());
+
+    println!(
+        "[PASS] Test 9: Obstacle-wrapping formations + 2/3-cap garrison + height range ({r0}->{r1}->{r2}->{r3}px) + full collapse + NOR3 replay!"
+    );
+}
+
+#[test]
+fn test_10_zero_jitter_static_settling_and_crowd_stability() {
+    let mut sess = GameSession::new_on_map(0x2026_7777, 0, 0);
+    sess.sim.emit_visual_events = false;
+    sess.sim.enable_red_ai = false;
+
+    // Spawn a dense 10-unit mixed cluster in safe home zone and order ALL to one tight urban spot beside buildings!
+    let mut ids = Vec::new();
+    let types = [UTYPE_BREACHER, UTYPE_BREACHER, UTYPE_BREACHER, UTYPE_IFV, UTYPE_WALKER, UTYPE_BREACHER, UTYPE_SNIPER, UTYPE_JAMMER, UTYPE_COMMAND, UTYPE_SUPPLY];
+    for (k, &ut) in types.iter().enumerate() {
+        let u = sess.state.spawn_unit(
+            0, ut,
+            ((28 + (k as i32 % 3)) * TILE_PX) << FP_SHIFT,
+            ((54 + (k as i32 / 3)) * TILE_PX) << FP_SHIFT,
+            1,
+        ) as u16;
+        ids.push(u);
+    }
+
+    // Order all 10 units to one tight point next to Alpha Hub avenue (34, 56)
+    sess.enqueue_command(Command::move_units(0, ids.clone(), (34 * TILE_PX) << FP_SHIFT, (56 * TILE_PX) << FP_SHIFT, 0));
+    for _ in 0..180 { sess.step_live(); }
+
+    // Record settled snapshots and verify ZERO jitter over 100 consecutive ticks (5.0 full seconds!)
+    let mut snap_x = Vec::new();
+    let mut snap_y = Vec::new();
+    let mut snap_h = Vec::new();
+    for &uid in &ids {
+        let u = uid as usize;
+        assert_eq!(sess.state.u_state[u], STATE_IDLE, "Unit {u} failed to settle to STATE_IDLE!");
+        snap_x.push(sess.state.u_x[u]);
+        snap_y.push(sess.state.u_y[u]);
+        snap_h.push(sess.state.u_heading[u]);
+    }
+
+    let mut max_drift_fp = 0i32;
+    let mut heading_flips = 0i32;
+    for _ in 0..100 {
+        sess.step_live();
+        for (idx, &uid) in ids.iter().enumerate() {
+            let u = uid as usize;
+            let dx = (sess.state.u_x[u] - snap_x[idx]).abs();
+            let dy = (sess.state.u_y[u] - snap_y[idx]).abs();
+            max_drift_fp = max_drift_fp.max(dx + dy);
+            if sess.state.u_heading[u] != snap_h[idx] {
+                heading_flips += 1;
+            }
+        }
+    }
+
+    assert_eq!(max_drift_fp, 0, "Settled units jittered during 100 idle ticks (max_drift_fp={max_drift_fp})!");
+    assert_eq!(heading_flips, 0, "Settled units flickered heading during 100 idle ticks!");
+    println!("[PASS] Test 10: 10-unit mixed urban crowd settled cleanly with ZERO static jitter (0 FP drift, 0 heading flips over 100 ticks)!");
+}
+
+#[test]
+fn test_11_any_angle_smooth_pathfinding_off_grid_rails() {
+    use neon_order::engine::math::{atan2_256, isqrt};
+
+    // 1. Open diagonal any-angle march (~23 deg off-grid on Blackout Airfield tarmac!)
+    //    Verify path stays genuinely non-45°/non-90° and within 5% of exact Euclidean length!
+    let mut open = GameSession::new_on_map(0x3333_9999, 0, 2); // Map 2: Blackout Airfield
+    open.sim.emit_visual_events = false;
+    open.sim.enable_red_ai = false;
+
+    let sx = 78 * TILE_PX + 8;
+    let sy = 96 * TILE_PX + 8;
+    let gx = 106 * TILE_PX + 8; // dx = 448 px, dy = 192 px -> true bearing ~23.2 deg right along diagonal runway tarmac!
+    let gy = 108 * TILE_PX + 8;
+    let u = open.state.spawn_unit(0, UTYPE_IFV, sx << FP_SHIFT, sy << FP_SHIFT, 1) as usize;
+    open.enqueue_command(Command::move_units(0, vec![u as u16], gx << FP_SHIFT, gy << FP_SHIFT, 0));
+
+    let mut traveled_px = 0.0f64;
+    let mut non_grid_ticks = 0usize;
+    let mut prev_x = sx as f64;
+    let mut prev_y = sy as f64;
+
+    for _ in 0..360 {
+        open.step_live();
+        let cx = (open.state.u_x[u] as f64) / 256.0;
+        let cy = (open.state.u_y[u] as f64) / 256.0;
+        let step_d = ((cx - prev_x).powi(2) + (cy - prev_y).powi(2)).sqrt();
+        traveled_px += step_d;
+        prev_x = cx;
+        prev_y = cy;
+
+        let vx = open.state.u_vx[u];
+        let vy = open.state.u_vy[u];
+        if vx.abs() + vy.abs() >= 64 {
+            let ang = atan2_256(vy, vx) & 255;
+            // Distance to nearest multiple of 32 (45-degree grid rail: 0, 32, 64, 96, ...)
+            let mod32 = ang & 31;
+            let dist_to_grid_rail = mod32.min(32 - mod32);
+            if dist_to_grid_rail >= 6 {
+                non_grid_ticks += 1;
+            }
+        }
+        if open.state.u_state[u] == STATE_IDLE { break; }
+    }
+
+    let euclid = (((gx - sx) as f64).powi(2) + ((gy - sy) as f64).powi(2)).sqrt();
+    let end_dx = (open.state.u_x[u] >> FP_SHIFT) - gx;
+    let end_dy = (open.state.u_y[u] >> FP_SHIFT) - gy;
+    let end_err = isqrt((end_dx as i64) * (end_dx as i64) + (end_dy as i64) * (end_dy as i64));
+    assert!(end_err <= 10, "IFV should reach exact diagonal target (err={end_err}px)");
+    assert!(non_grid_ticks >= 40, "Unit must travel at genuine off-grid continuous angles (got {non_grid_ticks} ticks)");
+    assert!(traveled_px <= euclid * 1.06, "Any-angle path ({traveled_px:.1}px) must stay within 6% of Euclidean ({euclid:.1}px)!");
+
+    // 2. Obstacle-routed flow-field march (around buildings & across Coolant Canal bridge on Map 0!)
+    //    Clear enemy units so this tests pure obstacle/bridge navigation without combat death/routing.
+    let mut city = GameSession::new_on_map(0x4444_8888, 0, 0);
+    city.sim.emit_visual_events = false;
+    city.sim.enable_red_ai = false;
+    for i in 0..MAX_UNITS {
+        if city.state.u_active[i] != 0 && city.state.u_team[i] == 1 {
+            city.state.u_active[i] = 0;
+            city.state.unit_alive -= 1;
+        }
+    }
+    let w = city.state.spawn_unit(0, UTYPE_WALKER, (84 * TILE_PX + 8) << FP_SHIFT, (118 * TILE_PX + 8) << FP_SHIFT, 1) as usize;
+    let tgx = 126 * TILE_PX + 8;
+    let tgy = 132 * TILE_PX + 8;
+    city.enqueue_command(Command::move_units(0, vec![w as u16], tgx << FP_SHIFT, tgy << FP_SHIFT, 0));
+
+    let mut flow_non_grid = 0usize;
+    for _ in 0..950 {
+        city.step_live();
+        let vx = city.state.u_vx[w];
+        let vy = city.state.u_vy[w];
+        if vx.abs() + vy.abs() >= 64 {
+            let ang = atan2_256(vy, vx) & 255;
+            let mod32 = ang & 31;
+            if mod32.min(32 - mod32) >= 5 {
+                flow_non_grid += 1;
+            }
+        }
+        if city.state.u_state[w] == STATE_IDLE { break; }
+    }
+    let wx = city.state.u_x[w] >> FP_SHIFT;
+    let wy = city.state.u_y[w] >> FP_SHIFT;
+    let w_err_x = wx - tgx;
+    let w_err_y = wy - tgy;
+    let w_err = isqrt((w_err_x as i64) * (w_err_x as i64) + (w_err_y as i64) * (w_err_y as i64));
+    assert!(
+        w_err <= 24,
+        "Walker must smoothly cross canal bridge & route around Nexus buildings (err={w_err}px at tile ({},{}), state={}, active={})",
+        wx / TILE_PX, wy / TILE_PX, city.state.u_state[w], city.state.u_active[w]
+    );
+    assert!(flow_non_grid >= 30, "Flow-field + string-pulling must steer at continuous non-grid angles (got {flow_non_grid})");
+
+    println!(
+        "[PASS] Test 11: Any-angle pathfinding ({traveled_px:.1}px vs {euclid:.1}px Euclidean, open_offgrid={non_grid_ticks}t, city_bridge_offgrid={flow_non_grid}t)!"
+    );
+}
+
+#[test]
+fn test_12_role_based_ai_logistics_and_tactical_doctrine() {
+    use neon_order::engine::math::isqrt;
+
+    // 1. SUP Logistics Fulfillment: leaves Home sector to repair & rearm frontline Strider, then restocks at Home Depot!
+    let mut logi = GameSession::new_on_map(0x6001_0001, 2, 0); // Blue AI ON!
+    logi.sim.emit_visual_events = false;
+    logi.sim.enable_red_ai = false;
+    // Clear starting units for clean isolated logistics verification
+    for i in 0..MAX_UNITS {
+        logi.state.u_active[i] = 0;
+    }
+    logi.state.unit_alive = 0;
+    logi.state.req = [0, 0];
+
+    let sup = logi.state.spawn_unit(0, UTYPE_SUPPLY, (42 * TILE_PX) << FP_SHIFT, (134 * TILE_PX) << FP_SHIFT, 1) as usize;
+    let mch = logi.state.spawn_unit(0, UTYPE_WALKER, (70 * TILE_PX) << FP_SHIFT, (128 * TILE_PX) << FP_SHIFT, 2) as usize;
+    logi.state.u_hp[mch] = 110;
+    logi.state.u_ammo[mch] = 8;
+    logi.state.u_era[mch] = 0;
+
+    for _ in 0..380 {
+        logi.state.u_state[mch] = STATE_IDLE;
+        logi.state.u_target_x[mch] = logi.state.u_x[mch];
+        logi.state.u_target_y[mch] = logi.state.u_y[mch];
+        logi.step_live();
+    }
+    let sup_tx_fwd = logi.state.u_x[sup] >> (FP_SHIFT + 4);
+    assert!(sup_tx_fwd >= 58, "SUP must leave home base (x=42) to service frontline Strider (got tile_x={sup_tx_fwd})");
+    assert!(logi.state.u_hp[mch] >= 200, "SUP must actively repair damaged frontline Strider (hp={})", logi.state.u_hp[mch]);
+    assert!(logi.state.u_ammo[mch] >= 30, "SUP must actively rearm frontline Strider (ammo={})", logi.state.u_ammo[mch]);
+
+    // Empty SUP cargo -> verify SUP cycles back to Alpha Home Depot and restocks!
+    logi.state.u_ammo[sup] = 5;
+    for _ in 0..380 {
+        logi.state.u_state[mch] = STATE_IDLE;
+        logi.step_live();
+    }
+    assert!(logi.state.u_ammo[sup] >= 200, "Empty SUP must return to Home Depot and restock cargo (ammo={})", logi.state.u_ammo[sup]);
+
+    // 2. MCH Bunker-Buster Demolition + WARNO Frontal-Armor Reverse Retreat!
+    let mut armor = GameSession::new_on_map(0x6001_0002, 2, 0);
+    armor.sim.emit_visual_events = false;
+    armor.sim.enable_red_ai = false;
+    for i in 0..MAX_UNITS { armor.state.u_active[i] = 0; }
+    armor.state.unit_alive = 0;
+    armor.state.req = [0, 0];
+
+    let spire = armor.state.building_at_world(129 * TILE_PX, 114 * TILE_PX);
+    let red_brc = armor.state.spawn_unit(1, UTYPE_BREACHER, (127 * TILE_PX) << FP_SHIFT, (114 * TILE_PX) << FP_SHIFT, 1) as usize;
+    assert!(armor.state.garrison_unit_into_building(red_brc, spire as usize));
+    let blue_mch = armor.state.spawn_unit(0, UTYPE_WALKER, (120 * TILE_PX) << FP_SHIFT, (114 * TILE_PX) << FP_SHIFT, 2) as usize;
+    let blue_uav = armor.state.spawn_unit(0, UTYPE_DRONE, (125 * TILE_PX) << FP_SHIFT, (114 * TILE_PX) << FP_SHIFT, 1) as usize;
+    let _ = blue_uav;
+    for _ in 0..45 {
+        armor.state.u_spotted[red_brc] = 3;
+        armor.step_live();
+    }
+    assert_eq!(armor.state.u_target_bldg[blue_mch], spire as u16, "AI Strider must target spotted enemy-garrisoned Spire for demolition!");
+    assert_ne!(armor.state.u_order_flags[blue_mch] & FLAG_ATTACK_BLDG, 0);
+
+    // Heavily damage Strider -> must execute WARNO Reverse Move (FLAG_REVERSE)!
+    armor.state.u_hp[blue_mch] = 80;
+    for _ in 0..35 {
+        armor.state.u_spotted[red_brc] = 3;
+        armor.step_live();
+    }
+    assert_ne!(armor.state.u_order_flags[blue_mch] & FLAG_REVERSE, 0, "Damaged AI Strider must reverse-retreat keeping frontal armor forward!");
+
+    // 3. SNP Tall-Tower Overwatch + Auto-Evacuate Crumbling Building!
+    let mut snp_s = GameSession::new_on_map(0x6001_0003, 2, 0);
+    snp_s.sim.emit_visual_events = false;
+    snp_s.sim.enable_red_ai = false;
+    for i in 0..MAX_UNITS { snp_s.state.u_active[i] = 0; }
+    snp_s.state.unit_alive = 0;
+    snp_s.state.req = [0, 0];
+
+    let snp = snp_s.state.spawn_unit(0, UTYPE_SNIPER, (126 * TILE_PX) << FP_SHIFT, (113 * TILE_PX) << FP_SHIFT, 2) as usize;
+    for _ in 0..90 { snp_s.step_live(); }
+    assert_eq!(snp_s.state.u_state[snp], STATE_GARRISONED, "AI Sniper must seek & garrison overwatch tower!");
+    let gb = snp_s.state.u_garrison_bldg[snp] as usize;
+    assert_eq!(snp_s.state.b_stories[gb], 3, "AI Sniper must prefer tallest 3F Arcology Spire (+38% range) over 1F/2F blocks!");
+
+    // Damage tower below 25% HP -> Sniper must auto-evacuate before collapse!
+    snp_s.state.b_hp[gb] = (snp_s.state.b_max_hp[gb] * 20) / 100;
+    for _ in 0..35 { snp_s.step_live(); }
+    assert_eq!(snp_s.state.u_garrison_bldg[snp], -1, "AI Sniper must auto-evacuate crumbling building (< 28% HP)!");
+
+    // 4. PHS Rear-Armor Blink & UAV AA Flak Evasion (open Blackout Airfield diagonal runway tarmac)!
+    let mut spec_s = GameSession::new_on_map(0x6001_0004, 2, 2);
+    spec_s.sim.emit_visual_events = false;
+    spec_s.sim.enable_red_ai = false;
+    for i in 0..MAX_UNITS { spec_s.state.u_active[i] = 0; }
+    spec_s.state.unit_alive = 0;
+    spec_s.state.req = [0, 0];
+
+    let phs = spec_s.state.spawn_unit(0, UTYPE_PHASE, (88 * TILE_PX) << FP_SHIFT, (100 * TILE_PX) << FP_SHIFT, 2) as usize;
+    let r_mch = spec_s.state.spawn_unit(1, UTYPE_WALKER, (94 * TILE_PX) << FP_SHIFT, (100 * TILE_PX) << FP_SHIFT, 1) as usize;
+    spec_s.state.u_heading[r_mch] = 0; // Facing East -> rear armor is West!
+    let uav = spec_s.state.spawn_unit(0, UTYPE_DRONE, (124 * TILE_PX) << FP_SHIFT, (114 * TILE_PX) << FP_SHIFT, 1) as usize;
+    let r_ecm = spec_s.state.spawn_unit(1, UTYPE_JAMMER, (130 * TILE_PX) << FP_SHIFT, (114 * TILE_PX) << FP_SHIFT, 1) as usize;
+
+    for _ in 0..45 {
+        spec_s.state.u_spotted[r_mch] = 3;
+        spec_s.state.u_spotted[r_ecm] = 3;
+        spec_s.step_live();
+    }
+    assert!(spec_s.state.u_special_cd[phs] > 0, "AI Phase-Cell must blink behind spotted enemy Walker!");
+    let uav_d = isqrt(
+        (((spec_s.state.u_x[uav] - spec_s.state.u_x[r_ecm]) >> FP_SHIFT) as i64).pow(2)
+            + (((spec_s.state.u_y[uav] - spec_s.state.u_y[r_ecm]) >> FP_SHIFT) as i64).pow(2),
+    );
+    assert!(uav_d >= 165, "AI Kestrel Drone must kite back away from enemy ECM AA Flak (dist={uav_d}px)!");
+
+    println!("[PASS] Test 12: Role-based AI verified (SUP frontline repair/rearm+restock, MCH demolish+reverse, SNP 3F spire+evac, PHS rear-blink, UAV AA-kite)!");
+}
+
+#[test]
+fn test_13_hires_unit_scale_building_fade_and_lived_in_biomes() {
+    use neon_order::render::framebuffer::{AudioHudState, DisplaySettings, PixelRenderer};
+    use std::collections::BTreeSet;
+
+    let mut renderer = PixelRenderer::with_size(1280, 720);
+    renderer.show_launch_menu = false;
+    let disp = DisplaySettings { win_w: 1280, win_h: 720, ..DisplaySettings::default() };
+    let empty_sel = BTreeSet::new();
+
+    // 1. Verify 2x Hi-Res Unit Sprite Sheet Dimensions & Authentic Human-to-Building Scale Ratio!
+    for (ut, sheet) in renderer.atlas.units.iter().enumerate() {
+        let def = &UNIT_DEFS[ut];
+        let eff_h = (sheet.frame_h as f32) * sheet.render_scale;
+        if def.squad_size > 1 {
+            assert!(sheet.frame_w >= 46 && sheet.frame_h >= 46, "Foot infantry {} must bake at hi-res >=46px (got {}x{})", sheet.code, sheet.frame_w, sheet.frame_h);
+            assert!(eff_h >= 14.0 && eff_h <= 19.0, "Foot infantry {} must be human-scaled ~15-18px @ zoom 1.0 (got {:.1}px) next to 20-52px buildings!", sheet.code, eff_h);
+            assert!(eff_h < BLDG_ROOF_Z_PX[1] as f32, "Foot infantry {} must be shorter than even a 1F building ({}px)!", sheet.code, BLDG_ROOF_Z_PX[1]);
+        } else if ut as u8 == UTYPE_WALKER {
+            assert!(sheet.frame_w >= 112, "Strider Mech must bake at hi-res >=112px (got {})", sheet.frame_w);
+            assert!(eff_h >= 52.0, "Strider Mech must tower at >=52px @ zoom 1.0 (got {:.1}px)", eff_h);
+        } else if ut as u8 == UTYPE_IFV || ut as u8 == UTYPE_SUPPLY || ut as u8 == UTYPE_APC {
+            assert!(sheet.frame_w >= 90, "Vehicle {} must bake at hi-res >=90px (got {})", sheet.code, sheet.frame_w);
+            assert!(eff_h >= 40.0, "Vehicle {} must dwarf foot squads at >=40px (got {:.1}px)", sheet.code, eff_h);
+        } else {
+            assert!(sheet.frame_w >= 64, "Recon Drone must bake at hi-res >=64px (got {})", sheet.frame_w);
+        }
+    }
+
+    // 2. Verify WARNO 240x240 Square 3x3-Scale, Range-to-Depth Ratios & Genuine West-vs-East Asymmetry!
+    assert_eq!((MAP_W, MAP_H), (240, 240), "Production theater must be 240x240 square (3840x3840px, 2:1 landscape iso)!");
+    let brc_pct = (UNIT_DEFS[UTYPE_BREACHER as usize].range_px as f32) / (WORLD_W_PX as f32);
+    let mch_pct = (UNIT_DEFS[UTYPE_WALKER as usize].range_px as f32) / (WORLD_W_PX as f32);
+    let snp_pct = (UNIT_DEFS[UTYPE_SNIPER as usize].range_px as f32) / (WORLD_W_PX as f32);
+    assert!(brc_pct <= 0.05 && mch_pct <= 0.10 && snp_pct <= 0.10, "Weapon ranges must obey WARNO 3x3 range-to-map-depth ratios!");
+
+    let min_bldgs = [95usize, 95usize, 75usize];
+    for map_id in 0..NUM_MAPS {
+        let sess = GameSession::new_on_map(0x7000 + map_id as u32, 0, map_id as i32);
+        let s = &*sess.state;
+        let nb = s.bldg_count as usize;
+        assert!(nb >= min_bldgs[map_id] && nb <= MAX_BUILDINGS, "Map {} must have lived-in urban/village density >= {} buildings (got {})", map_id, min_bldgs[map_id], nb);
+
+        let hydro_tiles = s.tile_type.iter().filter(|&&t| t == TERRAIN_HYDRO_FARM).count();
+        let ind_tiles   = s.tile_type.iter().filter(|&&t| t == TERRAIN_INDUSTRIAL).count();
+        let plaza_tiles = s.tile_type.iter().filter(|&&t| t == TERRAIN_PLAZA).count();
+        let wood_tiles  = s.tile_type.iter().filter(|&&t| matches!(t, TERRAIN_DENSE_COVER | TERRAIN_LIGHT_COVER)).count();
+        let open_cover  = s.tile_type.iter().filter(|&&t| matches!(t, TERRAIN_OPEN | TERRAIN_LIGHT_COVER | TERRAIN_DENSE_COVER | TERRAIN_HYDRO_FARM)).count();
+        assert!(hydro_tiles >= 900,  "Map {} must include structured European agricultural parcels (got {} tiles)", map_id, hydro_tiles);
+        assert!(ind_tiles >= 200,    "Map {} must include purposeful industrial yards/junkyards (got {} tiles)", map_id, ind_tiles);
+        assert!(plaza_tiles >= 250,  "Map {} must include purposeful town squares & building aprons (got {} tiles)", map_id, plaza_tiles);
+        assert!(open_cover >= 24000, "Map {} must maintain massive WARNO 3x3 maneuver space (got {} tiles)", map_id, open_cover);
+        if map_id == 1 {
+            assert!(wood_tiles >= 16000, "Map 1 (Black Forest) must be a heavy-forest stealth/CQB map >= 16,000 woodland tiles (got {})", wood_tiles);
+        }
+
+        // Permanent 0-Collision Map Geometry Gate across ALL 3 maps:
+        //   1. ZERO water/ford/road tiles or road splines intersecting ANY UrbanFeature!
+        //   2. ZERO unbridged/non-ford road splines hitting water, ZERO double water scrapes!
+        //   3. ZERO highways or water overlapping Map 2's diagonal airstrip!
+        //   4. ZERO road splines or water slicing through ANY oriented FarmParcel!
+        //   5. ZERO buildings clipped by ANY paved or dirt road spline!
+        let splines = neon_order::engine::maps::map_road_splines(map_id as i32);
+        let feats = neon_order::engine::maps::map_urban_features(map_id as i32);
+        let parcels = neon_order::engine::maps::map_farm_parcels(map_id as i32);
+        assert!(parcels.len() >= 8, "Map {} must have >= 8 sanitized oriented FarmParcels (got {})", map_id, parcels.len());
+
+        for (fi, feat) in feats.iter().enumerate() {
+            for ty in feat.y0..(feat.y0 + feat.h) {
+                for tx in feat.x0..(feat.x0 + feat.w) {
+                    let t = s.tile_type[(ty as usize) * MAP_W + (tx as usize)];
+                    assert!(
+                        t != TERRAIN_WATER && t != TERRAIN_FORD && t != TERRAIN_ROAD,
+                        "Map {} UrbanFeature #{fi} at ({},{}) must have ZERO water/ford/road tiles (got {t} at {tx},{ty})!",
+                        map_id, feat.x0, feat.y0
+                    );
+                }
+            }
+            let fx0 = (feat.x0 * TILE_PX) as f32;
+            let fy0 = (feat.y0 * TILE_PX) as f32;
+            let fx1 = ((feat.x0 + feat.w) * TILE_PX) as f32;
+            let fy1 = ((feat.y0 + feat.h) * TILE_PX) as f32;
+            for (si, sp) in splines.iter().enumerate() {
+                for &(px, py) in &sp.pts {
+                    let m = sp.half_w_px * 0.4;
+                    assert!(
+                        !(px >= fx0 - m && px <= fx1 + m && py >= fy0 - m && py <= fy1 + m),
+                        "Map {} road spline #{si} clips UrbanFeature #{fi} at ({},{})!",
+                        map_id, feat.x0, feat.y0
+                    );
+                }
+            }
+        }
+
+        for (si, sp) in splines.iter().enumerate() {
+            let mut water_spans = 0usize;
+            let mut in_water = false;
+            let mut cur_water_len = 0usize;
+            for &(px, py) in &sp.pts {
+                let tx = (px / 16.0).floor() as i32;
+                let ty = (py / 16.0).floor() as i32;
+                if tx < 0 || ty < 0 || tx >= MAP_W as i32 || ty >= MAP_H as i32 { continue; }
+                let idx = (ty as usize) * MAP_W + (tx as usize);
+                let t = s.tile_type[idx];
+                let is_water = t == TERRAIN_WATER || (s.tile_elev[idx] == 0 && (t == TERRAIN_ROAD || t == TERRAIN_FORD));
+                if is_water {
+                    if !in_water { in_water = true; water_spans += 1; cur_water_len = 0; }
+                    cur_water_len += 1;
+                    assert!(
+                        sp.is_bridge_capable || sp.is_ford_capable,
+                        "Map {} non-bridge road spline #{si} hits water at ({tx},{ty})!",
+                        map_id
+                    );
+                    assert!(
+                        cur_water_len <= 14,
+                        "Map {} road spline #{si} scrapes awkwardly through water (len={cur_water_len}) at ({tx},{ty})!",
+                        map_id
+                    );
+                } else {
+                    in_water = false;
+                    cur_water_len = 0;
+                }
+                if map_id == 2 && !sp.is_dirt {
+                    let (ax, ay, bx, by, rhw) = neon_order::engine::maps::MAP2_RUNWAY_MAIN;
+                    let (cx0, cy0, cx1, cy1, chw) = neon_order::engine::maps::MAP2_RUNWAY_CROSS;
+                    let d_main = neon_order::engine::maps::dist_point_to_seg(px, py, ax * 16.0, ay * 16.0, bx * 16.0, by * 16.0);
+                    let d_cross = neon_order::engine::maps::dist_point_to_seg(px, py, cx0 * 16.0, cy0 * 16.0, cx1 * 16.0, cy1 * 16.0);
+                    assert!(
+                        d_main >= (rhw - 0.5) * 16.0 && d_cross >= (chw - 0.5) * 16.0,
+                        "Map 2 highway spline #{si} cuts across diagonal airstrip at ({tx},{ty})!"
+                    );
+                }
+            }
+            assert!(water_spans <= 1, "Map {} road spline #{si} crosses water {water_spans} times!", map_id);
+        }
+
+        for (pi, p) in parcels.iter().enumerate() {
+            for (si, sp) in splines.iter().enumerate() {
+                let mut hits = 0usize;
+                for &(px, py) in &sp.pts {
+                    let dx = px - p.cx;
+                    let dy = py - p.cy;
+                    let lu = dx * p.cos_a + dy * p.sin_a;
+                    let lv = -dx * p.sin_a + dy * p.cos_a;
+                    if lu.abs() <= p.hw - 12.0 && lv.abs() <= p.hh - 12.0 {
+                        hits += 1;
+                    }
+                }
+                assert!(hits < 2, "Map {} road spline #{si} cuts across FarmParcel #{pi}!", map_id);
+            }
+            let ext_x = p.hw * p.cos_a.abs() + p.hh * p.sin_a.abs();
+            let ext_y = p.hw * p.sin_a.abs() + p.hh * p.cos_a.abs();
+            let tx0 = (((p.cx - ext_x) / 16.0).floor() as i32).clamp(0, MAP_W as i32 - 1);
+            let tx1 = (((p.cx + ext_x) / 16.0).ceil() as i32).clamp(0, MAP_W as i32 - 1);
+            let ty0 = (((p.cy - ext_y) / 16.0).floor() as i32).clamp(0, MAP_H as i32 - 1);
+            let ty1 = (((p.cy + ext_y) / 16.0).ceil() as i32).clamp(0, MAP_H as i32 - 1);
+            let mut water_hits = 0usize;
+            for ty in ty0..=ty1 {
+                for tx in tx0..=tx1 {
+                    let dx = (tx * 16 + 8) as f32 - p.cx;
+                    let dy = (ty * 16 + 8) as f32 - p.cy;
+                    let lu = dx * p.cos_a + dy * p.sin_a;
+                    let lv = -dx * p.sin_a + dy * p.cos_a;
+                    if lu.abs() <= p.hw - 10.0 && lv.abs() <= p.hh - 10.0 {
+                        let t = s.tile_type[(ty as usize) * MAP_W + (tx as usize)];
+                        if t == TERRAIN_WATER || t == TERRAIN_FORD { water_hits += 1; }
+                    }
+                }
+            }
+            assert!(water_hits < 3, "Map {} river/lake cuts through FarmParcel #{pi} ({water_hits} tiles)!", map_id);
+        }
+
+        for b in 0..nb {
+            if s.b_active[b] == 0 { continue; }
+            let bx0 = (s.b_x[b] as i32 * 16) as f32;
+            let by0 = (s.b_y[b] as i32 * 16) as f32;
+            let bx1 = ((s.b_x[b] + s.b_w[b]) as i32 * 16) as f32;
+            let by1 = ((s.b_y[b] + s.b_h[b]) as i32 * 16) as f32;
+            for (si, sp) in splines.iter().enumerate() {
+                let m = sp.half_w_px * 0.5;
+                for &(px, py) in &sp.pts {
+                    assert!(
+                        !(px >= bx0 - m && px <= bx1 + m && py >= by0 - m && py <= by1 + m),
+                        "Map {} road spline #{si} clips building #{b} at ({},{})!",
+                        map_id, s.b_x[b], s.b_y[b]
+                    );
+                }
+            }
+        }
+
+        // Measure genuine West-vs-East battlefield asymmetry across non-open features & elevation!
+        let mut feat_pairs = 0usize;
+        let mut asym_pairs = 0usize;
+        for ty in 0..MAP_H {
+            for tx in 0..(MAP_W / 2) {
+                let a = ty * MAP_W + tx;
+                let b = ty * MAP_W + (MAP_W - 1 - tx);
+                if s.tile_type[a] != TERRAIN_OPEN || s.tile_type[b] != TERRAIN_OPEN || s.tile_elev[a] != 1 || s.tile_elev[b] != 1 {
+                    feat_pairs += 1;
+                    if s.tile_type[a] != s.tile_type[b] || s.tile_elev[a] != s.tile_elev[b] {
+                        asym_pairs += 1;
+                    }
+                }
+            }
+        }
+        let asym_pct = (asym_pairs as f32 * 100.0) / (feat_pairs.max(1) as f32);
+        assert!(asym_pct >= 72.0, "Map {} must be genuinely asymmetric (NOT mirrored West-vs-East! got {:.1}% asymmetry)", map_id, asym_pct);
+
+        let has_hydro_dome = (0..nb).any(|b| s.b_variant[b] == BVAR_HYDROPONIC);
+        let has_factory    = (0..nb).any(|b| s.b_variant[b] == BVAR_FACTORY || s.b_variant[b] == BVAR_SILO);
+        let has_tenement   = (0..nb).any(|b| s.b_variant[b] == BVAR_TENEMENT);
+        assert!(has_hydro_dome && has_factory && has_tenement, "Map {} must feature Hydroponic Bio-Domes, Industrial Foundries/Silos & Residential Tenements!", map_id);
+    }
+
+    // 3. Verify Smooth Isometric Building Fade-Out (Direct Camera Focus + Unit Occlusion!)
+    let mut sess = GameSession::new_on_map(0x7777_0001, 0, 0);
+    for i in 0..MAX_UNITS { sess.state.u_active[i] = 0; }
+    sess.state.unit_alive = 0;
+
+    let spire = sess.state.building_at_world(129 * TILE_PX, 114 * TILE_PX) as usize;
+    assert_eq!(sess.state.b_stories[spire], 3);
+    let (scx, scy) = sess.state.building_center_px(spire);
+
+    // A. Zoomed out overview with no units behind -> Spire stays fully opaque (> 0.95)
+    renderer.bldg_fade.fill(1.0);
+    renderer.set_zoom_instant(0.45);
+    renderer.center_camera_on_world(scx, scy);
+    renderer.mouse_fb_x = 10;
+    renderer.mouse_fb_y = 10;
+    for _ in 0..10 {
+        renderer.render(&sess, &empty_sel, false, 1.0, AudioHudState::default(), &disp);
+    }
+    assert!(renderer.bldg_fade[spire] > 0.95, "Zoomed-out unoccluded spire should stay opaque (got {:.2})", renderer.bldg_fade[spire]);
+
+    // B. Zoomed in directly focused on the Spire -> smoothly fades translucent without popping!
+    renderer.set_zoom_instant(1.65);
+    renderer.center_camera_on_world(scx, scy);
+    renderer.render(&sess, &empty_sel, false, 1.0, AudioHudState::default(), &disp);
+    let fade_1 = renderer.bldg_fade[spire];
+    assert!(fade_1 < 0.98 && fade_1 > 0.55, "Building fade must animate smoothly on frame 1 instead of hard popping (got {:.2})", fade_1);
+    for _ in 0..20 {
+        renderer.render(&sess, &empty_sel, false, 1.0, AudioHudState::default(), &disp);
+    }
+    let fade_focused = renderer.bldg_fade[spire];
+    assert!(fade_focused < 0.45, "Tall spire in direct close camera focus must fade < 0.45 (got {:.2})", fade_focused);
+
+    // C. Direct Unit Occlusion Fade: move camera away from spire center (zoom 0.65) and place a unit behind the spire!
+    renderer.bldg_fade.fill(1.0);
+    renderer.set_zoom_instant(0.65);
+    renderer.center_camera_on_world(140 * TILE_PX, 126 * TILE_PX); // Spire is off-center!
+    let _behind = sess.state.spawn_unit(0, UTYPE_BREACHER, (128 * TILE_PX) << FP_SHIFT, (112 * TILE_PX + 6) << FP_SHIFT, 1);
+    for _ in 0..20 {
+        renderer.render(&sess, &empty_sel, false, 1.0, AudioHudState::default(), &disp);
+    }
+    assert!(renderer.bldg_fade[spire] < 0.38, "Building directly occluding a ground squad behind it must fade < 0.38 (got {:.2})!", renderer.bldg_fade[spire]);
+
+    println!(
+        "[PASS] Test 13: 2x hi-res scaled units, sprawling multi-biome maps & smooth camera/occlusion building fade verified (focused={:.2}, occluded={:.2})!",
+        fade_focused, renderer.bldg_fade[spire]
+    );
+}
+
+#[test]
+fn test_14_volumetric_smoke_fog_of_war_and_selected_unit_fov() {
+    use neon_order::engine::sim::Simulation;
+    use neon_order::render::framebuffer::{AudioHudState, DisplaySettings, PixelRenderer};
+    use std::collections::BTreeSet;
+
+    let mut renderer = PixelRenderer::with_size(1280, 720);
+    assert!(renderer.fog_of_war, "Tactical Fog of War must default to ON!");
+    renderer.show_launch_menu = false;
+    let disp = DisplaySettings { win_w: 1280, win_h: 720, ..DisplaySettings::default() };
+
+    // 1. Verify high-quality 64x64 volumetric smoke puffs have 3D top-lit highlights vs shaded undersides & varied alpha!
+    for (idx, sp) in renderer.atlas.smoke_puffs.iter().enumerate() {
+        assert_eq!((sp.w, sp.h), (64, 64));
+        let mut top_lum = 0u64;
+        let mut top_cnt = 0u64;
+        let mut bot_lum = 0u64;
+        let mut bot_cnt = 0u64;
+        let mut soft_edges = 0usize;
+        for py in 0..sp.h {
+            for px in 0..sp.w {
+                let p = sp.pixels[py * sp.w + px];
+                let a = p >> 24;
+                if a == 0 { continue; }
+                if a > 10 && a < 180 { soft_edges += 1; }
+                let lum = (((p >> 16) & 0xff) + ((p >> 8) & 0xff) + (p & 0xff)) as u64;
+                if py < 26 { top_lum += lum; top_cnt += 1; }
+                if py > 38 { bot_lum += lum; bot_cnt += 1; }
+            }
+        }
+        assert!(top_cnt > 120 && bot_cnt > 120, "Smoke puff {idx} must fill substantial volume");
+        assert!(soft_edges > 80, "Smoke puff {idx} must have feathered translucent billowing fringes");
+        assert!(top_lum / top_cnt > bot_lum / bot_cnt + 25, "Smoke puff {idx} must have crisp top-left 3D directional lighting!");
+    }
+
+    // 2. Verify WARNO Optics/FOV radii & Smoke LOS Occlusion (`cast_los_ray_px`)!
+    let mut sess = GameSession::new_on_map(0x9001_0001, 0, 2); // Open Blackout Airfield!
+    for i in 0..MAX_UNITS { sess.state.u_active[i] = 0; }
+    sess.state.unit_alive = 0;
+    // Guarantee clean flat runway strip along y=48..64, x=10..90 for exact optical smoke ray tests
+    for ty in 48..64 {
+        for tx in 10..90 {
+            let idx = ty * MAP_W + tx;
+            sess.state.tile_type[idx] = TERRAIN_TARMAC;
+            sess.state.tile_elev[idx] = 1;
+            sess.state.tile_bldg[idx] = BLDG_NONE;
+        }
+    }
+    sess.state.terrain_ver += 1;
+    let mch = sess.state.spawn_unit(0, UTYPE_WALKER, (48 * TILE_PX) << FP_SHIFT, (56 * TILE_PX) << FP_SHIFT, 1) as usize;
+    let snp = sess.state.spawn_unit(0, UTYPE_SNIPER, (48 * TILE_PX) << FP_SHIFT, (52 * TILE_PX) << FP_SHIFT, 1) as usize;
+    let vis_mch = Simulation::unit_vision_radius_px(&sess.state, mch);
+    let vis_snp = Simulation::unit_vision_radius_px(&sess.state, snp);
+    let cov_mch = Simulation::unit_cover_spot_radius_px(&sess.state, mch);
+    let cov_snp = Simulation::unit_cover_spot_radius_px(&sess.state, snp);
+    assert!(vis_snp > vis_mch, "Recon Sniper vision ({vis_snp}) must exceed Walker vision ({vis_mch})");
+    assert!(cov_snp > cov_mch * 2, "Recon Sniper covered-infantry detection ({cov_snp}) must vastly exceed Walker ({cov_mch})!");
+
+    // Cast clear ray East across open runway -> reaches full 320px!
+    let clear_open = Simulation::cast_los_ray_px(&sess.state, 48 * TILE_PX, 56 * TILE_PX, 1, -1, false, 256, 0, 320);
+    assert_eq!(clear_open, 320, "Open runway ray must reach full 320px");
+    // Place tactical smoke cloud directly across the East sightline at x = 58 (160px East, radius 56px -> blocks around ~104px!)
+    sess.state.s_active[0] = 1;
+    sess.state.s_x[0] = (58 * TILE_PX) << FP_SHIFT;
+    sess.state.s_y[0] = (56 * TILE_PX) << FP_SHIFT;
+    sess.state.s_radius[0] = 56;
+    sess.state.s_ttl[0] = 300;
+    sess.state.smoke_alive = 1;
+    let blocked_by_smoke = Simulation::cast_los_ray_px(&sess.state, 48 * TILE_PX, 56 * TILE_PX, 1, -1, false, 256, 0, 320);
+    assert!(blocked_by_smoke < 130, "Active smoke cloud must occlude LOS ray cleanly (got {blocked_by_smoke}px)!");
+
+    // 3. Verify 3-State Tactical Fog of War (Unexplored=0 -> Live=2 -> Explored Memory=1) + Smoke Occlusion!
+    renderer.clear_cosmetics();
+    renderer.fog_of_war = true;
+    renderer.update_fog_of_war(&sess.state, true);
+    assert_eq!(renderer.fog_vis[56 * MAP_W + 50], 2, "Nearby open tile in front of friendly unit must be Live Vision (2)");
+    assert_eq!(renderer.fog_vis[56 * MAP_W + 170], 0, "Distant enemy map edge must remain Unexplored Shroud (0)");
+    assert_ne!(renderer.fog_vis[56 * MAP_W + 64], 2, "Tile directly behind active smoke screen must be occluded from Live Vision!");
+
+    // Move units away to the far West -> previously seen (50, 56) must become Explored Memory (1)!
+    sess.state.u_x[mch] = (14 * TILE_PX) << FP_SHIFT;
+    sess.state.u_x[snp] = (14 * TILE_PX) << FP_SHIFT;
+    sess.state.tick += 2;
+    renderer.update_fog_of_war(&sess.state, true);
+    assert_eq!(renderer.fog_vis[56 * MAP_W + 50], 1, "Previously seen tile after unit leaves must transition to Explored Memory (1)!");
+    assert_eq!(renderer.fog_vis[56 * MAP_W + 16], 2, "New tile beside relocated unit must become Live Vision (2)!");
+
+    // 4. Verify rendering with FOW ON + Volumetric Smoke + Selected Unit FOV/Range produces distinct visual pixels,
+    //    AND verify smoke cloud NEVER self-culls under Fog of War even when its own center tile has `fog_vis == 0`!
+    renderer.clear_cosmetics();
+    sess.state.u_x[mch] = (48 * TILE_PX) << FP_SHIFT;
+    sess.state.u_x[snp] = (14 * TILE_PX) << FP_SHIFT; // Keep Sniper away so only MCH faces smoke at (58, 56)
+    sess.state.tick += 2;
+    renderer.center_camera_on_world(56 * TILE_PX, 56 * TILE_PX);
+    renderer.set_zoom_instant(1.1);
+    renderer.fog_of_war = true;
+    renderer.update_fog_of_war(&sess.state, true);
+    assert_eq!(renderer.fog_vis[56 * MAP_W + 58], 0, "Smoke cloud blocks LOS to its own center tile (58,56)");
+
+    let empty = BTreeSet::new();
+    let mut sel = BTreeSet::new();
+    sel.insert(mch);
+
+    // Render WITH smoke under FOW -> then WITHOUT smoke (keeping exact same fog map) -> verify bright volumetric smoke rendered!
+    renderer.render(&sess, &empty, false, 1.0, AudioHudState::default(), &disp);
+    let fb_fow_with_smoke = renderer.fb.clone();
+    sess.state.s_active[0] = 0;
+    renderer.render(&sess, &empty, false, 1.0, AudioHudState::default(), &disp);
+    let fb_fow_no_smoke = renderer.fb.clone();
+    let smoke_fow_diff = fb_fow_with_smoke.iter().zip(&fb_fow_no_smoke).filter(|(a, b)| a != b).count();
+    assert!(
+        smoke_fow_diff > 4000,
+        "Volumetric smoke screen MUST visibly render under Fog of War even when blocking LOS to its own center (diff={smoke_fow_diff}px)!"
+    );
+
+    sess.state.s_active[0] = 1;
+    renderer.render(&sess, &empty, false, 1.0, AudioHudState::default(), &disp);
+    let fb_fow_nosel = renderer.fb.clone();
+    renderer.render(&sess, &sel, false, 1.0, AudioHudState::default(), &disp);
+    let fb_fow_sel = renderer.fb.clone();
+    renderer.fog_of_war = false;
+    renderer.render(&sess, &empty, false, 1.0, AudioHudState::default(), &disp);
+    let fb_nofow = renderer.fb.clone();
+
+    let sel_diff = fb_fow_nosel.iter().zip(&fb_fow_sel).filter(|(a, b)| a != b).count();
+    let fow_diff = fb_fow_nosel.iter().zip(&fb_nofow).filter(|(a, b)| a != b).count();
+    assert!(sel_diff > 4000, "Selected unit 3D FOV/LOS/Range overlay must visibly render across viewport (diff={sel_diff}px)");
+    assert!(fow_diff > 20000, "Tactical Fog of War shroud must visibly darken unseen areas across viewport (diff={fow_diff}px)");
+
+    // 5. Verify ZERO floating text / beams / particles leak through Unexplored Fog of War!
+    renderer.clear_cosmetics();
+    renderer.fog_of_war = true;
+    renderer.center_camera_on_world(160 * TILE_PX, 56 * TILE_PX); // Deep unexplored East sector!
+    renderer.set_zoom_instant(1.0);
+    renderer.update_fog_of_war(&sess.state, true);
+    assert_eq!(renderer.fog_vis[56 * MAP_W + 160], 0, "East sector (160,56) must be Unexplored (0)");
+
+    // Let smooth building cutaway fades settle completely before measuring exact pixel diff
+    for _ in 0..30 {
+        renderer.render(&sess, &empty, false, 1.0, AudioHudState::default(), &disp);
+    }
+    let fb_shroud_clean = renderer.fb.clone();
+
+    // Inject enemy floating text + muzzle beam + garrison ring right at center of Unexplored viewport!
+    sess.sim.ev_count = 3;
+    sess.sim.events[0] = neon_order::engine::types::VisualEvent {
+        kind: VEV_FLOAT_TEXT, team: 1, x0: (160 * TILE_PX) as i16, y0: (56 * TILE_PX) as i16,
+        x1: 0, y1: 0, val: 0, text: "SPIRE +38% RNG!",
+    };
+    sess.sim.events[1] = neon_order::engine::types::VisualEvent {
+        kind: VEV_MUZZLE, team: 1, x0: (158 * TILE_PX) as i16, y0: (56 * TILE_PX) as i16,
+        x1: (162 * TILE_PX) as i16, y1: (56 * TILE_PX) as i16, val: DMG_EMP_PHASE as i16, text: "",
+    };
+    sess.sim.events[2] = neon_order::engine::types::VisualEvent {
+        kind: VEV_GARRISON, team: 1, x0: (160 * TILE_PX) as i16, y0: (56 * TILE_PX) as i16,
+        x1: 0, y1: 0, val: 0, text: "",
+    };
+    renderer.ingest_events(&sess.sim, &sess.state);
+    renderer.render(&sess, &empty, false, 1.0, AudioHudState::default(), &disp);
+    let fb_fow_hidden = renderer.fb.clone();
+    // Compare the ENTIRE map viewport (excluding top/bottom HUD telemetry bars like live RND:X.XMS!)
+    let vp_start = (renderer.layout.map_y0 as usize) * renderer.fb_w;
+    let vp_end = (renderer.layout.map_y1 as usize) * renderer.fb_w;
+    let hidden_leak = fb_shroud_clean[vp_start..vp_end]
+        .iter()
+        .zip(&fb_fow_hidden[vp_start..vp_end])
+        .filter(|(a, b)| a != b)
+        .count();
+    assert_eq!(hidden_leak, 0, "Enemy floating text, muzzle beams & garrison rings MUST NOT leak a single pixel through Fog of War (leaked {hidden_leak}px)!");
+
+    renderer.fog_of_war = false;
+    renderer.render(&sess, &empty, false, 1.0, AudioHudState::default(), &disp);
+    let fb_nofow_with_fx = renderer.fb.clone();
+    renderer.clear_cosmetics();
+    renderer.render(&sess, &empty, false, 1.0, AudioHudState::default(), &disp);
+    let fb_nofow_no_fx = renderer.fb.clone();
+    let revealed_fx = fb_nofow_with_fx.iter().zip(&fb_nofow_no_fx).filter(|(a, b)| a != b).count();
+    assert!(revealed_fx > 250, "With Fog of War OFF, floating text/beams/rings must render normally (got {revealed_fx}px)");
+
+    println!(
+        "[PASS] Test 14: Volumetric 3D-lit smoke (smoke_fow_diff={smoke_fow_diff}px), 3-state Fog of War (fow_diff={fow_diff}px, fow_text_leak=0px) & selected-unit 3D FOV/LOS/Range (sel_diff={sel_diff}px, smoke_los={blocked_by_smoke}px) verified!"
+    );
+}
+
+#[test]
+fn test_15_terrain_speeds_mech_wading_fords_and_hires_map() {
+    use neon_order::engine::maps::map_road_splines;
+    use neon_order::render::framebuffer::{AudioHudState, DisplaySettings, PixelRenderer};
+    use std::collections::BTreeSet;
+
+    // 1. Verify Terrain x Unit-Class Speed Matrix in live deterministic simulation!
+    //    Measure exact distance traveled in 30 ticks across pure painted lanes on Map 2!
+    let measure_dist = |unit_type: u8, terrain: u8| -> i32 {
+        let mut s = GameSession::new_on_map(0xface_1500, 0, 2);
+        s.sim.emit_visual_events = false;
+        s.sim.enable_red_ai = false;
+        for i in 0..MAX_UNITS { s.state.u_active[i] = 0; }
+        s.state.unit_alive = 0;
+        // Paint a flat 40-tile strip at y=52..60 with `terrain`
+        for ty in 52..60 {
+            for tx in 40..84 {
+                s.state.tile_type[ty * MAP_W + tx] = terrain;
+                s.state.tile_elev[ty * MAP_W + tx] = if terrain == TERRAIN_WATER || terrain == TERRAIN_FORD { 0 } else { 1 };
+                s.state.tile_bldg[ty * MAP_W + tx] = BLDG_NONE;
+            }
+        }
+        s.state.terrain_ver += 1;
+        let sx = (44 * TILE_PX + 8) << FP_SHIFT;
+        let sy = (56 * TILE_PX + 8) << FP_SHIFT;
+        let gx = (80 * TILE_PX + 8) << FP_SHIFT;
+        let u = s.state.spawn_unit(0, unit_type, sx, sy, 1) as usize;
+        s.enqueue_command(Command::move_units(0, vec![u as u16], gx, sy, 0));
+        for _ in 0..35 { s.step_live(); }
+        (s.state.u_x[u] - sx) >> FP_SHIFT
+    };
+
+    let ifv_road  = measure_dist(UTYPE_IFV, TERRAIN_ROAD);
+    let ifv_open  = measure_dist(UTYPE_IFV, TERRAIN_OPEN);
+    let ifv_farm  = measure_dist(UTYPE_IFV, TERRAIN_HYDRO_FARM);
+    let ifv_ford  = measure_dist(UTYPE_IFV, TERRAIN_FORD);
+    let ifv_woods = measure_dist(UTYPE_IFV, TERRAIN_LIGHT_COVER);
+    assert!(
+        ifv_road > ifv_open + 35 && ifv_open > ifv_farm + 12 && ifv_farm > ifv_woods + 5 && ifv_ford > 20 && ifv_ford < ifv_open,
+        "Wheeled IFV speed must respond strongly to terrain: road={ifv_road} > open={ifv_open} > farm={ifv_farm} > woods={ifv_woods}, ford={ifv_ford}"
+    );
+
+    let mch_road  = measure_dist(UTYPE_WALKER, TERRAIN_ROAD);
+    let mch_open  = measure_dist(UTYPE_WALKER, TERRAIN_OPEN);
+    let mch_woods = measure_dist(UTYPE_WALKER, TERRAIN_LIGHT_COVER);
+    let mch_ford  = measure_dist(UTYPE_WALKER, TERRAIN_FORD);
+    let mch_water = measure_dist(UTYPE_WALKER, TERRAIN_WATER);
+    assert!(
+        mch_road > mch_open && mch_open > mch_woods && mch_ford > mch_water && mch_water >= 12,
+        "Mech Walker must wade deep water slowly & handle woods/fords smoothly: road={mch_road} > open={mch_open} > woods={mch_woods}, ford={mch_ford} > water={mch_water}"
+    );
+    // Bipedal Mechs retain higher % speed in rough Light Woods than Wheeled IFVs, while IFVs dominate highways!
+    let ifv_woods_ratio = (ifv_woods as f32) / (ifv_road as f32);
+    let mch_woods_ratio = (mch_woods as f32) / (mch_road as f32);
+    assert!(
+        mch_woods_ratio > ifv_woods_ratio * 1.45 && ifv_road > mch_road * 16 / 10,
+        "Unit-class terrain differentiation failed: ifv_woods/road={ifv_woods_ratio:.2}, mch_woods/road={mch_woods_ratio:.2}, ifv_road={ifv_road}, mch_road={mch_road}"
+    );
+
+    // 2. Verify River Crossing Rules on a clean synthetic river with a single Southern Ford:
+    //    - Mech Walker CAN wade straight across deep `TERRAIN_WATER`!
+    //    - Wheeled IFV & Infantry MUST detour south across `TERRAIN_FORD` and NEVER touch `TERRAIN_WATER`!
+    let mut riv = GameSession::new_on_map(0xface_1501, 0, 2);
+    riv.sim.emit_visual_events = false;
+    riv.sim.enable_red_ai = false;
+    for i in 0..MAX_UNITS { riv.state.u_active[i] = 0; }
+    riv.state.unit_alive = 0;
+    // Full north-to-south deep river barrier at x=57..60 with ONE shallow rocky FORD at y=62..65!
+    // Mech Walker at y=46 wades straight across deep water; IFV & BRC MUST detour down to the Ford!
+    for ty in 0..MAP_H {
+        for tx in 44..74 {
+            riv.state.tile_type[ty * MAP_W + tx] = TERRAIN_OPEN;
+            riv.state.tile_elev[ty * MAP_W + tx] = 1;
+            riv.state.tile_bldg[ty * MAP_W + tx] = BLDG_NONE;
+        }
+        for tx in 57..=60 {
+            riv.state.tile_elev[ty * MAP_W + tx] = 0;
+            riv.state.tile_type[ty * MAP_W + tx] = if (62..=65).contains(&ty) { TERRAIN_FORD } else { TERRAIN_WATER };
+        }
+    }
+    riv.state.terrain_ver += 1;
+
+    let mch = riv.state.spawn_unit(0, UTYPE_WALKER,   (53 * TILE_PX + 8) << FP_SHIFT, (44 * TILE_PX + 8) << FP_SHIFT, 1) as usize;
+    let ifv = riv.state.spawn_unit(0, UTYPE_IFV,      (53 * TILE_PX + 8) << FP_SHIFT, (54 * TILE_PX + 8) << FP_SHIFT, 1) as usize;
+    let brc = riv.state.spawn_unit(0, UTYPE_BREACHER, (53 * TILE_PX + 8) << FP_SHIFT, (58 * TILE_PX + 8) << FP_SHIFT, 1) as usize;
+    riv.enqueue_command(Command::move_units(0, vec![mch as u16], (65 * TILE_PX + 8) << FP_SHIFT, (44 * TILE_PX + 8) << FP_SHIFT, 0));
+    riv.enqueue_command(Command::move_units(0, vec![ifv as u16], (65 * TILE_PX + 8) << FP_SHIFT, (54 * TILE_PX + 8) << FP_SHIFT, 0));
+    riv.enqueue_command(Command::move_units(0, vec![brc as u16], (65 * TILE_PX + 8) << FP_SHIFT, (58 * TILE_PX + 8) << FP_SHIFT, 0));
+
+    let mut mch_waded_deep = false;
+    let mut ifv_crossed_ford = false;
+    let mut brc_crossed_ford = false;
+    for _ in 0..420 {
+        riv.step_live();
+        for &(uid, name) in &[(ifv, "IFV"), (brc, "BRC")] {
+            let tx = (riv.state.u_x[uid] >> (FP_SHIFT + 4)) as usize;
+            let ty = (riv.state.u_y[uid] >> (FP_SHIFT + 4)) as usize;
+            let tt = riv.state.tile_type[ty * MAP_W + tx];
+            assert_ne!(tt, TERRAIN_WATER, "{name} illegally entered DEEP RIVER water instead of using Ford/Bridge!");
+            if tt == TERRAIN_FORD {
+                if uid == ifv { ifv_crossed_ford = true; }
+                if uid == brc { brc_crossed_ford = true; }
+            }
+        }
+        let mtx = (riv.state.u_x[mch] >> (FP_SHIFT + 4)) as usize;
+        let mty = (riv.state.u_y[mch] >> (FP_SHIFT + 4)) as usize;
+        if riv.state.tile_type[mty * MAP_W + mtx] == TERRAIN_WATER {
+            mch_waded_deep = true;
+        }
+    }
+    assert!(mch_waded_deep, "Mech Walker MUST wade straight across deep river when bridge/ford is far!");
+    assert!((riv.state.u_x[mch] >> (FP_SHIFT + 4)) >= 63, "Mech Walker must finish crossing river onto East bank!");
+    assert!(ifv_crossed_ford && (riv.state.u_x[ifv] >> (FP_SHIFT + 4)) >= 63, "Wheeled IFV must cross river cleanly via Shallow Ford!");
+    assert!(brc_crossed_ford && (riv.state.u_x[brc] >> (FP_SHIFT + 4)) >= 63, "Infantry squad must cross river cleanly via Shallow Ford!");
+
+    // 3. Verify ALL 3 Redesigned Maps have genuine off-grid curved roads, shallow River Fords, and 2x Hi-Res textures!
+    for map_id in 0..NUM_MAPS as i32 {
+        let sess = GameSession::new_on_map(0x9900 + map_id as u32, 0, map_id);
+        let ford_tiles = sess.state.tile_type.iter().filter(|&&t| t == TERRAIN_FORD).count();
+        assert!(ford_tiles >= 6, "Map {map_id} must feature shallow rocky River Fords (got {ford_tiles} tiles)");
+        // Check road splines genuinely curve diagonally/off-axis (not rigid X/Y rails!)
+        let splines = map_road_splines(map_id);
+        let mut diag_segs = 0usize;
+        for sp in &splines {
+            for win in sp.pts.windows(2) {
+                let dx = (win[1].0 - win[0].0).abs();
+                let dy = (win[1].1 - win[0].1).abs();
+                if dx > 2.0 && dy > 2.0 {
+                    let ratio = dx.min(dy) / dx.max(dy);
+                    if ratio > 0.22 { diag_segs += 1; }
+                }
+            }
+        }
+        assert!(diag_segs >= 120, "Map {map_id} roads must sweep organically off-grid (got {diag_segs} curved diagonal segments)");
+    }
+
+    // 4. Verify 2x Hi-Res Ground Cache renders cleanly at both close-up (1.8x) and overview (0.45x) zoom!
+    let mut renderer = PixelRenderer::with_size(1280, 720);
+    renderer.show_launch_menu = false;
+    renderer.fog_of_war = false;
+    let disp = DisplaySettings { win_w: 1280, win_h: 720, ..DisplaySettings::default() };
+    let empty = BTreeSet::new();
+    let map0 = GameSession::new_on_map(0x51a7_c0de, 0, 0);
+    let mut ford_cx = 110;
+    let mut ford_cy = 100;
+    'find_ford15: for ty in 60..170 {
+        for tx in 70..160 {
+            if map0.state.tile_type[ty * MAP_W + tx] == TERRAIN_FORD {
+                ford_cx = tx as i32;
+                ford_cy = ty as i32;
+                break 'find_ford15;
+            }
+        }
+    }
+    renderer.set_zoom_instant(1.85);
+    renderer.center_camera_on_world(ford_cx * TILE_PX, ford_cy * TILE_PX); // Focus right on Map 0 Rocky River Ford!
+    renderer.render(&map0, &empty, false, 1.0, AudioHudState::default(), &disp);
+    let fb_hi = renderer.fb.clone();
+    // Measure high-frequency local micro-texture contrast across center viewport (must be rich, not flat/blurry!)
+    let mut detail_edges = 0usize;
+    for y in 160..540 {
+        for x in 240..1040 {
+            let a = fb_hi[y * 1280 + x];
+            let b = fb_hi[y * 1280 + x + 1];
+            let dr = (((a >> 16) & 0xff) as i32 - ((b >> 16) & 0xff) as i32).abs();
+            let dg = (((a >> 8) & 0xff) as i32 - ((b >> 8) & 0xff) as i32).abs();
+            let db = ((a & 0xff) as i32 - (b & 0xff) as i32).abs();
+            if dr + dg + db >= 14 { detail_edges += 1; }
+        }
+    }
+    assert!(detail_edges > 28_000, "2x Hi-Res map textures must exhibit crisp high-frequency micro-detail @ 1.85x zoom (got {detail_edges} detail edges)");
+
+    println!(
+        "[PASS] Test 15: UnitxTerrain speeds (IFV road={ifv_road}/open={ifv_open}/farm={ifv_farm}/woods={ifv_woods}, MCH wade={mch_water}), Mech deep-river wading vs IFV/Infantry River Ford routing & 2x Hi-Res textures (detail_edges={detail_edges}) verified!"
+    );
+}
+
+#[test]
+fn test_16_zero_stutter_explosion_building_collapse_and_frame_budget() {
+    use neon_order::render::framebuffer::{AudioHudState, DisplaySettings, PixelRenderer};
+    use std::collections::BTreeSet;
+
+    let mut renderer = PixelRenderer::with_size(1280, 720);
+    renderer.show_launch_menu = false;
+    renderer.fog_of_war = true;
+    let disp = DisplaySettings { win_w: 1280, win_h: 720, ..DisplaySettings::default() };
+    let empty = BTreeSet::new();
+
+    let mut sess = GameSession::new_on_map(0xbeef_1600, 0, 0);
+    sess.sim.enable_red_ai = false;
+    renderer.set_zoom_instant(1.35);
+    renderer.center_camera_on_world(129 * TILE_PX, 114 * TILE_PX);
+
+    // 1. Initial warm map load (pre-warms 2x ground cache + ALL 3 damage stages of every building!)
+    renderer.render(&sess, &empty, false, 1.0, AudioHudState::default(), &disp);
+
+    // 2. Measure damage transition frames (dmg 0 -> 1 -> 2) right before explosion: must NOT stutter!
+    let spire = sess.state.building_at_world(129 * TILE_PX, 114 * TILE_PX) as usize;
+    let max_hp = sess.state.b_max_hp[spire];
+    sess.state.b_hp[spire] = (max_hp * 50) / 100; // dmg_idx = 1
+    let t_d1 = Instant::now();
+    renderer.render(&sess, &empty, false, 1.0, AudioHudState::default(), &disp);
+    let dmg1_ms = t_d1.elapsed().as_secs_f64() * 1000.0;
+
+    sess.state.b_hp[spire] = (max_hp * 20) / 100; // dmg_idx = 2 (critical!)
+    let t_d2 = Instant::now();
+    renderer.render(&sess, &empty, false, 1.0, AudioHudState::default(), &disp);
+    let dmg2_ms = t_d2.elapsed().as_secs_f64() * 1000.0;
+
+    // 3. Trigger live building collapse (bumps `terrain_ver`!) + 6 simultaneous heavy unit explosions!
+    let bx = sess.state.b_x[spire] as usize;
+    let by = sess.state.b_y[spire] as usize;
+    let bw = sess.state.b_w[spire] as usize;
+    let bh = sess.state.b_h[spire] as usize;
+    let (bcx, bcy) = sess.state.building_center_px(spire);
+    sess.state.b_active[spire] = 0;
+    sess.state.b_hp[spire] = 0;
+    for ty in by..(by + bh) {
+        for tx in bx..(bx + bw) {
+            sess.state.tile_type[ty * MAP_W + tx] = TERRAIN_RUIN;
+            sess.state.tile_bldg[ty * MAP_W + tx] = BLDG_NONE;
+        }
+    }
+    sess.state.terrain_ver += 1;
+    sess.state.tick += 2;
+    sess.sim.ev_count = 7;
+    sess.sim.events[0] = VisualEvent {
+        kind: VEV_BUILDING_COLLAPSE, team: 0, x0: bcx as i16, y0: bcy as i16, x1: 48, y1: 0, val: 0, text: "",
+    };
+    for k in 1..7usize {
+        sess.sim.events[k] = VisualEvent {
+            kind: VEV_EXPLOSION, team: 0, x0: (bcx + (k as i32) * 14 - 40) as i16, y0: (bcy + ((k as i32 & 1) * 18 - 9)) as i16,
+            x1: 26, y1: UTYPE_WALKER as i16, val: 0, text: "",
+        };
+    }
+    renderer.ingest_events(&sess.sim, &sess.state);
+
+    let t_col = Instant::now();
+    renderer.render(&sess, &empty, false, 1.0, AudioHudState::default(), &disp);
+    let collapse_ms = t_col.elapsed().as_secs_f64() * 1000.0;
+
+    // 4. Steady-state combat render average over 10 frames
+    let t_st = Instant::now();
+    for _ in 0..10 {
+        sess.state.tick += 1;
+        renderer.step_fx();
+        renderer.render(&sess, &empty, false, 1.0, AudioHudState::default(), &disp);
+    }
+    let avg_steady_ms = (t_st.elapsed().as_secs_f64() * 1000.0) / 10.0;
+
+    assert!(
+        dmg1_ms < avg_steady_ms * 3.0 + 25.0 && dmg2_ms < avg_steady_ms * 3.0 + 25.0 && dmg1_ms < 85.0 && dmg2_ms < 85.0,
+        "Pre-explosion building damage stages must NOT stutter (dmg1={dmg1_ms:.2}ms, dmg2={dmg2_ms:.2}ms, steady={avg_steady_ms:.2}ms)!"
+    );
+    assert!(
+        collapse_ms < avg_steady_ms * 3.0 + 20.0 && collapse_ms < 75.0,
+        "Building collapse + 6 simultaneous explosions must use dirty-tile rubble patch with ZERO 300ms freeze (got {collapse_ms:.2}ms, steady={avg_steady_ms:.2}ms)!"
+    );
+
+    println!(
+        "[PASS] Test 16: Zero-stutter explosions & building collapse verified (dmg1={dmg1_ms:.2}ms, dmg2={dmg2_ms:.2}ms, collapse+6xExp={collapse_ms:.2}ms, steady={avg_steady_ms:.2}ms)!"
+    );
+}
+
+#[test]
+fn test_17_fire_explosion_sprites_and_blocking_burning_vehicle_wrecks() {
+    use neon_order::render::framebuffer::{AudioHudState, DisplaySettings, PixelRenderer};
+    use std::collections::BTreeSet;
+
+    // 1. Verify pre-baked 8-frame pixel-art fire sprites, 12-frame volumetric explosion sprites,
+    //    and 2x hi-res charred vehicle wrecks for IFV, MCH, and SUP!
+    let mut renderer = PixelRenderer::with_size(1280, 720);
+    renderer.show_launch_menu = false;
+    renderer.fog_of_war = false;
+    let disp = DisplaySettings { win_w: 1280, win_h: 720, ..DisplaySettings::default() };
+
+    for f in 0..8 {
+        let sp = &renderer.atlas.fire_frames[f];
+        assert_eq!((sp.w, sp.h), (48, 64));
+        let hot_px = sp.pixels.iter().filter(|&&p| (p >> 24) >= 180 && ((p >> 16) & 0xff) >= 220).count();
+        assert!(hot_px > 180, "Fire sprite frame {f} must have rich incandescent flame pixels (got {hot_px})");
+    }
+    for f in 0..12 {
+        let sp = &renderer.atlas.explosion_frames[f];
+        assert_eq!((sp.w, sp.h), (96, 96));
+        let vis_px = sp.pixels.iter().filter(|&&p| (p >> 24) >= 64).count();
+        assert!(vis_px > 180, "Explosion sprite frame {f} must have rich volumetric blast pixels (got {vis_px})");
+    }
+    for ut in [UTYPE_IFV, UTYPE_WALKER, UTYPE_SUPPLY, UTYPE_APC] {
+        let wb = renderer.atlas.get_wreck_body(0, ut, 32).expect("vehicle wreck body");
+        let opaque = wb.pixels.iter().filter(|&&p| (p & 0xff00_0000) == 0xff00_0000).count();
+        assert!(opaque > 250, "Charred wreck body for unit_type={ut} must preserve hi-res hull silhouette (got {opaque}px)");
+    }
+
+    // 2. Verify destroyed vehicles spawn persistent blocking burning/smoking wrecks in deterministic sim!
+    let mut s = GameSession::new_on_map(0xdead_1701, 0, 2);
+    s.sim.enable_red_ai = false;
+    for i in 0..MAX_UNITS { s.state.u_active[i] = 0; }
+    s.state.unit_alive = 0;
+    // Build a clean 5-tile-tall open road corridor across x=45..75, y=50..59
+    for ty in 48..62 {
+        for tx in 44..76 {
+            s.state.tile_type[ty * MAP_W + tx] = TERRAIN_ROAD;
+            s.state.tile_elev[ty * MAP_W + tx] = 1;
+            s.state.tile_bldg[ty * MAP_W + tx] = BLDG_NONE;
+        }
+    }
+    s.state.terrain_ver += 1;
+
+    // Place a Red Strider Mech right on the centerline (58, 55) & a Blue Strider shooting it point-blank!
+    let blue_killer = s.state.spawn_unit(0, UTYPE_WALKER, (53 * TILE_PX + 8) << FP_SHIFT, (55 * TILE_PX + 8) << FP_SHIFT, 3) as usize;
+    let red_victim = s.state.spawn_unit(1, UTYPE_WALKER, (58 * TILE_PX + 8) << FP_SHIFT, (55 * TILE_PX + 8) << FP_SHIFT, 0) as usize;
+    s.state.u_hp[red_victim] = 12; // 1 hit kill!
+    s.state.u_era[red_victim] = 0;
+    s.state.u_heading[red_victim] = 0; // rear armor facing Blue for guaranteed clean kill
+    s.enqueue_command(Command::attack_unit(0, vec![blue_killer as u16], red_victim as i16));
+
+    let mut killed = false;
+    for _ in 0..80 {
+        s.step_live();
+        if s.state.u_active[red_victim] == 0 {
+            killed = true;
+            break;
+        }
+    }
+    assert!(killed, "Blue Strider must destroy damaged Red Strider Mech!");
+    assert_eq!(s.state.wreck_alive, 1, "Destroyed Strider Mech must spawn exactly 1 persistent vehicle wreck!");
+    assert_eq!(s.state.w_active[0], 1);
+    assert_eq!(s.state.w_unit_type[0], UTYPE_WALKER);
+    assert!(s.state.w_burn_ttl[0] >= 350, "Freshly destroyed Mech wreck must burn with roaring flames (got ttl={})", s.state.w_burn_ttl[0]);
+    assert!(s.state.w_smoke_ttl[0] >= 750, "Freshly destroyed Mech wreck must emit rising dark smoke (got ttl={})", s.state.w_smoke_ttl[0]);
+    let wtx = (s.state.w_x[0] >> (FP_SHIFT + 4)) as usize;
+    let wty = (s.state.w_y[0] >> (FP_SHIFT + 4)) as usize;
+    assert_eq!(s.state.tile_type[wty * MAP_W + wtx], TERRAIN_WRECK, "Wreck tile must be marked TERRAIN_WRECK (blocking vehicles/mechs)!");
+
+    // 3. Build a 5-tile burning wreck roadblock at x=58, y=53..=57 -> verify vehicles & mechs MUST route around it,
+    //    while foot infantry can scramble directly through the wreckage for cover!
+    for wy in [53i32, 54, 56, 57] {
+        s.sim.spawn_vehicle_wreck(&mut s.state, UTYPE_IFV, 1, (58 * TILE_PX + 8) << FP_SHIFT, (wy * TILE_PX + 8) << FP_SHIFT, 64, 96);
+    }
+    assert_eq!(s.state.wreck_alive, 5);
+    s.state.u_active[blue_killer] = 0;
+    s.state.unit_alive = 0;
+
+    let ifv = s.state.spawn_unit(0, UTYPE_IFV,      (52 * TILE_PX + 8) << FP_SHIFT, (55 * TILE_PX + 8) << FP_SHIFT, 1) as usize;
+    let mch = s.state.spawn_unit(0, UTYPE_WALKER,   (50 * TILE_PX + 8) << FP_SHIFT, (55 * TILE_PX + 8) << FP_SHIFT, 1) as usize;
+    let brc = s.state.spawn_unit(0, UTYPE_BREACHER, (55 * TILE_PX + 8) << FP_SHIFT, (55 * TILE_PX + 8) << FP_SHIFT, 1) as usize;
+    s.enqueue_command(Command::move_units(0, vec![ifv as u16], (65 * TILE_PX + 8) << FP_SHIFT, (55 * TILE_PX + 8) << FP_SHIFT, 0));
+    s.enqueue_command(Command::move_units(0, vec![mch as u16], (66 * TILE_PX + 8) << FP_SHIFT, (54 * TILE_PX + 8) << FP_SHIFT, 0));
+    s.enqueue_command(Command::move_units(0, vec![brc as u16], (62 * TILE_PX + 8) << FP_SHIFT, (55 * TILE_PX + 8) << FP_SHIFT, 0));
+
+    let mut brc_used_wreck_cover = false;
+    for _ in 0..240 {
+        s.step_live();
+        for &(uid, label) in &[(ifv, "IFV"), (mch, "MCH")] {
+            let tx = (s.state.u_x[uid] >> (FP_SHIFT + 4)) as usize;
+            let ty = (s.state.u_y[uid] >> (FP_SHIFT + 4)) as usize;
+            assert_ne!(
+                s.state.tile_type[ty * MAP_W + tx], TERRAIN_WRECK,
+                "{label} illegally drove through a blocking destroyed vehicle wreck!"
+            );
+        }
+        let btx = (s.state.u_x[brc] >> (FP_SHIFT + 4)) as usize;
+        let bty = (s.state.u_y[brc] >> (FP_SHIFT + 4)) as usize;
+        if s.state.tile_type[bty * MAP_W + btx] == TERRAIN_WRECK {
+            brc_used_wreck_cover = true;
+        }
+    }
+    assert!((s.state.u_x[ifv] >> (FP_SHIFT + 4)) >= 63, "IFV must cleanly detour around the blocking vehicle wreck wall!");
+    assert!((s.state.u_x[mch] >> (FP_SHIFT + 4)) >= 63, "Mech Walker must cleanly detour around the blocking vehicle wreck wall!");
+    assert!(brc_used_wreck_cover && (s.state.u_x[brc] >> (FP_SHIFT + 4)) >= 60, "Infantry must be able to scramble through & take cover behind vehicle wrecks!");
+
+    // 4. Verify rendering burning wrecks + active explosions produces dramatic visual pixels!
+    renderer.set_zoom_instant(1.55);
+    renderer.center_camera_on_world(58 * TILE_PX, 55 * TILE_PX);
+    renderer.render(&s, &BTreeSet::new(), false, 1.0, AudioHudState::default(), &disp);
+    let fb_with_wrecks = renderer.fb.clone();
+    // Trigger an explosion right at camera center and verify 12-frame fireball renders vividly!
+    s.sim.ev_count = 1;
+    s.sim.events[0] = VisualEvent {
+        kind: VEV_EXPLOSION, team: 0, x0: (58 * TILE_PX) as i16, y0: (55 * TILE_PX) as i16, x1: 28, y1: UTYPE_WALKER as i16, val: 0, text: "",
+    };
+    renderer.ingest_events(&s.sim, &s.state);
+    for _ in 0..4 { renderer.step_fx(); }
+    renderer.render(&s, &BTreeSet::new(), false, 1.0, AudioHudState::default(), &disp);
+    let vp0 = (renderer.layout.map_y0 as usize) * renderer.fb_w;
+    let vp1 = (renderer.layout.map_y1 as usize) * renderer.fb_w;
+    let exp_diff = fb_with_wrecks[vp0..vp1].iter().zip(&renderer.fb[vp0..vp1]).filter(|(a, b)| a != b).count();
+    assert!(exp_diff > 3500, "12-frame volumetric fireball explosion sprite must render dramatically (got {exp_diff}px diff)!");
+
+    // 5. Step until flames extinguish -> verify burn_ttl == 0 while smoke continues, then smoke extinguishes while hulk stays blocking!
+    for _ in 0..220 { s.step_live(); }
+    assert_eq!(s.state.w_burn_ttl[0], 0, "Vehicle flames must naturally die down after burning period!");
+    assert!(s.state.w_smoke_ttl[0] > 0, "Charred vehicle wreck must continue emitting smoldering smoke after flames die!");
+    for _ in 0..450 { s.step_live(); }
+    assert_eq!(s.state.w_smoke_ttl[0], 0, "Vehicle smoke plume must eventually clear!");
+    assert_eq!(s.state.w_active[0], 1, "Burnt-out charred vehicle hulk must remain rendered on battlefield!");
+    assert_eq!(s.state.tile_type[wty * MAP_W + wtx], TERRAIN_WRECK, "Burnt-out vehicle hulk must remain blocking!");
+
+    println!(
+        "[PASS] Test 17: 8-frame pixel fire, 12-frame volumetric explosions (exp_diff={exp_diff}px) & persistent blocking burning/smoking vehicle wrecks verified!"
+    );
+}
+
+#[test]
+fn test_21_explosion_in_smoke_layering_and_lighting() {
+    use neon_order::render::framebuffer::{world_elev_z, AudioHudState, DisplaySettings, PixelRenderer};
+    use neon_order::render::smoke_fx::{explosion_in_smoke_factor, ActiveExplosion};
+    use std::collections::BTreeSet;
+
+    let mut renderer = PixelRenderer::with_size(1280, 720);
+    renderer.show_launch_menu = false;
+    renderer.fog_of_war = false;
+    let disp = DisplaySettings { win_w: 1280, win_h: 720, ..DisplaySettings::default() };
+    let empty = BTreeSet::new();
+
+    // 1. Verify all 12 pre-baked `in_smoke_blast_frames` exist (112x112, soft subsurface scatter!)
+    assert_eq!(renderer.atlas.in_smoke_blast_frames.len(), 12);
+    let mut soft_alpha_total = 0usize;
+    let mut warm_scatter_total = 0usize;
+    for f in 0..12 {
+        let sp = &renderer.atlas.in_smoke_blast_frames[f];
+        assert_eq!((sp.w, sp.h), (112, 112), "in_smoke_blast_frames[{f}] must be 112x112");
+        let min_a = if f < 11 { 24 } else { 8 }; // Frame 11 is the fading ember dissipation tail!
+        let vis_px = sp.pixels.iter().filter(|&&p| (p >> 24) >= min_a).count();
+        assert!(vis_px > 180, "in_smoke_blast_frames[{f}] must contain diffused scatter pixels (got {vis_px})");
+        for &p in &sp.pixels {
+            let a = p >> 24;
+            if a >= 16 && a <= 190 {
+                soft_alpha_total += 1;
+            }
+            if a >= 32 && f <= 5 {
+                let r = (p >> 16) & 0xff;
+                let g = (p >> 8) & 0xff;
+                let b = p & 0xff;
+                if r >= 180 && r > b + 60 && g >= 60 {
+                    warm_scatter_total += 1;
+                }
+            }
+        }
+    }
+    assert!(soft_alpha_total > 8000, "in_smoke_blast_frames must have broad soft translucent scatter halos (got {soft_alpha_total})");
+    assert!(warm_scatter_total > 4000, "Igniting in-smoke frames must radiate warm amber/orange subsurface scatter (got {warm_scatter_total})");
+
+    // 2. Verify `explosion_in_smoke_factor` accurately detects tactical smoke, wreck smoke & fire plumes!
+    let mut s = GameSession::new_on_map(0x1818_0001, 0, 2);
+    s.sim.enable_red_ai = false;
+    for i in 0..MAX_UNITS { s.state.u_active[i] = 0; }
+    s.state.unit_alive = 0;
+    for ty in 48..72 {
+        for tx in 48..84 {
+            let idx = ty * MAP_W + tx;
+            s.state.tile_type[idx] = TERRAIN_TARMAC;
+            s.state.tile_elev[idx] = 1;
+            s.state.tile_bldg[idx] = BLDG_NONE;
+        }
+    }
+    s.state.terrain_ver += 1;
+
+    let cx = 62 * TILE_PX;
+    let cy = 60 * TILE_PX;
+    assert_eq!(explosion_in_smoke_factor(&s.state, cx, cy), 0.0, "Open air with no smoke must yield 0.0");
+
+    // Tactical smoke cloud centered at (62, 60)
+    s.state.s_active[0] = 1;
+    s.state.s_x[0] = cx << FP_SHIFT;
+    s.state.s_y[0] = cy << FP_SHIFT;
+    s.state.s_radius[0] = 58;
+    s.state.s_ttl[0] = 280;
+    s.state.smoke_alive = 1;
+    let f_center = explosion_in_smoke_factor(&s.state, cx, cy);
+    let f_edge = explosion_in_smoke_factor(&s.state, cx + 44, cy);
+    let f_far = explosion_in_smoke_factor(&s.state, cx + 140, cy);
+    assert!(f_center >= 0.85, "Center of tactical smoke cloud must score high immersion (got {f_center:.2})");
+    assert!(f_edge >= 0.25 && f_edge < f_center, "Smoke perimeter must fall off smoothly (edge={f_edge:.2} vs center={f_center:.2})");
+    assert!(f_far < 0.05, "Far open-air point must yield near-zero immersion (got {f_far:.2})");
+
+    // Wreck smoke & fire plume immersion checks
+    s.state.s_active[0] = 0;
+    s.state.smoke_alive = 0;
+    s.sim.spawn_vehicle_wreck(&mut s.state, UTYPE_APC, 1, cx << FP_SHIFT, cy << FP_SHIFT, 32, 32);
+    let f_wreck = explosion_in_smoke_factor(&s.state, cx + 4, cy);
+    assert!(f_wreck >= 0.50, "Burning APC wreck smoke plume must register in-smoke immersion (got {f_wreck:.2})");
+    s.state.w_active[0] = 0;
+    s.state.wreck_alive = 0;
+    s.state.f_active[0] = 1;
+    s.state.f_x[0] = cx << FP_SHIFT;
+    s.state.f_y[0] = cy << FP_SHIFT;
+    s.state.f_radius[0] = 24;
+    s.state.f_ttl[0] = 120;
+    s.state.fire_alive = 1;
+    let f_fire = explosion_in_smoke_factor(&s.state, cx, cy);
+    assert!(f_fire >= 0.45, "Active fire soot plume must register in-smoke immersion (got {f_fire:.2})");
+    s.state.f_active[0] = 0;
+    s.state.fire_alive = 0;
+
+    // 3. Visual QA verification: In-Smoke Explosion vs Unlit Smoke vs Open-Air Explosion & 3D Depth Interleaving!
+    let ez = world_elev_z(&s.state, cx, cy);
+    renderer.set_zoom_instant(1.55);
+    renderer.center_camera_on_world(cx, cy);
+    let (blast_fb_x, blast_fb_y) = renderer.world_to_fb(cx, cy);
+    let vp0 = (renderer.layout.map_y0 as usize) * renderer.fb_w;
+    let vp1 = (renderer.layout.map_y1 as usize) * renderer.fb_w;
+
+    // Case A: Tactical smoke cloud alone (unlit)
+    s.state.s_active[0] = 1;
+    s.state.smoke_alive = 1;
+    renderer.clear_cosmetics();
+    renderer.render(&s, &empty, false, 1.0, AudioHudState::default(), &disp);
+    let fb_smoke_only = renderer.fb.clone();
+
+    // Case B: Explosion INSIDE tactical smoke cloud (embedded at wz = ez + 6 -> sandwiched between rear & foreground puffs!)
+    renderer.explosions.push(ActiveExplosion {
+        wx: cx, wy: cy, wz: ez + 6, scale: 1.18, age: 3, max_age: 24, flip_x: false,
+    });
+    renderer.render(&s, &empty, false, 1.0, AudioHudState::default(), &disp);
+    let fb_in_smoke = renderer.fb.clone();
+
+    // Case C: Same explosion elevated ABOVE smoke crown (wz = ez + 95 -> sorted strictly in front of foreground puffs!)
+    renderer.explosions[0].wz = ez + 95;
+    renderer.render(&s, &empty, false, 1.0, AudioHudState::default(), &disp);
+    let fb_above_smoke = renderer.fb.clone();
+
+    // Case D: Same explosion in OPEN AIR (no smoke!)
+    s.state.s_active[0] = 0;
+    s.state.smoke_alive = 0;
+    renderer.explosions[0].wz = ez + 6;
+    renderer.render(&s, &empty, false, 1.0, AudioHudState::default(), &disp);
+    let fb_open_air = renderer.fb.clone();
+
+    let diff_vs_open = fb_in_smoke[vp0..vp1].iter().zip(&fb_open_air[vp0..vp1]).filter(|(a, b)| a != b).count();
+    let diff_vs_unlit_smoke = fb_in_smoke[vp0..vp1].iter().zip(&fb_smoke_only[vp0..vp1]).filter(|(a, b)| a != b).count();
+    let diff_depth_interleave = fb_in_smoke[vp0..vp1].iter().zip(&fb_above_smoke[vp0..vp1]).filter(|(a, b)| a != b).count();
+
+    assert!(diff_vs_open > 6000, "In-smoke detonation must look dramatically different from open-air blast (diff={diff_vs_open}px)");
+    assert!(diff_vs_unlit_smoke > 5000, "In-smoke detonation must illuminate & transform surrounding smoke cloud (diff={diff_vs_unlit_smoke}px)");
+    assert!(diff_depth_interleave > 3000, "Embedded blast must depth-interleave behind foreground smoke puffs vs elevated blast (diff={diff_depth_interleave}px)");
+
+    // Measure warm fiery thundercloud internal glow in surrounding smoke ring (45..115 fb px from blast center!)
+    let mut warm_glow_ring_px = 0usize;
+    let y0 = (renderer.layout.map_y0 as usize).max(0);
+    let y1 = (renderer.layout.map_y1 as usize).min(renderer.fb_h);
+    for py in y0..y1 {
+        for px in 0..renderer.fb_w {
+            let dx = (px as i32) - blast_fb_x;
+            let dy = (py as i32) - blast_fb_y;
+            let d2 = dx * dx + dy * dy;
+            if !(45 * 45..=120 * 120).contains(&d2) {
+                continue;
+            }
+            let p_unlit = fb_smoke_only[py * renderer.fb_w + px];
+            let p_lit = fb_in_smoke[py * renderer.fb_w + px];
+            let r0 = ((p_unlit >> 16) & 0xff) as i32;
+            let b0 = (p_unlit & 0xff) as i32;
+            let r1 = ((p_lit >> 16) & 0xff) as i32;
+            let b1 = (p_lit & 0xff) as i32;
+            // Warm fiery orange-amber shift: R jumps & (R - B) warmth surges dramatically!
+            if r1 >= r0 + 28 && (r1 - b1) >= (r0 - b0) + 32 {
+                warm_glow_ring_px += 1;
+            }
+        }
+    }
+    assert!(
+        warm_glow_ring_px > 600,
+        "Thundercloud internal flash must warmly illuminate surrounding smoke billows in outer ring (got {warm_glow_ring_px}px)!"
+    );
+
+    // 4. Verify FOW strictly hides explosions inside unexplored shroud (0 leaked pixels!)
+    renderer.clear_cosmetics();
+    renderer.fog_of_war = true;
+    renderer.update_fog_of_war(&s.state, true); // 0 friendly units -> entire viewport is Unexplored (0)!
+    assert_eq!(renderer.fog_vis[60 * MAP_W + 62], 0);
+    renderer.render(&s, &empty, false, 1.0, AudioHudState::default(), &disp);
+    let fb_fow_clean = renderer.fb.clone();
+    renderer.explosions.push(ActiveExplosion {
+        wx: cx, wy: cy, wz: ez + 6, scale: 1.2, age: 3, max_age: 24, flip_x: false,
+    });
+    renderer.render(&s, &empty, false, 1.0, AudioHudState::default(), &disp);
+    let fow_exp_leak = fb_fow_clean[vp0..vp1].iter().zip(&renderer.fb[vp0..vp1]).filter(|(a, b)| a != b).count();
+    assert_eq!(fow_exp_leak, 0, "Explosions inside unexplored FOW shroud must leak ZERO pixels (leaked {fow_exp_leak}px)!");
+
+    println!(
+        "[PASS] Test 21: In-smoke blast graphics (factor={f_center:.2}/wreck={f_wreck:.2}/fire={f_fire:.2}), thundercloud internal glow ({warm_glow_ring_px}px ring), 3D puff interleaving ({diff_depth_interleave}px) & FOW gating verified!"
+    );
+}
+
+#[test]
+fn test_18_apc_transport_load_unload_and_garrison() {
+    use neon_order::render::sprites::SpriteAtlas;
+
+    // 1. Verify UnitDef transport capacities (`APC=2`, `IFV=1`, others `0`)
+    assert_eq!(UNIT_DEFS[UTYPE_APC as usize].transport_cap, 2, "Stryker APC must carry 2 squads");
+    assert_eq!(UNIT_DEFS[UTYPE_IFV as usize].transport_cap, 1, "Razorback IFV must carry 1 squad");
+    assert_eq!(UNIT_DEFS[UTYPE_BREACHER as usize].transport_cap, 0);
+    assert_eq!(UNIT_DEFS[UTYPE_WALKER as usize].transport_cap, 0);
+
+    let mut s = GameSession::new_on_map(0x1919_0001, 0, 0);
+    s.sim.emit_visual_events = false;
+    s.sim.enable_red_ai = false;
+    for i in 0..MAX_UNITS {
+        if s.state.u_active[i] != 0 {
+            if s.state.u_garrison_bldg[i] >= 0 {
+                s.state.evacuate_unit_from_building(i, (120 * TILE_PX) << FP_SHIFT, (120 * TILE_PX) << FP_SHIFT);
+            }
+            s.state.u_active[i] = 0;
+        }
+    }
+    s.state.unit_alive = 0;
+
+    // Target 2x2 standing building (`b_cap == 2`) at (135, 109) on Map 0
+    let target_bldg = s.state.building_at_world(135 * TILE_PX, 109 * TILE_PX);
+    assert!(target_bldg >= 0);
+    let tb = target_bldg as usize;
+    assert_eq!(s.state.b_cap[tb], 2);
+    assert_eq!(s.state.b_occ_cnt[tb], 0);
+
+    // Clear a clean open road staging corridor West of target_bldg (x=114..134, y=107..113)
+    for ty in 107..=113 {
+        for tx in 114..=133 {
+            let idx = ty * MAP_W + tx;
+            if s.state.tile_type[idx] != TERRAIN_BUILDING {
+                s.state.tile_type[idx] = TERRAIN_ROAD;
+                s.state.tile_elev[idx] = 1;
+            }
+        }
+    }
+    s.state.terrain_ver += 1;
+
+    // 2. Spawn 1 APC and 3 Breachers ~90 px away -> CMD_LOAD auto-approaches & boards exactly 2 squads!
+    let apc = s.state.spawn_unit(0, UTYPE_APC, (118 * TILE_PX + 8) << FP_SHIFT, (110 * TILE_PX + 8) << FP_SHIFT, 1) as usize;
+    let b1 = s.state.spawn_unit(0, UTYPE_BREACHER, (123 * TILE_PX + 8) << FP_SHIFT, (109 * TILE_PX + 8) << FP_SHIFT, 1) as usize;
+    let b2 = s.state.spawn_unit(0, UTYPE_BREACHER, (124 * TILE_PX + 8) << FP_SHIFT, (111 * TILE_PX + 8) << FP_SHIFT, 1) as usize;
+    let b3 = s.state.spawn_unit(0, UTYPE_BREACHER, (125 * TILE_PX + 8) << FP_SHIFT, (110 * TILE_PX + 8) << FP_SHIFT, 1) as usize;
+
+    s.enqueue_command(Command::load(0, vec![b1 as u16, b2 as u16, b3 as u16], apc as i16));
+    s.step_live();
+    assert!(s.state.u_load_target[b1] == apc as i16 || s.state.u_state[b1] == STATE_EMBARKED, "b1 must auto-approach or embark into APC");
+    assert_eq!(s.state.u_load_target[b3], -1, "3rd squad exceeding APC capacity (2) must not reserve a seat");
+
+    for _ in 0..80 {
+        s.step_live();
+        if s.state.u_passenger_cnt[apc] == 2 {
+            break;
+        }
+    }
+    assert_eq!(s.state.u_passenger_cnt[apc], 2, "APC must board exactly 2 Breacher squads via auto-approach + embark!");
+    assert_eq!(s.state.u_state[b1], STATE_EMBARKED);
+    assert_eq!(s.state.u_state[b2], STATE_EMBARKED);
+    assert_eq!(s.state.u_loaded_in[b1], apc as i16);
+    assert_eq!(s.state.u_loaded_in[b2], apc as i16);
+    assert_ne!(s.state.u_state[b3], STATE_EMBARKED, "3rd squad must stay outside full 2-seat APC");
+
+    // 3. CMD_UNLOAD (`U`) disembarks both passengers cleanly onto walkable non-overlapping tiles!
+    s.enqueue_command(Command::unload(0, vec![apc as u16]));
+    s.step_live();
+    assert_eq!(s.state.u_passenger_cnt[apc], 0, "CMD_UNLOAD must empty APC");
+    assert_eq!(s.state.u_passenger[apc], -1);
+    for &u in &[b1, b2] {
+        assert_eq!(s.state.u_active[u], 1);
+        assert_eq!(s.state.u_state[u], STATE_IDLE);
+        assert_eq!(s.state.u_loaded_in[u], -1);
+        let tx = (s.state.u_x[u] >> (FP_SHIFT + 4)) as usize;
+        let ty = (s.state.u_y[u] >> (FP_SHIFT + 4)) as usize;
+        assert!(!TERRAIN_PROPS[s.state.tile_type[ty * MAP_W + tx] as usize].blocks_inf, "Disembarked squad must stand on walkable tile!");
+    }
+
+    // 4. Re-board both squads, then test CMD_UNLOAD_AT (`Y`) onto target building -> drives there & auto-garrisons BOTH!
+    s.enqueue_command(Command::load(0, vec![b1 as u16, b2 as u16], apc as i16));
+    for _ in 0..40 {
+        s.step_live();
+        if s.state.u_passenger_cnt[apc] == 2 {
+            break;
+        }
+    }
+    assert_eq!(s.state.u_passenger_cnt[apc], 2, "Re-boarding adjacent squads into APC must succeed");
+
+    let (bcx, bcy) = s.state.building_center_px(tb);
+    s.enqueue_command(Command::unload_at(0, vec![apc as u16], bcx << FP_SHIFT, bcy << FP_SHIFT, target_bldg));
+    s.step_live();
+    assert_ne!(s.state.u_order_flags[apc] & FLAG_UNLOAD_AT_DEST, 0, "CMD_UNLOAD_AT must set FLAG_UNLOAD_AT_DEST");
+    assert_eq!(s.state.u_unload_bldg[apc], target_bldg);
+
+    for _ in 0..180 {
+        s.step_live();
+        if s.state.u_passenger_cnt[apc] == 0 {
+            break;
+        }
+    }
+    assert_eq!(s.state.u_passenger_cnt[apc], 0, "APC must auto-disembark upon arriving at target building!");
+    assert_eq!(s.state.u_order_flags[apc] & FLAG_UNLOAD_AT_DEST, 0);
+    assert_eq!(s.state.u_unload_bldg[apc], -1);
+    assert_eq!(s.state.b_occ_cnt[tb], 2, "Both APC passengers must auto-garrison into the target 2-cap building!");
+    assert_eq!(s.state.b_team[tb], 0);
+    assert_eq!(s.state.u_state[b1], STATE_GARRISONED);
+    assert_eq!(s.state.u_state[b2], STATE_GARRISONED);
+    assert_eq!(s.state.u_garrison_bldg[b1], target_bldg);
+    assert_eq!(s.state.u_garrison_bldg[b2], target_bldg);
+
+    // 5. Also verify open-ground CMD_UNLOAD_AT (`target_bldg = -1`) drives to ground point & disembarks cleanly!
+    let apc_g = s.state.spawn_unit(0, UTYPE_APC, (115 * TILE_PX + 8) << FP_SHIFT, (112 * TILE_PX + 8) << FP_SHIFT, 1) as usize;
+    let bg1 = s.state.spawn_unit(0, UTYPE_BREACHER, (115 * TILE_PX + 8) << FP_SHIFT, (112 * TILE_PX + 8) << FP_SHIFT, 1) as usize;
+    assert!(s.state.embark_unit(bg1, apc_g));
+    let drop_x = 128 * TILE_PX + 8;
+    let drop_y = 112 * TILE_PX + 8;
+    s.enqueue_command(Command::unload_at(0, vec![apc_g as u16], drop_x << FP_SHIFT, drop_y << FP_SHIFT, -1));
+    for _ in 0..140 {
+        s.step_live();
+        if s.state.u_passenger_cnt[apc_g] == 0 {
+            break;
+        }
+    }
+    assert_eq!(s.state.u_passenger_cnt[apc_g], 0, "Open-ground CMD_UNLOAD_AT must disembark on arrival");
+    assert_eq!(s.state.u_state[bg1], STATE_IDLE);
+    assert!(((s.state.u_x[bg1] >> FP_SHIFT) - drop_x).abs() <= 48, "Disembarked squad must exit right at drop point");
+
+    // 6. Destroyed loaded APC bails out ALL survivors + spawns blocking burning `UTYPE_APC` wreck!
+    let mut k_sess = GameSession::new_on_map(0x1919_0002, 0, 2);
+    k_sess.sim.emit_visual_events = false;
+    k_sess.sim.enable_red_ai = false;
+    for i in 0..MAX_UNITS { k_sess.state.u_active[i] = 0; }
+    k_sess.state.unit_alive = 0;
+    for ty in 50..62 {
+        for tx in 46..72 {
+            let idx = ty * MAP_W + tx;
+            k_sess.state.tile_type[idx] = TERRAIN_ROAD;
+            k_sess.state.tile_elev[idx] = 1;
+            k_sess.state.tile_bldg[idx] = BLDG_NONE;
+        }
+    }
+    k_sess.state.terrain_ver += 1;
+
+    let killer = k_sess.state.spawn_unit(0, UTYPE_WALKER, (52 * TILE_PX + 8) << FP_SHIFT, (56 * TILE_PX + 8) << FP_SHIFT, 3) as usize;
+    let red_apc = k_sess.state.spawn_unit(1, UTYPE_APC, (58 * TILE_PX + 8) << FP_SHIFT, (56 * TILE_PX + 8) << FP_SHIFT, 1) as usize;
+    let r_p1 = k_sess.state.spawn_unit(1, UTYPE_BREACHER, (58 * TILE_PX + 8) << FP_SHIFT, (56 * TILE_PX + 8) << FP_SHIFT, 1) as usize;
+    let r_p2 = k_sess.state.spawn_unit(1, UTYPE_BREACHER, (58 * TILE_PX + 8) << FP_SHIFT, (56 * TILE_PX + 8) << FP_SHIFT, 1) as usize;
+    assert!(k_sess.state.embark_unit(r_p1, red_apc));
+    assert!(k_sess.state.embark_unit(r_p2, red_apc));
+    k_sess.state.u_hp[red_apc] = 8; // 1-hit kill!
+    k_sess.state.u_heading[red_apc] = 0; // rear facing Blue Walker
+    k_sess.enqueue_command(Command::attack_unit(0, vec![killer as u16], red_apc as i16));
+
+    for _ in 0..80 {
+        k_sess.step_live();
+        if k_sess.state.u_active[red_apc] == 0 {
+            break;
+        }
+    }
+    assert_eq!(k_sess.state.u_active[red_apc], 0, "Blue Walker must destroy damaged Red APC");
+    for &surv in &[r_p1, r_p2] {
+        assert_eq!(k_sess.state.u_active[surv], 1, "Destroyed APC must bail out surviving passenger {surv}!");
+        assert_ne!(k_sess.state.u_state[surv], STATE_EMBARKED);
+        assert_eq!(k_sess.state.u_loaded_in[surv], -1);
+        assert!(k_sess.state.u_hp[surv] < k_sess.state.u_max_hp[surv], "Bailed-out survivors must take explosion shock damage");
+    }
+    assert_eq!(k_sess.state.wreck_alive, 1, "Destroyed APC must spawn 1 persistent burning wreck!");
+    assert_eq!(k_sess.state.w_unit_type[0], UTYPE_APC);
+    assert!(k_sess.state.w_burn_ttl[0] > 0 && k_sess.state.w_smoke_ttl[0] > 0);
+    let wtx = (k_sess.state.w_x[0] >> (FP_SHIFT + 4)) as usize;
+    let wty = (k_sess.state.w_y[0] >> (FP_SHIFT + 4)) as usize;
+    assert_eq!(k_sess.state.tile_type[wty * MAP_W + wtx], TERRAIN_WRECK, "APC wreck tile must block vehicles as TERRAIN_WRECK!");
+
+    let atlas = SpriteAtlas::new();
+    assert!(atlas.get_wreck_body(1, UTYPE_APC, 32).is_some(), "SpriteAtlas must bake charred UTYPE_APC wreck sprite!");
+
+    // 7. Binary NOR3 replay round-trip with CMD_UNLOAD_AT!
+    let mut rep = GameSession::new_on_map(0x1919_0003, 1, 0);
+    rep.sim.emit_visual_events = false;
+    rep.enqueue_command(Command::unload_at(0, vec![14], (108 * TILE_PX) << FP_SHIFT, (122 * TILE_PX) << FP_SHIFT, -1));
+    rep.enqueue_command(Command::launch_battle());
+    for _ in 0..90 { rep.step_live(); }
+    let bin = rep.export_binary_replay();
+    let mut dec = GameSession::new_on_map(1, 0, 0);
+    let (et, _, h, _) = dec.load_binary_replay(&bin).expect("decode NOR3 with CMD_UNLOAD_AT");
+    assert_eq!(et, rep.state.tick);
+    assert_eq!(h, rep.state.checksum());
+
+    println!(
+        "[PASS] Test 18: WARNO Stryker APC (cap=2) auto-board, CMD_UNLOAD, CMD_UNLOAD_AT auto-garrison (2/2 in bldg), wreck bailout & NOR3 replay verified!"
+    );
+}
+
+#[test]
+fn test_19_deploy_phase_belts_and_ai_setup() {
+    use neon_order::engine::maps::deploy_max_x;
+
+    let (blue_main_min, blue_main_max) = deploy_max_x(0, DEPLOY_MAIN);
+    let (_, blue_recon_max) = deploy_max_x(0, DEPLOY_RECON);
+    let (_, blue_infil_max) = deploy_max_x(0, DEPLOY_INFILTRATE);
+    assert!(blue_main_max < blue_recon_max && blue_recon_max < blue_infil_max);
+
+    // 1. Verify CMD_DEPLOY_PLACE instant positioning + strict per-tier belt clamping (22% / 36% / 43%)!
+    let mut s = GameSession::new_on_map(0x2020_0001, 1, 0); // Skirmish starts in PHASE_DEPLOY!
+    s.sim.emit_visual_events = false;
+    assert_eq!(s.state.phase, PHASE_DEPLOY);
+    let red_req_before = s.state.req[1];
+
+    let u_mch = s.state.spawn_unit(0, UTYPE_WALKER,  (20 * TILE_PX) << FP_SHIFT, (120 * TILE_PX) << FP_SHIFT, 1) as u16;
+    let u_apc = s.state.spawn_unit(0, UTYPE_APC,     (22 * TILE_PX) << FP_SHIFT, (124 * TILE_PX) << FP_SHIFT, 1) as u16;
+    let u_snp = s.state.spawn_unit(0, UTYPE_SNIPER,  (20 * TILE_PX) << FP_SHIFT, (118 * TILE_PX) << FP_SHIFT, 1) as u16;
+    let u_uav = s.state.spawn_unit(0, UTYPE_DRONE,   (20 * TILE_PX) << FP_SHIFT, (114 * TILE_PX) << FP_SHIFT, 1) as u16;
+    let u_jmp = s.state.spawn_unit(0, UTYPE_JETPACK, (20 * TILE_PX) << FP_SHIFT, (128 * TILE_PX) << FP_SHIFT, 1) as u16;
+    let u_phs = s.state.spawn_unit(0, UTYPE_PHASE,   (20 * TILE_PX) << FP_SHIFT, (132 * TILE_PX) << FP_SHIFT, 1) as u16;
+
+    // Order the entire mixed group deep past midfield (tile x=130) -> each tier must clamp strictly to its own belt!
+    let mixed = vec![u_mch, u_apc, u_snp, u_uav, u_jmp, u_phs];
+    s.enqueue_command(Command::deploy_place(0, mixed.clone(), (130 * TILE_PX) << FP_SHIFT, (122 * TILE_PX) << FP_SHIFT, 24, FORM_WEDGE));
+    s.step_live(); // tick 1 -> executes CMD_DEPLOY_PLACE AND triggers Red AI deploy setup!
+
+    assert_eq!(s.state.phase, PHASE_DEPLOY);
+    for &uid in &mixed {
+        let u = uid as usize;
+        assert_eq!(s.state.u_state[u], STATE_IDLE, "Deploy-placed unit {u} must stay STATE_IDLE in PHASE_DEPLOY");
+        assert_eq!(s.state.u_x[u], s.state.u_prev_x[u], "Deploy-place must reposition instantaneously");
+        assert_eq!(s.state.u_heading[u], 24, "Deploy-place must orient unit to dragged facing angle");
+    }
+
+    let tx_of = |uid: u16| s.state.u_x[uid as usize] >> (FP_SHIFT + 4);
+    assert!(tx_of(u_mch) >= blue_main_min && tx_of(u_mch) <= blue_main_max, "Main Walker must clamp <= {blue_main_max}, got {}", tx_of(u_mch));
+    assert!(tx_of(u_apc) >= blue_main_min && tx_of(u_apc) <= blue_main_max, "Main APC must clamp <= {blue_main_max}, got {}", tx_of(u_apc));
+    assert!(tx_of(u_snp) > blue_main_max && tx_of(u_snp) <= blue_recon_max, "Recon Sniper must forward-deploy into 36% belt ({blue_main_max}..={blue_recon_max}), got {}", tx_of(u_snp));
+    assert!(tx_of(u_uav) > blue_main_max && tx_of(u_uav) <= blue_recon_max, "Recon Drone must forward-deploy into 36% belt, got {}", tx_of(u_uav));
+    assert!(tx_of(u_jmp) > blue_recon_max && tx_of(u_jmp) <= blue_infil_max, "Jetpack Infiltrator must deploy into 43% belt ({blue_recon_max}..={blue_infil_max}), got {}", tx_of(u_jmp));
+    assert!(tx_of(u_phs) > blue_recon_max && tx_of(u_phs) <= blue_infil_max, "Phase-Cell Infiltrator must deploy into 43% belt, got {}", tx_of(u_phs));
+
+    // 2. Verify queued opening orders during PHASE_DEPLOY wait cleanly until CMD_LAUNCH_BATTLE!
+    let mch_x_before = s.state.u_x[u_mch as usize];
+    let apc_x_before = s.state.u_x[u_apc as usize];
+    s.enqueue_command(Command::move_formation(0, vec![u_mch], (92 * TILE_PX) << FP_SHIFT, (122 * TILE_PX) << FP_SHIFT, 0, FORM_LINE << 2));
+    s.enqueue_command(Command::unload_at(0, vec![u_apc], (96 * TILE_PX) << FP_SHIFT, (124 * TILE_PX) << FP_SHIFT, -1));
+    for _ in 0..10 { s.step_live(); }
+    assert_eq!(s.state.phase, PHASE_DEPLOY);
+    assert_eq!(s.state.u_x[u_mch as usize], mch_x_before, "Queued opening move MUST NOT move unit before battle launch!");
+    assert_eq!(s.state.u_x[u_apc as usize], apc_x_before, "Queued opening unload_at MUST NOT move APC before battle launch!");
+    assert_eq!(s.state.u_state[u_mch as usize], STATE_MOVE);
+    assert_ne!(s.state.u_order_flags[u_apc as usize] & FLAG_UNLOAD_AT_DEST, 0);
+
+    // 3. Verify Red AI actively executed `run_deploy_phase_ai` during PHASE_DEPLOY!
+    assert_ne!(s.state.deploy_ai_done & 2, 0, "Red AI deploy setup bit must be set in PHASE_DEPLOY");
+    assert!(s.state.req[1] < red_req_before, "Red AI must spend part of starting deploy REQ ({} < {red_req_before})", s.state.req[1]);
+    let (red_main_min, _) = deploy_max_x(1, DEPLOY_MAIN);
+    let mut red_fwd_recon_or_infil = 0usize;
+    let mut red_loaded_transports = 0usize;
+    let mut red_queued_unload_at = 0usize;
+    for i in 0..MAX_UNITS {
+        if s.state.u_active[i] == 0 || s.state.u_team[i] != 1 { continue; }
+        let def = &UNIT_DEFS[s.state.u_type[i] as usize];
+        let utx = s.state.u_x[i] >> (FP_SHIFT + 4);
+        if def.deploy_tier != DEPLOY_MAIN && utx < red_main_min {
+            red_fwd_recon_or_infil += 1;
+        }
+        if def.transport_cap > 0 && s.state.u_passenger_cnt[i] > 0 {
+            red_loaded_transports += 1;
+            if (s.state.u_order_flags[i] & FLAG_UNLOAD_AT_DEST) != 0 {
+                red_queued_unload_at += 1;
+            }
+        }
+    }
+    assert!(red_fwd_recon_or_infil >= 2, "Red AI must forward-deploy Recon/Infiltrators past Main belt (got {red_fwd_recon_or_infil})");
+    assert!(red_loaded_transports >= 1, "Red AI must load infantry into APC/IFV transports in Deploy Phase");
+    assert!(red_queued_unload_at >= 1, "Red AI must queue opening CMD_UNLOAD_AT rushes for loaded transports");
+
+    // Launch battle -> queued opening orders execute immediately!
+    s.enqueue_command(Command::launch_battle());
+    for _ in 0..45 { s.step_live(); }
+    assert_eq!(s.state.phase, PHASE_BATTLE);
+    assert!(s.state.u_x[u_mch as usize] > mch_x_before + (16 << FP_SHIFT), "Queued Walker order must execute on CMD_LAUNCH_BATTLE!");
+    assert!(s.state.u_x[u_apc as usize] > apc_x_before + (24 << FP_SHIFT), "Queued APC unload_at must execute on CMD_LAUNCH_BATTLE!");
+
+    // 4. Verify bit-for-bit determinism + NOR3 binary replay round-trip across ALL 3 maps with deploy AI & CMD_DEPLOY_PLACE!
+    for map_id in 0..NUM_MAPS as i32 {
+        let seed = 0x2020_1000 + map_id as u32;
+        let mut a = GameSession::new_on_map(seed, 1, map_id);
+        let mut b = GameSession::new_on_map(seed, 1, map_id);
+        a.sim.emit_visual_events = false;
+        b.sim.emit_visual_events = false;
+
+        let place_cmd = Command::deploy_place(0, vec![0, 1, 2, 3], (96 * TILE_PX) << FP_SHIFT, (120 * TILE_PX) << FP_SHIFT, 16, FORM_WEDGE);
+        let queue_cmd = Command::move_formation(0, vec![0, 1, 2], (118 * TILE_PX) << FP_SHIFT, (120 * TILE_PX) << FP_SHIFT, 0, FORM_LINE << 2);
+        a.enqueue_command(place_cmd.clone());
+        b.enqueue_command(place_cmd);
+        a.step_live();
+        b.step_live();
+        assert_eq!(a.state.checksum(), b.state.checksum(), "Map {map_id} deploy AI + CMD_DEPLOY_PLACE desync!");
+
+        a.enqueue_command(queue_cmd.clone());
+        b.enqueue_command(queue_cmd);
+        a.step_live();
+        b.step_live();
+        a.enqueue_command(Command::launch_battle());
+        b.enqueue_command(Command::launch_battle());
+        for _ in 0..50 {
+            a.step_live();
+            b.step_live();
+        }
+        assert_eq!(a.state.checksum(), b.state.checksum(), "Map {map_id} post-launch battle desync!");
+
+        let bin = a.export_binary_replay();
+        let mut reloaded = GameSession::new_on_map(1, 0, 0);
+        let (et, _, h, _) = reloaded.load_binary_replay(&bin).expect("decode NOR3 deploy replay");
+        assert_eq!(et, a.state.tick);
+        assert_eq!(h, a.state.checksum(), "Map {map_id} NOR3 deploy replay checksum mismatch!");
+    }
+
+    println!(
+        "[PASS] Test 19: Pre-battle CMD_DEPLOY_PLACE (22%/36%/43% belts), queued openers, Red deploy AI (fwd={red_fwd_recon_or_infil}, loaded={red_loaded_transports}, drop_orders={red_queued_unload_at}) & 3-map NOR3 replay verified!"
+    );
+}
+
+#[test]
+fn test_20_oriented_formations_and_control_group_preserve() {
+    use neon_order::render::framebuffer::{AudioHudState, DisplaySettings, PixelRenderer, RmbFormationPreview};
+    use std::collections::BTreeSet;
+
+    // 1. Clean open tarmac on Map 2 for exact mathematical FORM_PRESERVE offset & rotation checks!
+    let mut s = GameSession::new_on_map(0x2121_0001, 0, 2);
+    s.sim.emit_visual_events = false;
+    s.sim.enable_red_ai = false;
+    for i in 0..MAX_UNITS { s.state.u_active[i] = 0; }
+    s.state.unit_alive = 0;
+    for ty in 40..120 {
+        for tx in 40..130 {
+            let idx = ty * MAP_W + tx;
+            s.state.tile_type[idx] = TERRAIN_TARMAC;
+            s.state.tile_elev[idx] = 1;
+            s.state.tile_bldg[idx] = BLDG_NONE;
+        }
+    }
+    s.state.terrain_ver += 1;
+
+    // Spawn 4 units in an asymmetric formation around (60*16, 60*16), all facing East (heading = 0)!
+    let base_x = 60 * TILE_PX;
+    let base_y = 60 * TILE_PX;
+    let rel_offsets: [(i32, i32); 4] = [(-36, -28), (36, -28), (-28, 36), (28, 20)];
+    let utypes: [u8; 4] = [UTYPE_WALKER, UTYPE_IFV, UTYPE_BREACHER, UTYPE_APC];
+    let mut ids = Vec::new();
+    for k in 0..4 {
+        let u = s.state.spawn_unit(
+            0, utypes[k],
+            (base_x + rel_offsets[k].0) << FP_SHIFT,
+            (base_y + rel_offsets[k].1) << FP_SHIFT,
+            1,
+        ) as usize;
+        s.state.u_heading[u] = 0; // Facing East
+        ids.push(u as u16);
+    }
+
+    // 1a. Plain click (`facing256 = -1`) with FORM_PRESERVE preserves exact relative offsets!
+    let goal1_x = 96 * TILE_PX;
+    let goal1_y = 60 * TILE_PX;
+    s.enqueue_command(Command::move_formation(0, ids.clone(), goal1_x << FP_SHIFT, goal1_y << FP_SHIFT, -1, FORM_PRESERVE << 2));
+    s.step_live();
+    for k in 0..4 {
+        let u = ids[k] as usize;
+        let tx = s.state.u_target_x[u] >> FP_SHIFT;
+        let ty = s.state.u_target_y[u] >> FP_SHIFT;
+        let exp_x = goal1_x + rel_offsets[k].0;
+        let exp_y = goal1_y + rel_offsets[k].1;
+        assert!(
+            (tx - exp_x).abs() <= 4 && (ty - exp_y).abs() <= 4,
+            "FORM_PRESERVE plain click drifted slot {k}: got ({tx},{ty}) vs expected ({exp_x},{exp_y})"
+        );
+    }
+
+    // Reset units back to exact starting offsets & heading=0, then test 90-deg South rotation (`facing256 = 64`)!
+    for k in 0..4 {
+        let u = ids[k] as usize;
+        s.state.u_x[u] = (base_x + rel_offsets[k].0) << FP_SHIFT;
+        s.state.u_y[u] = (base_y + rel_offsets[k].1) << FP_SHIFT;
+        s.state.u_heading[u] = 0;
+        s.state.u_state[u] = STATE_IDLE;
+    }
+    let goal2_x = 96 * TILE_PX;
+    let goal2_y = 88 * TILE_PX;
+    s.enqueue_command(Command::move_formation(0, ids.clone(), goal2_x << FP_SHIFT, goal2_y << FP_SHIFT, 64, FORM_PRESERVE << 2));
+    s.step_live();
+    for k in 0..4 {
+        let u = ids[k] as usize;
+        let tx = s.state.u_target_x[u] >> FP_SHIFT;
+        let ty = s.state.u_target_y[u] >> FP_SHIFT;
+        // +90 deg rotation (cos=0, sin=+1): (ox, oy) -> (-oy, +ox)
+        let exp_x = goal2_x - rel_offsets[k].1;
+        let exp_y = goal2_y + rel_offsets[k].0;
+        assert!(
+            (tx - exp_x).abs() <= 4 && (ty - exp_y).abs() <= 4,
+            "FORM_PRESERVE +90deg rotation mismatch slot {k}: got ({tx},{ty}) vs expected ({exp_x},{exp_y})"
+        );
+    }
+
+    // 1b. Verify FORM_WEDGE spearhead puts heaviest Walker at tip & FORM_SPREAD enforces wide anti-artillery spacing!
+    s.enqueue_command(Command::move_formation(0, ids.clone(), goal1_x << FP_SHIFT, goal1_y << FP_SHIFT, 0, FORM_WEDGE << 2));
+    s.step_live();
+    let mch_wx = s.state.u_target_x[ids[0] as usize] >> FP_SHIFT;
+    for k in 1..4 {
+        let other_wx = s.state.u_target_x[ids[k] as usize] >> FP_SHIFT;
+        assert!(mch_wx > other_wx, "FORM_WEDGE facing East must place heavy Walker ahead of flanking units ({mch_wx} > {other_wx})");
+    }
+
+    s.enqueue_command(Command::move_formation(0, ids.clone(), goal1_x << FP_SHIFT, goal1_y << FP_SHIFT, 0, FORM_SPREAD << 2));
+    s.step_live();
+    for a in 0..4 {
+        for b in (a + 1)..4 {
+            let dx = (s.state.u_target_x[ids[a] as usize] - s.state.u_target_x[ids[b] as usize]) >> FP_SHIFT;
+            let dy = (s.state.u_target_y[ids[a] as usize] - s.state.u_target_y[ids[b] as usize]) >> FP_SHIFT;
+            assert!(dx * dx + dy * dy >= 36 * 36, "FORM_SPREAD must space units widely (>=36px, got d2={})", dx * dx + dy * dy);
+        }
+    }
+
+    // Also verify FORM_COLUMN aligns units single-file along facing256 & FORM_LINE aligns perpendicular!
+    s.enqueue_command(Command::move_formation(0, ids.clone(), goal1_x << FP_SHIFT, goal1_y << FP_SHIFT, 0, FORM_COLUMN << 2));
+    s.step_live();
+    let col_ys: Vec<i32> = ids.iter().map(|&u| s.state.u_target_y[u as usize] >> FP_SHIFT).collect();
+    let col_xs: Vec<i32> = ids.iter().map(|&u| s.state.u_target_x[u as usize] >> FP_SHIFT).collect();
+    assert!(col_ys.iter().all(|&y| (y - goal1_y).abs() <= 4), "FORM_COLUMN facing East must share column Y axis: {col_ys:?}");
+    assert!(
+        col_xs[0] > col_xs[1] && col_xs[1] > col_xs[3] && col_xs[3] > col_xs[2] && col_xs[0] - col_xs[2] >= 72,
+        "FORM_COLUMN facing East must order armored convoy WALKER -> IFV -> APC -> BREACHER single-file: {col_xs:?}"
+    );
+
+    s.enqueue_command(Command::move_formation(0, ids.clone(), goal1_x << FP_SHIFT, goal1_y << FP_SHIFT, 0, FORM_LINE << 2));
+    s.step_live();
+    let line_xs: Vec<i32> = ids.iter().map(|&u| s.state.u_target_x[u as usize] >> FP_SHIFT).collect();
+    let line_ys: Vec<i32> = ids.iter().map(|&u| s.state.u_target_y[u as usize] >> FP_SHIFT).collect();
+    let span_y = line_ys.iter().max().unwrap() - line_ys.iter().min().unwrap();
+    assert!(line_xs.iter().all(|&x| (x - goal1_x).abs() <= 4), "FORM_LINE facing East must share front X axis: {line_xs:?}");
+    assert!(span_y >= 80, "FORM_LINE must spread laterally perpendicular to facing (span_y={span_y}px)");
+
+    // 2. Verify FORM_PRESERVE wraps cleanly around buildings & obstacles on Map 0 (Bravo 3x2 Spire!)
+    let mut city = GameSession::new_on_map(0x2121_0002, 0, 0);
+    city.sim.emit_visual_events = false;
+    city.sim.enable_red_ai = false;
+    for i in 0..MAX_UNITS {
+        if city.state.u_active[i] != 0 && city.state.u_team[i] == 1 {
+            if city.state.u_garrison_bldg[i] >= 0 {
+                city.state.evacuate_unit_from_building(i, (120 * TILE_PX) << FP_SHIFT, (120 * TILE_PX) << FP_SHIFT);
+            }
+            city.state.u_active[i] = 0;
+            city.state.unit_alive -= 1;
+        }
+    }
+    let spire = city.state.building_at_world(129 * TILE_PX, 114 * TILE_PX) as usize;
+    let (scx, scy) = city.state.building_center_px(spire);
+    let mut grp = Vec::new();
+    for (k, &(ox, oy)) in [(-34i32, -26i32), (34, -26), (-34, 26), (34, 26), (0, 0)].iter().enumerate() {
+        let ut = if k == 0 { UTYPE_WALKER } else if k == 1 { UTYPE_APC } else { UTYPE_BREACHER };
+        let u = city.state.spawn_unit(0, ut, (112 * TILE_PX + ox) << FP_SHIFT, (114 * TILE_PX + oy) << FP_SHIFT, 1) as u16;
+        city.state.u_heading[u as usize] = 0;
+        grp.push(u);
+    }
+    city.enqueue_command(Command::move_formation(0, grp.clone(), scx << FP_SHIFT, scy << FP_SHIFT, 32, FORM_PRESERVE << 2));
+    city.step_live();
+
+    let mut pts = Vec::new();
+    for &uid in &grp {
+        let u = uid as usize;
+        let tx = city.state.u_target_x[u] >> FP_SHIFT;
+        let ty = city.state.u_target_y[u] >> FP_SHIFT;
+        let tt = city.state.tile_type[(ty / TILE_PX) as usize * MAP_W + (tx / TILE_PX) as usize];
+        assert_ne!(tt, TERRAIN_BUILDING, "FORM_PRESERVE must wrap around buildings, never inside!");
+        assert_ne!(tt, TERRAIN_WALL, "FORM_PRESERVE must never place units inside blast walls!");
+        pts.push((tx, ty));
+    }
+    for a in 0..pts.len() {
+        for b in (a + 1)..pts.len() {
+            let dx = pts[a].0 - pts[b].0;
+            let dy = pts[a].1 - pts[b].1;
+            assert!(dx * dx + dy * dy >= 22 * 22, "Wrapped FORM_PRESERVE slots must never overlap: {:?} vs {:?}", pts[a], pts[b]);
+        }
+    }
+
+    // 3. Binary NOR3 replay determinism with CMD_MOVE_FORM (clean command-only session)!
+    let mut rep = GameSession::new_on_map(0x2020_c0de, 0, 0);
+    rep.sim.emit_visual_events = false;
+    rep.enqueue_command(Command::move_formation(0, vec![2, 7, 8, 11], (116 * TILE_PX) << FP_SHIFT, (122 * TILE_PX) << FP_SHIFT, 16, FORM_PRESERVE << 2));
+    for _ in 0..25 { rep.step_live(); }
+    rep.enqueue_command(Command::move_formation(0, vec![2, 7, 8, 11], (124 * TILE_PX) << FP_SHIFT, (122 * TILE_PX) << FP_SHIFT, 0, FORM_WEDGE << 2));
+    for _ in 0..25 { rep.step_live(); }
+    let bin = rep.export_binary_replay();
+    let mut reloaded = GameSession::new_on_map(1, 0, 0);
+    let (et, _, h, _) = reloaded.load_binary_replay(&bin).expect("decode NOR3 CMD_MOVE_FORM");
+    assert_eq!(et, rep.state.tick);
+    assert_eq!(h, rep.state.checksum());
+
+    // 4. Verify HUD Control Group Pills, RMB Ghost Formation Preview & [KEYS] Overlay render cleanly!
+    let mut renderer = PixelRenderer::with_size(1280, 720);
+    renderer.show_launch_menu = false;
+    renderer.fog_of_war = false;
+    let disp = DisplaySettings { win_w: 1280, win_h: 720, ..DisplaySettings::default() };
+    let mut sel = BTreeSet::new();
+    for &uid in &grp { sel.insert(uid as usize); }
+    renderer.set_zoom_instant(1.0);
+    renderer.center_camera_on_world(scx, scy);
+
+    renderer.render(&city, &sel, false, 1.0, AudioHudState::default(), &disp);
+    let fb_base = renderer.fb.clone();
+
+    renderer.control_groups[0] = grp.iter().map(|&u| u as usize).collect();
+    renderer.active_formation = FORM_PRESERVE;
+    renderer.rmb_drag_preview = Some(RmbFormationPreview {
+        anchor_wx: scx, anchor_wy: scy, cur_wx: scx + 90, cur_wy: scy + 30,
+        start_fb_x: 0, start_fb_y: 0, facing256: 20, dragged: true, queue_order: false,
+    });
+    renderer.render(&city, &sel, false, 1.0, AudioHudState::default(), &disp);
+    let fb_preview = renderer.fb.clone();
+    let preview_diff = fb_base.iter().zip(&fb_preview).filter(|(a, b)| a != b).count();
+    assert!(preview_diff > 1500, "Control group pills + RMB ghost formation preview must visibly render (diff={preview_diff}px)!");
+
+    renderer.show_keys_overlay = true;
+    renderer.render(&city, &sel, false, 1.0, AudioHudState::default(), &disp);
+    let keys_diff = fb_preview.iter().zip(&renderer.fb).filter(|(a, b)| a != b).count();
+    assert!(keys_diff > 40_000, "[KEYS] Controls Reference Overlay must render legibly across screen (diff={keys_diff}px)!");
+
+    println!(
+        "[PASS] Test 20: Control groups, FORM_PRESERVE exact offset/rotation (+90deg), LINE/WEDGE/COLUMN/SPREAD, building wrapping, NOR3 replay & HUD overlays (preview={preview_diff}px, keys={keys_diff}px) verified!"
+    );
+}
+
+#[test]
+fn test_22_sector_recapture_ai_final_zone_and_conquest_victory() {
+    use neon_order::engine::sim::Simulation;
+    use neon_order::render::framebuffer::{AudioHudState, DisplaySettings, PixelRenderer};
+    use std::collections::BTreeSet;
+
+    // 1. Enemy-owned sector (`sec_owner=1, sec_cap=-100`) entered by Blue CV immediately neutralizes
+    //    when `sec_cap` crosses `0` (`sec_owner == -1`), then flips to Blue at `+100` (`sec_owner == 0`),
+    //    and remains sticky once the CV leaves!
+    let mut s = GameSession::new_on_map(0x2222_0001, 0, 0);
+    s.sim.enable_red_ai = false;
+    for i in 0..MAX_UNITS {
+        if s.state.u_active[i] != 0 {
+            if s.state.u_garrison_bldg[i] >= 0 {
+                s.state.evacuate_unit_from_building(i, (40 * TILE_PX) << FP_SHIFT, (40 * TILE_PX) << FP_SHIFT);
+            }
+            s.state.u_active[i] = 0;
+        }
+    }
+    s.state.unit_alive = 0;
+
+    let bravo = s.state.map_spec().sectors[2];
+    s.state.sec_owner = [0, 0, 1, 0, 1];
+    s.state.sec_cap = [100, 100, -100, 100, -100];
+    s.state.sec_contested = [0; NUM_SECTORS];
+
+    let cv = s.state.spawn_unit(
+        0, UTYPE_COMMAND,
+        (bravo.x_tiles * TILE_PX + 8) << FP_SHIFT,
+        (bravo.y_tiles * TILE_PX + 8) << FP_SHIFT,
+        1,
+    ) as usize;
+
+    let mut saw_neutralized_owner = false;
+    let mut saw_neutralized_ev = false;
+    let mut saw_captured_ev = false;
+    for _ in 0..175 {
+        s.step_live();
+        if s.state.sec_cap[2] >= 0 && s.state.sec_cap[2] < 100 {
+            assert_eq!(s.state.sec_owner[2], -1, "Sector must IMMEDIATELY neutralize to -1 once sec_cap crosses 0 (cap={})!", s.state.sec_cap[2]);
+            saw_neutralized_owner = true;
+        }
+        for e in 0..s.sim.ev_count {
+            let ev = s.sim.events[e];
+            if ev.kind == VEV_FLOAT_TEXT {
+                if ev.text == "ZONE NEUTRALIZED!" { saw_neutralized_ev = true; }
+                if ev.text == "SECTOR CAPTURED!" { saw_captured_ev = true; }
+            }
+        }
+    }
+    assert!(saw_neutralized_owner, "Blue CV must pass through immediate neutralized state (sec_owner == -1) at sec_cap >= 0");
+    assert!(saw_neutralized_ev, "Crossing sec_cap == 0 must emit ZONE NEUTRALIZED! visual event");
+    assert!(saw_captured_ev, "Reaching sec_cap == 100 must emit SECTOR CAPTURED! visual event");
+    assert_eq!(s.state.sec_owner[2], 0, "Blue CV must complete full enemy sector recapture to sec_owner == 0");
+    assert_eq!(s.state.sec_cap[2], 100);
+
+    // Sticky WARNO ownership: pull CV far outside Bravo and step 60 ticks -> Bravo remains Blue!
+    s.state.u_x[cv] = (42 * TILE_PX) << FP_SHIFT;
+    s.state.u_y[cv] = (134 * TILE_PX) << FP_SHIFT;
+    s.state.u_target_x[cv] = s.state.u_x[cv];
+    s.state.u_target_y[cv] = s.state.u_y[cv];
+    for _ in 0..60 { s.step_live(); }
+    assert_eq!(s.state.sec_owner[2], 0, "WARNO sticky ownership must persist after CV leaves captured zone");
+    assert_eq!(s.state.sec_cap[2], 100);
+
+    // 2. Verify authentic WARNO `Simulation::conquest_vp_rates` (pure net zone difference `1x diff` VP/s
+    //    towards CONQUEST_WIN_VP=2000 + `+5 VP/s` Total Conquest sweep, ZERO phantom AoC/fortification VP!):
+    assert_eq!(CONQUEST_WIN_VP, 2000);
+    //    Map 0 weights: +1/+2/+3/+2/+1 = 9 total.
+    //    Currently Blue holds sectors 0,1,2,3 (1+2+3+2 = 8), Red holds sector 4 (1) -> diff = +7 -> (7, 0)!
+    assert_eq!(Simulation::conquest_vp_rates(&s.state), (7, 0));
+    //    Equal weights (0(1)+2(3)=4 vs 1(2)+3(2)=4, sec 4 neutral) -> exact (0, 0) deadlock!
+    s.state.sec_owner = [0, 1, 0, 1, -1];
+    assert_eq!(Simulation::conquest_vp_rates(&s.state), (0, 0));
+    //    Total Conquest: Blue holds all 5 uncontested (weight 9 + 5 sweep bonus) -> (14, 0)!
+    s.state.sec_owner = [0, 0, 0, 0, 0];
+    assert_eq!(Simulation::conquest_vp_rates(&s.state), (14, 0));
+    //    Red Total Conquest -> (0, 14)
+    s.state.sec_owner = [1, 1, 1, 1, 1];
+    assert_eq!(Simulation::conquest_vp_rates(&s.state), (0, 14));
+    //    Verify Map 2 asymmetric weights (+1/+2/+4/+3/+1 = 11 total):
+    let mut m2 = GameSession::new_on_map(0x2222_0009, 0, 2);
+    m2.state.sec_contested = [0; NUM_SECTORS];
+    m2.state.sec_owner = [0, 1, -1, 0, 1]; // Blue A(1)+S(3)=4 vs Red N(2)+C(1)=3 -> +1/s!
+    assert_eq!(Simulation::conquest_vp_rates(&m2.state), (1, 0));
+    m2.state.sec_owner = [0, 0, 0, 1, 1];  // Blue A(1)+N(2)+B(4)=7 vs Red S(3)+C(1)=4 -> +3/s!
+    assert_eq!(Simulation::conquest_vp_rates(&m2.state), (3, 0));
+    m2.state.sec_owner = [0, 0, 0, 0, 0];  // Map 2 Total Conquest: 11 + 5 = +16/s!
+    assert_eq!(Simulation::conquest_vp_rates(&m2.state), (16, 0));
+    //    Verify losing all active CVs does NOT trigger instant sudden-death in WARNO Conquest!
+    let mut no_cv_s = GameSession::new_on_map(0x2222_000A, 1, 0);
+    no_cv_s.sim.emit_visual_events = false;
+    no_cv_s.sim.enable_red_ai = false;
+    no_cv_s.state.phase = PHASE_BATTLE;
+    no_cv_s.state.tick = 700;
+    for i in 0..MAX_UNITS {
+        if no_cv_s.state.u_active[i] != 0 && no_cv_s.state.u_team[i] == 1 && UNIT_DEFS[no_cv_s.state.u_type[i] as usize].is_command {
+            no_cv_s.state.u_active[i] = 0;
+        }
+    }
+    for _ in 0..40 { no_cv_s.step_live(); }
+    assert_eq!(no_cv_s.state.winner, -1, "Losing field CVs must NEVER cause instant sudden-death in WARNO Conquest!");
+
+    // 3. Verify AI pushes combat units AND sticky-zone CVs into the final enemy home control zone (`sec 4` for Blue)!
+    let mut ai_s = GameSession::new_on_map(0x2222_0002, 2, 0); // Blue AI ON!
+    ai_s.sim.emit_visual_events = false;
+    ai_s.sim.enable_red_ai = false;
+    for i in 0..MAX_UNITS {
+        if ai_s.state.u_active[i] != 0 {
+            if ai_s.state.u_garrison_bldg[i] >= 0 {
+                ai_s.state.evacuate_unit_from_building(i, (42 * TILE_PX) << FP_SHIFT, (134 * TILE_PX) << FP_SHIFT);
+            }
+            ai_s.state.u_active[i] = 0;
+        }
+    }
+    ai_s.state.unit_alive = 0;
+    ai_s.state.req = [0, 0];
+    ai_s.state.score = [0, 0];
+
+    // Blue owns sectors 0, 1, 2, 3; ONLY final enemy home sector 4 (`Charlie`, 198, 108) remains Red!
+    ai_s.state.sec_owner = [0, 0, 0, 0, 1];
+    ai_s.state.sec_cap = [100, 100, 100, 100, -100];
+    ai_s.state.sec_contested = [0; NUM_SECTORS];
+
+    let sec0 = ai_s.state.map_spec().sectors[0];
+    let sec4 = ai_s.state.map_spec().sectors[4];
+    // Blue CV sitting inside already-captured sticky sector 0 + assault force staged west of Charlie's expanded WARNO boundary!
+    let home_cv = ai_s.state.spawn_unit(0, UTYPE_COMMAND, (sec0.x_tiles * TILE_PX + 8) << FP_SHIFT, (sec0.y_tiles * TILE_PX + 8) << FP_SHIFT, 1) as usize;
+    let fwd_cv  = ai_s.state.spawn_unit(0, UTYPE_COMMAND, (148 * TILE_PX + 8) << FP_SHIFT, (112 * TILE_PX + 8) << FP_SHIFT, 1) as usize;
+    let assault_mch = ai_s.state.spawn_unit(0, UTYPE_WALKER, (152 * TILE_PX + 8) << FP_SHIFT, (112 * TILE_PX + 8) << FP_SHIFT, 2) as usize;
+    let assault_apc = ai_s.state.spawn_unit(0, UTYPE_APC,    (150 * TILE_PX + 8) << FP_SHIFT, (116 * TILE_PX + 8) << FP_SHIFT, 1) as usize;
+    let assault_brc = ai_s.state.spawn_unit(0, UTYPE_BREACHER, (150 * TILE_PX + 8) << FP_SHIFT, (116 * TILE_PX + 8) << FP_SHIFT, 1) as usize;
+    assert!(ai_s.state.embark_unit(assault_brc, assault_apc));
+    // Place one Red unit far out of the way so `total_cvs` stays healthy and combat units push straight into Charlie
+    let _red_cv = ai_s.state.spawn_unit(1, UTYPE_COMMAND, (226 * TILE_PX) << FP_SHIFT, (226 * TILE_PX) << FP_SHIFT, 1);
+
+    let mut home_cv_left_alpha = false;
+    let mut mch_pushed_charlie = false;
+    for _ in 0..640 {
+        ai_s.step_live();
+        if (ai_s.state.u_x[home_cv] >> (FP_SHIFT + 4)) > sec0.x_tiles + 14 {
+            home_cv_left_alpha = true;
+        }
+        if (ai_s.state.u_x[assault_mch] >> (FP_SHIFT + 4)) >= sec4.x_tiles - 18 {
+            mch_pushed_charlie = true;
+        }
+        if ai_s.state.sec_owner[4] == 0 {
+            break;
+        }
+    }
+    assert!(home_cv_left_alpha, "AI CV in already-owned sticky Alpha must leave to capture final unowned zone!");
+    assert!(mch_pushed_charlie, "AI assault Walker must push directly into enemy home zone Charlie (x={})!", ai_s.state.u_x[assault_mch] >> (FP_SHIFT + 4));
+    assert_eq!(ai_s.state.sec_owner[4], 0, "AI forward CV (x={}) must neutralize & capture final enemy home zone Charlie!", ai_s.state.u_x[fwd_cv] >> (FP_SHIFT + 4));
+
+    // 4. Reaching `CONQUEST_WIN_VP` (2000) sets `winner != -1` AND cleanly freezes unit movement/combat in `step_tick`!
+    ai_s.state.score[0] = CONQUEST_WIN_VP - 12;
+    for _ in 0..30 {
+        ai_s.step_live();
+        if ai_s.state.winner != -1 {
+            break;
+        }
+    }
+    assert_eq!(ai_s.state.winner, 0, "Holding all 5 sectors (+14 VP/s) past CONQUEST_WIN_VP must declare Blue victory (winner == 0)!");
+    assert_eq!(ai_s.state.score[0], CONQUEST_WIN_VP);
+
+    let win_tick = ai_s.state.tick;
+    let snap_mch_x = ai_s.state.u_x[assault_mch];
+    let snap_mch_y = ai_s.state.u_y[assault_mch];
+    let snap_cv_x = ai_s.state.u_x[fwd_cv];
+    let snap_cv_y = ai_s.state.u_y[fwd_cv];
+    ai_s.enqueue_command(Command::move_units(0, vec![assault_mch as u16, fwd_cv as u16], (60 * TILE_PX) << FP_SHIFT, (60 * TILE_PX) << FP_SHIFT, 0));
+    for _ in 0..40 { ai_s.step_live(); }
+    assert_eq!(ai_s.state.tick, win_tick + 40, "Tick counter should remain contiguous for replay scrubbing after victory");
+    assert_eq!((ai_s.state.u_x[assault_mch], ai_s.state.u_y[assault_mch]), (snap_mch_x, snap_mch_y), "Live simulation MUST freeze unit movement once winner != -1!");
+    assert_eq!((ai_s.state.u_x[fwd_cv], ai_s.state.u_y[fwd_cv]), (snap_cv_x, snap_cv_y), "Live simulation MUST freeze CV movement once winner != -1!");
+
+    // 5. Verify Conquest Victory Overlay renders cleanly with clickable end-game buttons inside viewport!
+    let mut renderer = PixelRenderer::with_size(1280, 720);
+    renderer.show_launch_menu = false;
+    renderer.fog_of_war = false;
+    let disp = DisplaySettings { win_w: 1280, win_h: 720, ..DisplaySettings::default() };
+    let empty = BTreeSet::new();
+    ai_s.state.winner = -1;
+    renderer.render(&ai_s, &empty, false, 1.0, AudioHudState::default(), &disp);
+    let fb_playing = renderer.fb.clone();
+    ai_s.state.winner = 0;
+    renderer.render(&ai_s, &empty, false, 1.0, AudioHudState::default(), &disp);
+    let victory_diff = fb_playing.iter().zip(&renderer.fb).filter(|(a, b)| a != b).count();
+    assert!(victory_diff > 35_000, "Conquest Victory overlay must render prominently when winner != -1 (diff={victory_diff}px)");
+    for btn in [renderer.layout.btn_end_replay, renderer.layout.btn_end_rematch, renderer.layout.btn_end_menu] {
+        assert!(btn.w >= 80 && btn.h >= 24 && btn.x >= 0 && btn.x + btn.w <= 1280 && btn.y >= 0 && btn.y + btn.h <= 720);
+    }
+
+    println!(
+        "[PASS] Test 22: Sector immediate neutralization+recapture+sticky, WARNO net VP rates (7/0 -> 14/0, Map 2 1/0->3/0->16/0, no CV sudden-death), AI final-zone push+cap & Victory overlay ({victory_diff}px) verified!"
+    );
+}
+
+#[test]
+fn test_23_terrain_zones_aoc_frontline_force_control_and_urban_arenas() {
+    use neon_order::engine::maps::{map_urban_features, FeatureKind};
+    use neon_order::engine::sim::Simulation;
+    use neon_order::render::contours::build_zone_contours;
+    use neon_order::render::framebuffer::{AudioHudState, DisplaySettings, PixelRenderer};
+    use std::collections::BTreeSet;
+
+    // 1. Verify Crisp Hard-Edged 4-5 Sided WARNO Command Zone Polygons (`tile_zone` + `tile_zone_ring`)
+    //    across ALL 3 maps (ZERO wobbly Marching Squares curves, ZERO river cutout loops!):
+    for map_id in 0..NUM_MAPS as i32 {
+        let s = GameSession::new_on_map(0x2323_0000 + map_id as u32, 0, map_id);
+        let contours = build_zone_contours(&s.state);
+        assert_eq!(contours.len(), NUM_SECTORS, "Map {map_id} must emit exactly 1 clean flat-edged polygon per sector (no river split loops!)");
+        for (k, c) in contours.iter().enumerate() {
+            assert!(c.closed, "Map {map_id} sector {k} polygon must be closed");
+            assert!(
+                c.pts.len() == 4 || c.pts.len() == 5,
+                "Map {map_id} sector {k} must be a hard-edged 4-5 sided polygon (got {} vertices)!",
+                c.pts.len()
+            );
+        }
+        let mut counts = [0usize; NUM_SECTORS];
+        let mut ring_counts = [0usize; NUM_SECTORS];
+        for idx in 0..MAP_TILES {
+            let z = s.state.tile_zone[idx];
+            if z >= 0 {
+                counts[z as usize] += 1;
+            }
+            let rz = s.state.tile_zone_ring[idx];
+            if rz >= 0 {
+                assert_eq!(z, -1, "Surrounding ring must be strictly outside Control Area");
+                ring_counts[rz as usize] += 1;
+            }
+        }
+        for k in 0..NUM_SECTORS {
+            assert!(counts[k] >= 350, "Map {map_id} sector {k} polygon footprint too small ({})", counts[k]);
+            assert!(ring_counts[k] >= 300, "Map {map_id} sector {k} surrounding ring too small ({})", ring_counts[k]);
+        }
+        // Verify handcrafted urban fighting areas (`MainSquare`, `CarPark`, `JunkYard`) exist cleanly on every map
+        let feats = map_urban_features(map_id);
+        assert!(feats.iter().any(|f| f.kind == FeatureKind::MainSquare), "Map {map_id} must have a desolate Main Square!");
+        assert!(feats.iter().any(|f| f.kind == FeatureKind::CarPark), "Map {map_id} must have a painted Car Park!");
+        assert!(feats.iter().any(|f| f.kind == FeatureKind::JunkYard), "Map {map_id} must have a Scrap/Junk Yard!");
+    }
+
+    // 2. Verify Command Presence + Force Size + Fortification Bonus + Overwhelming Force Neutralization!
+    let mut s = GameSession::new_on_map(0x2323_0010, 0, 0);
+    s.sim.emit_visual_events = false;
+    s.sim.enable_red_ai = false;
+    for i in 0..MAX_UNITS {
+        if s.state.u_active[i] != 0 {
+            if s.state.u_garrison_bldg[i] >= 0 {
+                s.state.evacuate_unit_from_building(i, (42 * TILE_PX) << FP_SHIFT, (134 * TILE_PX) << FP_SHIFT);
+            }
+            s.state.u_active[i] = 0;
+        }
+    }
+    s.state.unit_alive = 0;
+    s.state.sec_owner = [0, -1, 0, -1, 1];
+    s.state.sec_cap = [100, 0, 100, 0, -100];
+    s.state.sec_contested = [0; NUM_SECTORS];
+
+    // 2A. Overwhelming Red combat force WITHOUT a Command CV enters & surrounds Blue-owned Bravo (`sec 2`):
+    //     Must neutralize Bravo to `sec_owner == -1, sec_cap == 0` AND NEVER flip ownership to Red without a Red CV!
+    let r_w1 = s.state.spawn_unit(1, UTYPE_WALKER, (124 * TILE_PX + 8) << FP_SHIFT, (122 * TILE_PX + 8) << FP_SHIFT, 2) as usize;
+    let r_w2 = s.state.spawn_unit(1, UTYPE_WALKER, (136 * TILE_PX + 8) << FP_SHIFT, (124 * TILE_PX + 8) << FP_SHIFT, 2) as usize;
+    let r_i1 = s.state.spawn_unit(1, UTYPE_IFV,    (132 * TILE_PX + 8) << FP_SHIFT, (112 * TILE_PX + 8) << FP_SHIFT, 1) as usize;
+    let _ = (r_w1, r_w2, r_i1);
+    for _ in 0..240 { s.step_live(); }
+    assert_eq!(s.state.sec_owner[2], -1, "Overwhelming enemy force without CV must neutralize undefended zone to -1!");
+    assert_eq!(s.state.sec_cap[2], 0, "Force without Command CV must stop at 0 and NEVER claim ownership!");
+
+    // 2B. Dynamic Area-of-Control (`aoc_val` + `aoc_pct`): Red units inside Bravo must project negative AoC around themselves!
+    let aoc_bravo = s.state.aoc_at_world(130 * TILE_PX, 122 * TILE_PX);
+    assert!(aoc_bravo < -100, "Encroaching Red battlegroup must project live Area of Control around Bravo (got {aoc_bravo})!");
+    assert!(s.state.aoc_pct[1] > 0, "Red AoC map percentage must be > 0");
+
+    // 2C. Bring in a Red Command CV + Garrisoned Fortified Infantry -> claims Bravo (`sec_owner == 1`) AND activates `sec_fort_bonus[2] == 1`!
+    let b_spire = s.state.building_at_world(129 * TILE_PX, 114 * TILE_PX);
+    assert!(b_spire >= 0 && s.state.zone_at_world(129 * TILE_PX, 114 * TILE_PX) == 2);
+    let r_brc = s.state.spawn_unit(1, UTYPE_BREACHER, (129 * TILE_PX) << FP_SHIFT, (114 * TILE_PX) << FP_SHIFT, 1) as usize;
+    assert!(s.state.garrison_unit_into_building(r_brc, b_spire as usize));
+    let r_cv = s.state.spawn_unit(1, UTYPE_COMMAND, (134 * TILE_PX + 8) << FP_SHIFT, (120 * TILE_PX + 8) << FP_SHIFT, 2) as usize;
+    for _ in 0..140 { s.step_live(); }
+    assert_eq!(s.state.sec_owner[2], 1, "Red CV + force must capture neutralized Bravo!");
+    assert_eq!(s.state.sec_fort_bonus[2], 1, "Garrisoned building inside owned Control Area must grant +1 Fortification VP bonus!");
+
+    // 2C-bis. WARNO Hunt-the-CV Lockout + All-Units Area Control:
+    //   Clear Red's heavy combat units leaving ONLY Red's hiding CV inside Bravo, then bring a massive
+    //   Blue force (3 Striders + a Blue CV) far from Red's CV so they don't immediately shoot it:
+    //   Bravo MUST stay strictly CONTESTED with ZERO capture progress until Red's CV is hunted down!
+    for &u in &[r_w1, r_w2, r_i1, r_brc] {
+        if s.state.u_garrison_bldg[u] >= 0 {
+            s.state.evacuate_unit_from_building(u, (129 * TILE_PX) << FP_SHIFT, (114 * TILE_PX) << FP_SHIFT);
+        }
+        s.state.u_active[u] = 0;
+    }
+    // Hide Red CV in far SE corner of Bravo (`164, 146`) and place Blue's force in NW corner of Bravo (`92, 96`)
+    s.state.u_x[r_cv] = (164 * TILE_PX + 8) << FP_SHIFT;
+    s.state.u_y[r_cv] = (146 * TILE_PX + 8) << FP_SHIFT;
+    s.state.u_target_x[r_cv] = s.state.u_x[r_cv];
+    s.state.u_target_y[r_cv] = s.state.u_y[r_cv];
+    s.state.u_state[r_cv] = STATE_IDLE;
+    let _b_cv = s.state.spawn_unit(0, UTYPE_COMMAND, (92 * TILE_PX + 8) << FP_SHIFT, (96 * TILE_PX + 8) << FP_SHIFT, 1);
+    let _b_m1 = s.state.spawn_unit(0, UTYPE_WALKER,  (94 * TILE_PX + 8) << FP_SHIFT, (96 * TILE_PX + 8) << FP_SHIFT, 2);
+    let _b_m2 = s.state.spawn_unit(0, UTYPE_WALKER,  (96 * TILE_PX + 8) << FP_SHIFT, (98 * TILE_PX + 8) << FP_SHIFT, 2);
+    let _b_m3 = s.state.spawn_unit(0, UTYPE_WALKER,  (94 * TILE_PX + 8) << FP_SHIFT, (100 * TILE_PX + 8) << FP_SHIFT, 2);
+    for _ in 0..80 { s.step_live(); }
+    assert_eq!(s.state.sec_contested[2], 1, "Zone with hiding enemy CV MUST stay strictly CONTESTED regardless of Blue troop count!");
+    assert_eq!(s.state.sec_owner[2], 1, "Zone MUST NOT flip while hiding Red CV is alive inside!");
+    assert_eq!(s.state.sec_cap[2], -100, "Zero capture progress allowed until hiding enemy CV is hunted down!");
+
+    // Now hunt down & eliminate the hiding Red CV -> Blue immediately neutralizes & captures Bravo!
+    s.state.u_active[r_cv] = 0;
+    for _ in 0..140 { s.step_live(); }
+    assert_eq!(s.state.sec_contested[2], 0, "Once hiding enemy CV is destroyed, zone un-contests immediately!");
+    assert_eq!(s.state.sec_owner[2], 0, "With enemy CV eliminated and Blue CV + troops controlling area, Blue captures Bravo!");
+
+    // 2D. Verify authentic WARNO pure zone-control scoring: ZERO phantom AoC or fortification VP inflation!
+    //     Equal zone weights stay deadlocked `(0, 0)` even with asymmetric AoC/fortifications, and holding
+    //     fewer actual control zone points NEVER swings VP lead!
+    s.state.sec_owner = [0, 1, -1, -1, 1]; // Blue A(1) vs Red N(2)+C(1)=3 -> Red leads by +2/s!
+    s.state.sec_contested = [0; NUM_SECTORS];
+    s.state.sec_fort_bonus = [1, 0, 0, 0, 0];
+    s.state.aoc_pct = [74, 18];
+    assert_eq!(Simulation::conquest_vp_rates(&s.state), (0, 2), "AoC & fortification status must NEVER override actual Control Zone points!");
+    s.state.sec_owner = [0, 0, -1, 1, 1]; // Blue A(1)+N(2)=3 vs Red S(2)+C(1)=3 -> exact (0, 0) deadlock!
+    s.state.sec_fort_bonus = [1, 1, 0, 0, 0];
+    assert_eq!(Simulation::conquest_vp_rates(&s.state), (0, 0), "Equal Control Zone weights must tick (0, 0) regardless of AoC or fortifications!");
+
+    // 3. Verify Dynamic AoC + Sculpted Terrain Control Area rendering has zero panics & visibly renders borders!
+    let mut renderer = PixelRenderer::with_size(1280, 720);
+    renderer.show_launch_menu = false;
+    renderer.fog_of_war = false;
+    renderer.set_zoom_instant(0.70);
+    renderer.center_camera_on_world(130 * TILE_PX, 122 * TILE_PX);
+    let disp = DisplaySettings { win_w: 1280, win_h: 720, ..DisplaySettings::default() };
+    renderer.render(&s, &BTreeSet::new(), false, 1.0, AudioHudState::default(), &disp);
+    let non_black = renderer.fb.iter().filter(|&&p| p != 0 && p != 0x06090f).count();
+    assert!(non_black > 500_000);
+
+    println!(
+        "[PASS] Test 23: Flat-edged WARNO zones, Hunt-the-CV lockout, dynamic AoC (bravo={aoc_bravo}), pure zone-difference scoring (zero phantom VP) & urban arenas verified!"
+    );
+}
+
+#[test]
+fn test_24_zero_jitter_against_buildings_and_tight_city_streets() {
+    let mut s = GameSession::new_on_map(0x2424_0001, 0, 0);
+    s.sim.emit_visual_events = false;
+    s.sim.enable_red_ai = false;
+    for i in 0..MAX_UNITS {
+        if s.state.u_active[i] != 0 {
+            if s.state.u_garrison_bldg[i] >= 0 {
+                s.state.evacuate_unit_from_building(i, (42 * TILE_PX) << FP_SHIFT, (134 * TILE_PX) << FP_SHIFT);
+            }
+            s.state.u_active[i] = 0;
+        }
+    }
+    s.state.unit_alive = 0;
+
+    // Locate the standing 3F Bravo Spire building around (129, 114)
+    let spire = s.state.building_at_world(129 * TILE_PX, 114 * TILE_PX);
+    assert!(spire >= 0, "Bravo spire must exist on Map 0");
+    let sb = spire as usize;
+    let bx0 = s.state.b_x[sb] as i32;
+    let by0 = s.state.b_y[sb] as i32;
+    let bw = s.state.b_w[sb] as i32;
+    let bh = s.state.b_h[sb] as i32;
+
+    // 1. Place a squad immediately WEST of the building and order it around to the EAST side (<= 110px away):
+    //    Previously coarse 8x8 flow sink could trap & ping-pong units against the wall!
+    let start_x = ((bx0 - 1) * TILE_PX + 8) << FP_SHIFT;
+    let start_y = ((by0 + bh / 2) * TILE_PX + 8) << FP_SHIFT;
+    let goal_x = ((bx0 + bw + 1) * TILE_PX + 8) << FP_SHIFT;
+    let goal_y = ((by0 + bh / 2) * TILE_PX + 8) << FP_SHIFT;
+    let u_wrap = s.state.spawn_unit(0, UTYPE_BREACHER, start_x, start_y, 1) as usize;
+
+    // 2. Place a squad directly beside the building and issue a raw target INSIDE the building tile:
+    //    Must sanitize target cleanly and settle with ZERO wall-ramming oscillation!
+    let u_snap = s.state.spawn_unit(0, UTYPE_IFV, ((bx0 - 1) * TILE_PX + 6) << FP_SHIFT, ((by0 + bh + 1) * TILE_PX + 8) << FP_SHIFT, 1) as usize;
+    s.state.u_state[u_snap] = STATE_MOVE;
+    s.state.u_target_x[u_snap] = ((bx0 + 1) * TILE_PX + 8) << FP_SHIFT;
+    s.state.u_target_y[u_snap] = ((by0 + 1) * TILE_PX + 8) << FP_SHIFT;
+
+    // 3. Tight 5-squad mixed urban crowd ordered straight beside the building facade
+    let mut crowd = Vec::new();
+    for k in 0..5 {
+        let ut = if k == 0 { UTYPE_IFV } else if k == 1 { UTYPE_APC } else { UTYPE_BREACHER };
+        let ux = ((bx0 - 2) * TILE_PX + 8 + (k % 2) * 14) << FP_SHIFT;
+        let uy = ((by0 + bh + 2 + k / 2) * TILE_PX + 8) << FP_SHIFT;
+        crowd.push(s.state.spawn_unit(0, ut, ux, uy, 1) as u16);
+    }
+
+    s.enqueue_command(Command {
+        team: 0, op: CMD_MOVE,
+        unit_ids: vec![u_wrap as u16],
+        x_fp: goal_x, y_fp: goal_y, target_id: -1, unit_type: 0, count: 0, flags: 0,
+    });
+    s.enqueue_command(Command {
+        team: 0, op: CMD_MOVE,
+        unit_ids: crowd.clone(),
+        x_fp: ((bx0 + bw) * TILE_PX + 8) << FP_SHIFT,
+        y_fp: ((by0 + bh + 1) * TILE_PX + 8) << FP_SHIFT,
+        target_id: -1, unit_type: 0, count: 0, flags: 0,
+    });
+
+    // Track back-and-forth heading flip jitter during approach around building
+    let mut prev_h = s.state.u_heading[u_wrap];
+    let mut prev_dir_sign = 0i16;
+    let mut heading_reversals = 0u32;
+    for _ in 0..180 {
+        s.step_live();
+        let dh = ((s.state.u_heading[u_wrap] - prev_h + 128).rem_euclid(256)) - 128;
+        if dh.abs() >= 18 {
+            let sgn = dh.signum();
+            if prev_dir_sign != 0 && sgn != prev_dir_sign {
+                heading_reversals += 1;
+            }
+            prev_dir_sign = sgn;
+        }
+        prev_h = s.state.u_heading[u_wrap];
+    }
+
+    let dx_wrap = ((s.state.u_x[u_wrap] - goal_x) >> FP_SHIFT).abs();
+    let dy_wrap = ((s.state.u_y[u_wrap] - goal_y) >> FP_SHIFT).abs();
+    assert!(
+        dx_wrap <= 20 && dy_wrap <= 20,
+        "Local 23x23 obstacle pathing must wrap cleanly around building to opposite side (err={dx_wrap},{dy_wrap}px)!"
+    );
+    assert!(
+        heading_reversals <= 3,
+        "Unit wrapping around building must glide smoothly without alternating heading jitter (reversals={heading_reversals})!"
+    );
+
+    // Measure 80 ticks of post-settle stability against buildings: ZERO jitter drift & ZERO heading flicker!
+    let mut all_ids = vec![u_wrap, u_snap];
+    for &u in &crowd { all_ids.push(u as usize); }
+    let snap_pos: Vec<(i32, i32, i16)> = all_ids.iter().map(|&u| (s.state.u_x[u], s.state.u_y[u], s.state.u_heading[u])).collect();
+    let mut max_drift_fp = 0i32;
+    let mut post_flips = 0u32;
+    for _ in 0..80 {
+        s.step_live();
+        for (idx, &u) in all_ids.iter().enumerate() {
+            let (ox, oy, oh) = snap_pos[idx];
+            max_drift_fp = max_drift_fp.max((s.state.u_x[u] - ox).abs() + (s.state.u_y[u] - oy).abs());
+            if s.state.u_heading[u] != oh {
+                post_flips += 1;
+            }
+        }
+    }
+    assert_eq!(max_drift_fp, 0, "Units settled beside buildings must have ZERO position jitter (max_drift_fp={max_drift_fp})!");
+    assert_eq!(post_flips, 0, "Units settled beside buildings must have ZERO heading flicker (post_flips={post_flips})!");
+
+    println!(
+        "[PASS] Test 24: Zero jitter against buildings verified (wrap_err={dx_wrap},{dy_wrap}px, reversals={heading_reversals}, post_drift=0 FP, post_flips=0)!"
+    );
+}
+
+#[test]
+fn test_25_zero_petal_shadowcast_fow_and_human_fair_ai_apm() {
+    use neon_order::engine::sim::Simulation;
+    use neon_order::render::framebuffer::PixelRenderer;
+
+    // =========================================================================
+    // PART A: Zero-Petal 8-Octant Recursive Shadowcast Fog of War!
+    // =========================================================================
+    let mut s = GameSession::new_on_map(0x2525_0001, 0, 2); // Map 2: Blackout Airfield
+    s.sim.emit_visual_events = false;
+    s.sim.enable_red_ai = false;
+
+    // Clear all pre-spawned units, smokes, buildings & sector ownership for an isolated 1-unit FOW test
+    for i in 0..MAX_UNITS {
+        if s.state.u_active[i] != 0 {
+            if s.state.u_garrison_bldg[i] >= 0 {
+                s.state.evacuate_unit_from_building(i, (40 * TILE_PX) << FP_SHIFT, (40 * TILE_PX) << FP_SHIFT);
+            }
+            s.state.u_active[i] = 0;
+        }
+    }
+    s.state.unit_alive = 0;
+    s.state.s_active.fill(0);
+    s.state.smoke_alive = 0;
+    s.state.sec_owner = [-1; NUM_SECTORS];
+    s.state.sec_cap = [0; NUM_SECTORS];
+    for b in 0..MAX_BUILDINGS {
+        s.state.b_active[b] = 0;
+    }
+    s.state.bldg_count = 0;
+
+    // Clear an 81x81 (> 70x70) completely open flat tarmac patch centered at (120, 120)
+    let cx_t: i32 = 120;
+    let cy_t: i32 = 120;
+    for ty in (cy_t - 40)..=(cy_t + 40) {
+        for tx in (cx_t - 40)..=(cx_t + 40) {
+            let idx = (ty as usize) * MAP_W + (tx as usize);
+            s.state.tile_type[idx] = TERRAIN_TARMAC;
+            s.state.tile_elev[idx] = 1;
+            s.state.tile_bldg[idx] = BLDG_NONE;
+        }
+    }
+    s.state.terrain_ver += 1;
+
+    let ox_px = cx_t * TILE_PX + 8;
+    let oy_px = cy_t * TILE_PX + 8;
+    let snp = s.state.spawn_unit(0, UTYPE_SNIPER, ox_px << FP_SHIFT, oy_px << FP_SHIFT, 2) as usize;
+    let vis_r = Simulation::unit_vision_radius_px(&s.state, snp);
+    let r_tiles = (vis_r + TILE_PX) / TILE_PX + 1;
+    assert!(vis_r >= 500, "Blue Recon Sniper must have long vision radius >= 500px (got {vis_r}px)");
+    assert!(r_tiles >= 31, "Blue Recon Sniper vision must cover >= 31 tiles (got {r_tiles})");
+
+    let mut renderer = PixelRenderer::with_size(1280, 720);
+    renderer.clear_cosmetics();
+    renderer.fog_of_war = true;
+    renderer.update_fog_of_war(&s.state, true);
+
+    // 1. Open-field solidity: 100.0% of tiles strictly inside `dist <= vis_r - 16` MUST be `fog_vis == 2`
+    //    (ZERO dark interior gaps / ZERO flower petals!), and tiles beyond `vis_r + 16` MUST remain `0`!
+    let inner_r_sq = (vis_r - 16) * (vis_r - 16);
+    let outer_r_sq = (vis_r + 16) * (vis_r + 16);
+    let mut interior_checked = 0usize;
+    let mut interior_gaps = 0usize;
+    let mut outer_checked = 0usize;
+    let mut outer_leaks = 0usize;
+    for ty in 0..MAP_H {
+        for tx in 0..MAP_W {
+            let dx = (tx as i32 * TILE_PX + 8) - ox_px;
+            let dy = (ty as i32 * TILE_PX + 8) - oy_px;
+            let d2 = dx * dx + dy * dy;
+            let v = renderer.fog_vis[ty * MAP_W + tx];
+            if d2 <= inner_r_sq {
+                interior_checked += 1;
+                if v != 2 {
+                    interior_gaps += 1;
+                }
+            } else if d2 >= outer_r_sq {
+                outer_checked += 1;
+                if v != 0 {
+                    outer_leaks += 1;
+                }
+            }
+        }
+    }
+    assert!(interior_checked > 3000, "Expected >3000 open interior vision tiles, checked {interior_checked}");
+    assert_eq!(
+        interior_gaps, 0,
+        "8-Octant shadowcast FOW MUST have 100.0% solid interior with ZERO dark gaps / flower petals (gaps={interior_gaps}/{interior_checked})!"
+    );
+    assert!(outer_checked > 40_000);
+    assert_eq!(
+        outer_leaks, 0,
+        "Tiles strictly beyond vis_r + 16 MUST remain Unexplored (0), found {outer_leaks} leaks!"
+    );
+
+    // 2. Occlusion shadow cones: place a 3x2 blocking building (East) + active smoke cloud r=48px (South)
+    //    inside the Sniper's vision disk and verify exact geometric shadow cones (`fog_vis == 0` strictly behind,
+    //    while unobstructed tiles beside them remain `fog_vis == 2`)!
+    let b_id = s.state.register_building(cx_t + 9, cy_t - 1, 3, 2, 2, BVAR_ARCOLOGY, 240);
+    assert!(b_id >= 0, "Failed to register 3x2 test blocking building");
+    s.state.terrain_ver += 1;
+
+    let smoke_tx = cx_t;
+    let smoke_ty = cy_t + 10;
+    s.state.s_active[0] = 1;
+    s.state.s_x[0] = (smoke_tx * TILE_PX + 8) << FP_SHIFT;
+    s.state.s_y[0] = (smoke_ty * TILE_PX + 8) << FP_SHIFT;
+    s.state.s_radius[0] = 48;
+    s.state.s_ttl[0] = 300;
+    s.state.smoke_alive = 1;
+
+    // Reset fog memory so occluded shadow cones read strictly `0` (not stale `1` memory from open pass)
+    renderer.clear_cosmetics();
+    renderer.update_fog_of_war(&s.state, true);
+
+    // Strictly behind 3x2 building (tx = cx_t+14..=cx_t+24, ty = cy_t-1..=cy_t -> dist 224..384px < vis_r)
+    for tx in (cx_t + 14)..=(cx_t + 24) {
+        for ty in (cy_t - 1)..=cy_t {
+            assert_eq!(
+                renderer.fog_vis[(ty as usize) * MAP_W + (tx as usize)], 0,
+                "Tile ({tx},{ty}) strictly behind 3x2 blocking building must be in shadow (fog_vis == 0)!"
+            );
+        }
+    }
+    // Unobstructed tiles beside the building (North and South of its shadow cone) must stay `2`
+    for &(tx, ty) in &[(cx_t + 16, cy_t - 8), (cx_t + 16, cy_t + 7), (cx_t + 20, cy_t - 9), (cx_t + 20, cy_t + 8)] {
+        assert_eq!(
+            renderer.fog_vis[(ty as usize) * MAP_W + (tx as usize)], 2,
+            "Open tile ({tx},{ty}) beside building shadow cone must remain Live Vision (2)!"
+        );
+    }
+
+    // Strictly behind active smoke cloud r=48px (ty = cy_t+15..=cy_t+24, tx = cx_t-2..=cx_t+2 -> dist 240..384px < vis_r)
+    for ty in (cy_t + 15)..=(cy_t + 24) {
+        for tx in (cx_t - 2)..=(cx_t + 2) {
+            assert_eq!(
+                renderer.fog_vis[(ty as usize) * MAP_W + (tx as usize)], 0,
+                "Tile ({tx},{ty}) strictly behind active smoke cloud (r=48px) must be in shadow (fog_vis == 0)!"
+            );
+        }
+    }
+    // Unobstructed tiles beside the smoke cloud (West and East of its shadow cone) must stay `2`
+    for &(tx, ty) in &[(cx_t - 12, cy_t + 16), (cx_t + 12, cy_t + 16), (cx_t - 14, cy_t + 20), (cx_t + 14, cy_t + 20)] {
+        assert_eq!(
+            renderer.fog_vis[(ty as usize) * MAP_W + (tx as usize)], 2,
+            "Open tile ({tx},{ty}) beside smoke shadow cone must remain Live Vision (2)!"
+        );
+    }
+
+    // =========================================================================
+    // PART B: Human-vs-AI Fair APM & Attention Cap (<= 3 cmds / 2.0s cycle!)
+    // =========================================================================
+    let mut skirm = GameSession::new_on_map(0x2525_0002, 1, 0); // Map 0 Conquest Skirmish (blue_ai == 0!)
+    skirm.sim.emit_visual_events = false;
+    assert_eq!(skirm.state.blue_ai, 0, "Human-vs-AI skirmish must have blue_ai == 0");
+    assert_eq!(skirm.state.phase, PHASE_DEPLOY);
+
+    // Step 2 deploy ticks so Red AI completes `run_deploy_phase_ai` (40+ units across lanes!)
+    skirm.step_live();
+    skirm.step_live();
+    assert_ne!(skirm.state.deploy_ai_done & 2, 0, "Red AI deploy setup should complete before launch");
+
+    let start_units = skirm.state.unit_alive;
+    assert!(start_units >= 30, "Human-vs-AI skirmish must have 30+ active units (got {start_units})");
+
+    // Launch battle & issue human Blue attack-move commands across ALL 3 mid sectors (North, Bravo, South)
+    // to provoke full multi-sector combat contact!
+    let specs = skirm.state.map_spec().sectors;
+    let mut blue_north = Vec::new();
+    let mut blue_mid = Vec::new();
+    let mut blue_south = Vec::new();
+    for u in 0..MAX_UNITS {
+        if skirm.state.u_active[u] == 0 || skirm.state.u_team[u] != 0 || skirm.state.u_state[u] == STATE_EMBARKED {
+            continue;
+        }
+        let ut = skirm.state.u_type[u];
+        if ut == UTYPE_SUPPLY || ut == UTYPE_COMMAND {
+            continue;
+        }
+        let uy_t = skirm.state.u_y[u] >> (FP_SHIFT + 4);
+        if uy_t < 90 {
+            blue_north.push(u as u16);
+        } else if uy_t > 150 {
+            blue_south.push(u as u16);
+        } else {
+            blue_mid.push(u as u16);
+        }
+    }
+    skirm.enqueue_command(Command::launch_battle());
+    if !blue_north.is_empty() {
+        skirm.enqueue_command(Command::move_units(0, blue_north, (specs[1].x_tiles * TILE_PX) << FP_SHIFT, (specs[1].y_tiles * TILE_PX) << FP_SHIFT, 1));
+    }
+    if !blue_mid.is_empty() {
+        skirm.enqueue_command(Command::move_units(0, blue_mid, (specs[2].x_tiles * TILE_PX) << FP_SHIFT, (specs[2].y_tiles * TILE_PX) << FP_SHIFT, 1));
+    }
+    if !blue_south.is_empty() {
+        skirm.enqueue_command(Command::move_units(0, blue_south, (specs[3].x_tiles * TILE_PX) << FP_SHIFT, (specs[3].y_tiles * TILE_PX) << FP_SHIFT, 1));
+    }
+
+    let red_cmds_before = skirm.sim.total_ai_cmds_issued[1];
+    assert_eq!(red_cmds_before, 0, "Deploy phase AI must not count against live battle APM counter");
+
+    let mut ai_cycles = 0usize;
+    let mut max_cycle_cmds = 0u16;
+    let mut any_red_contest_or_mid = false;
+    for _ in 0..320 {
+        let tick_before = skirm.state.tick;
+        skirm.step_live();
+        if tick_before % 40 == 20 {
+            ai_cycles += 1;
+            let c = skirm.sim.last_ai_cmds_issued[1];
+            max_cycle_cmds = max_cycle_cmds.max(c);
+            assert!(
+                c <= 3,
+                "Human-vs-AI Red AI exceeded 3 cmds/cycle cap on tick {tick_before}: issued {c} cmds!"
+            );
+        }
+        assert!(
+            skirm.sim.last_ai_cmds_issued[1] <= 3,
+            "sim.last_ai_cmds_issued[1] must NEVER exceed 3 in Human-vs-AI mode (got {})",
+            skirm.sim.last_ai_cmds_issued[1]
+        );
+        if (1..=3).any(|k| skirm.state.sec_owner[k] == 1 || skirm.state.sec_contested[k] != 0 || skirm.state.sec_cap[k] < 0) {
+            any_red_contest_or_mid = true;
+        }
+    }
+
+    assert_eq!(ai_cycles, 8, "320 battle ticks must execute exactly 8 Red AI cycles at 40 ticks/cycle");
+    let total_red_cmds = skirm.sim.total_ai_cmds_issued[1] - red_cmds_before;
+    assert!(
+        total_red_cmds > 0 && total_red_cmds <= 24,
+        "Total Red AI commands across 320 ticks must be >0 and <=24 (got {total_red_cmds})!"
+    );
+    let red_owned_sectors = (0..NUM_SECTORS).filter(|&k| skirm.state.sec_owner[k] == 1).count();
+    assert!(
+        red_owned_sectors >= 1 || any_red_contest_or_mid,
+        "Throttled Red AI must still actively capture/contest sectors (owned={red_owned_sectors}, mid_activity={any_red_contest_or_mid})!"
+    );
+
+    // Verify 100% bit-for-bit NOR3 binary replay determinism with throttled Human-vs-AI!
+    let bin = skirm.export_binary_replay();
+    let mut reloaded = GameSession::new_on_map(1, 0, 0);
+    let (et, _, h, _) = reloaded.load_binary_replay(&bin).expect("decode NOR3 throttled AI replay");
+    assert_eq!(et, skirm.state.tick);
+    assert_eq!(h, skirm.state.checksum(), "Throttled Human-vs-AI NOR3 replay must match bit-for-bit!");
+    let ver = skirm.verify_determinism();
+    assert!(ver.ok, "Throttled Human-vs-AI verify_determinism() failed!");
+
+    println!(
+        "[PASS] Test 25: Zero-petal 8-octant FOW ({interior_checked} interior tiles, 0 gaps, 0 outer leaks, exact bldg+smoke shadow cones) + Human-fair Red AI ({start_units}u, {ai_cycles} cycles, max={max_cycle_cmds}/3, total={total_red_cmds}/24, red_sec={red_owned_sectors}, mid={any_red_contest_or_mid}, NOR3=0x{:08x}) verified!",
+        h
+    );
+}

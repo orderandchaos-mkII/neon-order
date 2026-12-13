@@ -1,0 +1,18 @@
+[package]
+name = "neon-order"
+version = "0.1.0"
+edition = "2024"
+default-run = "neon-order"
+description = "NEON ORDER — Native Rust low-latency cyberpunk squad-tactics RTS (WARNO x D.O.R.F.)"
+
+[dependencies]
+winit = "0.30"
+softbuffer = "0.4"
+cpal = "0.15"
+flate2 = "1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
