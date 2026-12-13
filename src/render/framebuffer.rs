@@ -405,6 +405,8 @@ pub struct ArmoryLayout {
 
     pub picker_rect: Rect,
     pub picker_close_btn: Rect,
+    pub picker_prev_btn: Rect,
+    pub picker_next_btn: Rect,
     pub picker_card_rects: [Rect; 12],
     pub picker_vet_btns: [Rect; 4],
     pub picker_trn_btns: [Rect; 4],
@@ -577,6 +579,8 @@ impl ArmoryLayout {
         let pw = picker_rect.w;
         let ph = picker_rect.h;
         let picker_close_btn = Rect::new(px + pw - 98, py + 8, 88, 22);
+        let picker_next_btn = Rect::new(px + pw - 154, py + 8, 50, 22);
+        let picker_prev_btn = Rect::new(px + pw - 244, py + 8, 50, 22);
 
         let footer_h = 166;
         let grid_y0 = py + 38;
@@ -617,7 +621,7 @@ impl ArmoryLayout {
             matrix_rect, tab_hdr_rects, slot_rects,
             plt_add_tab_btns, btn_plt_page, plt_hdr_rects, plt_form_btns, plt_card_rects,
             sidebar_rect, turntable_rect, sidebar_vet_btns, sidebar_plt_btns, sidebar_trn_btns, btn_remove_card, btn_dup_card,
-            picker_rect, picker_close_btn, picker_card_rects, picker_vet_btns, picker_trn_btns, picker_plt_btns, picker_add_btn,
+            picker_rect, picker_close_btn, picker_prev_btn, picker_next_btn, picker_card_rects, picker_vet_btns, picker_trn_btns, picker_plt_btns, picker_add_btn,
         }
     }
 }
@@ -901,6 +905,7 @@ pub enum ArmoryAction {
     SetSelectedTransport(u8),
     OpenPicker(u8),
     ClosePicker,
+    PickerPageStep(i8),
     PickerSelectUnit(u8),
     PickerSetVet(u8),
     PickerSetTransport(u8),
@@ -923,6 +928,7 @@ pub struct ArmoryUiState {
     pub selected_card_idx: Option<usize>,
     pub inspected_unit: u8,
     pub picker_tab: Option<u8>,
+    pub picker_page: usize,
     pub picker_unit: u8,
     pub picker_vet: u8,
     pub picker_transport: u8,
@@ -970,6 +976,7 @@ impl ArmoryUiState {
             selected_card_idx,
             inspected_unit,
             picker_tab: None,
+            picker_page: 0,
             picker_unit: 0,
             picker_vet: 1,
             picker_transport: NO_TRANSPORT,
@@ -1097,12 +1104,14 @@ impl ArmoryUiState {
         self.preview_expansion = None;
         self.picker_tab = Some(t);
         let units = faction_units_in_tab(self.active_deck.faction, t);
-        let pick = units
+        let (pick_idx, pick) = units
             .iter()
             .copied()
-            .find(|&ut| self.active_deck.unit_card_count(ut) < UNIT_DEFS[ut as usize].max_cards)
-            .or_else(|| units.first().copied())
-            .unwrap_or(0);
+            .enumerate()
+            .find(|&(_, ut)| self.active_deck.unit_card_count(ut) < UNIT_DEFS[ut as usize].max_cards)
+            .or_else(|| units.first().copied().map(|u| (0, u)))
+            .unwrap_or((0, 0));
+        self.picker_page = pick_idx / 12;
         self.select_picker_unit(pick);
     }
 
@@ -1232,12 +1241,16 @@ pub fn transport_micro_tag(trn_ut: u8) -> Option<(&'static str, u32)> {
         return None;
     }
     let def = &UNIT_DEFS[trn_ut as usize];
-    let tag = match def.chassis_kind {
-        CHASSIS_VEH_DRILL => ("+DRL", 0xfb923c),
-        CHASSIS_VEH_IFV   => ("+IFV", 0xfacc15),
-        CHASSIS_VEH_SCOUT => ("+BGY", 0xe879f9),
-        CHASSIS_VEH_HOVER => ("+HVR", 0xe879f9),
-        _                 => ("+APC", 0x34d399),
+    let tag = match trn_ut {
+        98  => ("+STRK", 0x38bdf8),
+        128 => ("+CARP", 0xd946ef),
+        _ => match def.chassis_kind {
+            CHASSIS_VEH_DRILL => ("+DRL", 0xfb923c),
+            CHASSIS_VEH_IFV   => ("+IFV", 0xfacc15),
+            CHASSIS_VEH_SCOUT => ("+BGY", 0xe879f9),
+            CHASSIS_VEH_HOVER => ("+HVR", 0xe879f9),
+            _                 => ("+APC", 0x34d399),
+        },
     };
     Some(tag)
 }
@@ -9429,12 +9442,22 @@ impl PixelRenderer {
             MAX_DECK_AP
         );
         draw_text_shadow(&mut self.fb, fw, fh, pr.x + 12, pr.y + 13, &hdr, meta.primary_rgb, 1);
+        let total_pages = units.len().max(1).div_ceil(12);
+        let cur_page = self.armory.picker_page.min(total_pages - 1);
+        if total_pages > 1 {
+            self.draw_button(al.picker_prev_btn, "< PG", false, 0x38bdf8);
+            let pg_lbl = format!("{}/{}", cur_page + 1, total_pages);
+            let mid_x = (al.picker_prev_btn.x + al.picker_prev_btn.w + al.picker_next_btn.x) / 2;
+            draw_text_centered(&mut self.fb, fw, fh, mid_x, pr.y + 13, &pg_lbl, 0xfacc15, 1);
+            self.draw_button(al.picker_next_btn, "PG >", false, 0x38bdf8);
+        }
         self.draw_button(al.picker_close_btn, "CLOSE [ESC]", false, 0xf87171);
         self.fill_rect(pr.x + 10, pr.y + 34, pr.w - 20, 1, 0x1e2c42);
 
-        // 4x3 Eligible Unit Card Grid
+        // 4x3 Paginated Eligible Unit Card Grid (supports 12+ units per tab cleanly!)
         let mut hovered_ut: Option<u8> = None;
-        for (i, &ut) in units.iter().take(12).enumerate() {
+        let page_start = cur_page * 12;
+        for (i, &ut) in units.iter().skip(page_start).take(12).enumerate() {
             let cr = al.picker_card_rects[i];
             let def = &UNIT_DEFS[ut as usize];
             let used_cnt = self.armory.active_deck.unit_card_count(ut);
@@ -10130,7 +10153,18 @@ impl PixelRenderer {
                 return ArmoryAction::ClosePicker;
             }
             let units = faction_units_in_tab(fac, tab);
-            for (i, &ut) in units.iter().take(12).enumerate() {
+            let total_pages = units.len().max(1).div_ceil(12);
+            if total_pages > 1 {
+                if al.picker_prev_btn.contains(fx, fy) {
+                    return ArmoryAction::PickerPageStep(-1);
+                }
+                if al.picker_next_btn.contains(fx, fy) {
+                    return ArmoryAction::PickerPageStep(1);
+                }
+            }
+            let cur_page = self.armory.picker_page.min(total_pages - 1);
+            let page_start = cur_page * 12;
+            for (i, &ut) in units.iter().skip(page_start).take(12).enumerate() {
                 if al.picker_card_rects[i].contains(fx, fy) {
                     return ArmoryAction::PickerSelectUnit(ut);
                 }
@@ -10469,6 +10503,21 @@ impl PixelRenderer {
             }
             ArmoryAction::ClosePicker => {
                 self.armory.picker_tab = None;
+                None
+            }
+            ArmoryAction::PickerPageStep(delta) => {
+                if let Some(tab) = self.armory.picker_tab {
+                    let units = faction_units_in_tab(self.armory.active_deck.faction, tab);
+                    let total_pages = units.len().max(1).div_ceil(12);
+                    if total_pages > 1 {
+                        let cur = self.armory.picker_page.min(total_pages - 1) as isize;
+                        let next = (cur + delta as isize).rem_euclid(total_pages as isize) as usize;
+                        self.armory.picker_page = next;
+                        if let Some(&first_ut) = units.get(next * 12) {
+                            self.armory.select_picker_unit(first_ut);
+                        }
+                    }
+                }
                 None
             }
             ArmoryAction::PickerSelectUnit(ut) => {

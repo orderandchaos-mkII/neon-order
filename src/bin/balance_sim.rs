@@ -12,7 +12,7 @@
 use std::time::Instant;
 
 use neon_order::engine::ai::{matchup_multiplier_pct, resolve_team_axis, resolve_team_strategy};
-use neon_order::engine::deck::ArmyDeck;
+use neon_order::engine::deck::{ArmyDeck, OFFICIAL_REGIMENTS_PER_FACTION};
 use neon_order::engine::factions::*;
 use neon_order::engine::math::FP_SHIFT;
 use neon_order::engine::replay::GameSession;
@@ -1190,8 +1190,9 @@ fn run_parallel_matches(specs: &[MatchSpec]) -> Vec<MatchResult> {
 }
 
 fn run_grand_regiment_and_strategy_tournament() {
+    const N_REGS: usize = OFFICIAL_REGIMENTS_PER_FACTION;
     println!("\n=============================================================================");
-    println!(" STAGE D: 18-REGIMENT (6/FACTION) + 5x5 STRATEGY CORE-MODE GRAND TOURNAMENT");
+    println!(" STAGE D: {}-REGIMENT ({}/FACTION) + 5x5 STRATEGY CORE-MODE GRAND TOURNAMENT", N_REGS * 3, N_REGS);
     println!("=============================================================================");
 
     let regs: [Vec<ArmyDeck>; 3] = [
@@ -1200,9 +1201,9 @@ fn run_grand_regiment_and_strategy_tournament() {
         ArmyDeck::faction_regiments(FACTION_CHIMERA),
     ];
 
-    // Validate all 18 Regiments first!
+    // Validate all Official Regiments first!
     for (f, fac_regs) in regs.iter().enumerate() {
-        assert_eq!(fac_regs.len(), 6, "Faction {f} must provide 6 distinct Regiments!");
+        assert_eq!(fac_regs.len(), N_REGS, "Faction {f} must provide {N_REGS} distinct Regiments!");
         for (ri, d) in fac_regs.iter().enumerate() {
             if let Err(e) = d.validate() {
                 panic!("Regiment [F{f} R{ri}] {} invalid: {e}", d.name);
@@ -1211,15 +1212,13 @@ fn run_grand_regiment_and_strategy_tournament() {
     }
 
     // -------------------------------------------------------------------------
-    // D1: 216-Match Side-Swapped 18-Regiment Cross-Faction Round-Robin (Deploy + Live Conquest!)
-    //     Every one of the 108 cross-faction Regiment pairs plays TWICE — ONCE as BLUE (West)
-    //     and ONCE as RED (East) across all 3 maps -> 24 matches per Regiment (12 Blue + 12 Red)!
+    // D1: Side-Swapped 30-Regiment Cross-Faction Round-Robin (Deploy + Live Conquest!)
     // -------------------------------------------------------------------------
-    let mut d1_specs: Vec<MatchSpec> = Vec::with_capacity(216);
+    let mut d1_specs: Vec<MatchSpec> = Vec::with_capacity(3 * N_REGS * N_REGS * 2);
     let fac_pairs = [(0usize, 1usize), (1, 2), (2, 0)];
     for (pidx, &(fa, fb)) in fac_pairs.iter().enumerate() {
-        for ra in 0..6usize {
-            for rb in 0..6usize {
+        for ra in 0..N_REGS {
+            for rb in 0..N_REGS {
                 for side in 0..2usize {
                     let map_id = (ra + rb + pidx + side) % NUM_MAPS;
                     let (b_fac, b_reg, r_fac, r_reg) = if side == 0 {
@@ -1264,21 +1263,21 @@ fn run_grand_regiment_and_strategy_tournament() {
     let mut side_w = [0i32; 2];
 
     // Per-Regiment [fac][reg_idx] telemetry (including Blue/Red side splits & per-Map wins!)
-    let mut reg_w = [[0i32; 6]; 3];
-    let mut reg_l = [[0i32; 6]; 3];
-    let mut reg_d = [[0i32; 6]; 3];
-    let mut reg_bw = [[0i32; 6]; 3];
-    let mut reg_rw = [[0i32; 6]; 3];
-    let mut reg_map_w = [[[0i32; NUM_MAPS]; 6]; 3];
-    let mut reg_map_n = [[[0i32; NUM_MAPS]; 6]; 3];
-    let mut reg_vp = [[0i64; 6]; 3];
-    let mut reg_dep_pct = [[0i64; 6]; 3];
-    let mut reg_dep_res = [[0i64; 6]; 3];
-    let mut reg_unspent = [[0i64; 6]; 3];
-    let mut reg_reinf = [[0i64; 6]; 3];
-    let mut reg_alive = [[0i64; 6]; 3];
-    let mut reg_cv_lost = [[0i64; 6]; 3];
-    let mut reg_strat = [[0u8; 6]; 3];
+    let mut reg_w = [[0i32; N_REGS]; 3];
+    let mut reg_l = [[0i32; N_REGS]; 3];
+    let mut reg_d = [[0i32; N_REGS]; 3];
+    let mut reg_bw = [[0i32; N_REGS]; 3];
+    let mut reg_rw = [[0i32; N_REGS]; 3];
+    let mut reg_map_w = [[[0i32; NUM_MAPS]; N_REGS]; 3];
+    let mut reg_map_n = [[[0i32; NUM_MAPS]; N_REGS]; 3];
+    let mut reg_vp = [[0i64; N_REGS]; 3];
+    let mut reg_dep_pct = [[0i64; N_REGS]; 3];
+    let mut reg_dep_res = [[0i64; N_REGS]; 3];
+    let mut reg_unspent = [[0i64; N_REGS]; 3];
+    let mut reg_reinf = [[0i64; N_REGS]; 3];
+    let mut reg_alive = [[0i64; N_REGS]; 3];
+    let mut reg_cv_lost = [[0i64; N_REGS]; 3];
+    let mut reg_strat = [[0u8; N_REGS]; 3];
     let mut ut_all = [UnitTelemetry::default(); NUM_UNIT_TYPES];
 
     for r in &d1_res {
@@ -1346,7 +1345,7 @@ fn run_grand_regiment_and_strategy_tournament() {
         }
     }
 
-    println!("\n[D1] 216-MATCH SIDE-SWAPPED 18-REGIMENT CROSS-FACTION ROUND-ROBIN ({el1:.1}s, Blue {}W vs Red {}W):", side_w[0], side_w[1]);
+    println!("\n[D1] {}-MATCH SIDE-SWAPPED {}-REGIMENT CROSS-FACTION ROUND-ROBIN ({el1:.1}s, Blue {}W vs Red {}W):", d1_res.len(), N_REGS * 3, side_w[0], side_w[1]);
     for f in 0..3usize {
         let tot = (fac_w[f] + fac_l[f] + fac_d[f]).max(1);
         let wr = ((fac_w[f] * 100) + (fac_d[f] * 50)) / tot;
@@ -1357,16 +1356,16 @@ fn run_grand_regiment_and_strategy_tournament() {
             map_fw[0][f], map_fw[1][f], map_fw[2][f]
         );
     }
-    println!("\n  Head-to-Head Wins (out of 72 side-swapped matches per pair):");
+    println!("\n  Head-to-Head Wins (out of {} side-swapped matches per pair):", N_REGS * N_REGS * 2);
     println!("               AEGIS  FERRUM  CHIMERA");
     for a in 0..3usize {
-        println!("    {:<9}   {:>2}      {:>2}      {:>2}", FACTION_META[a].code, pair_w[a][0], pair_w[a][1], pair_w[a][2]);
+        println!("    {:<9}   {:>3}     {:>3}     {:>3}", FACTION_META[a].code, pair_w[a][0], pair_w[a][1], pair_w[a][2]);
     }
 
-    println!("\n  ALL 18 REGIMENTS LEADERBOARD (24 matches each: 12 Blue + 12 Red | Per-Map, Economy & Army Health):");
+    println!("\n  ALL {} REGIMENTS LEADERBOARD ({} matches each | Per-Map, Economy & Army Health):", N_REGS * 3, N_REGS * 4);
     println!("  FAC      REGIMENT               STRAT        W-L-D   B/R-W   WR   VP   M0/M1/M2   DEP% RES REQ REINF END-U CVL");
     for f in 0..3usize {
-        for ri in 0..6usize {
+        for ri in 0..N_REGS {
             let tot = (reg_w[f][ri] + reg_l[f][ri] + reg_d[f][ri]).max(1);
             let wr = ((reg_w[f][ri] * 100) + (reg_d[f][ri] * 50)) / tot;
             let m0p = (reg_map_w[f][ri][0] * 100) / reg_map_n[f][ri][0].max(1);
@@ -1822,6 +1821,7 @@ fn run_diag_side() {
 ///   T3:   270-Match Full 6x6 Offensive-vs-Defensive Maneuver Round-Robin (All 3 Factions x All 3 Maps)
 ///   T4:   108-Match Pure Mirror Side-Fairness League (All 18 Regiments x All 3 Maps x 2 Seeds)
 fn run_grand_league() {
+    const N_REGS: usize = OFFICIAL_REGIMENTS_PER_FACTION;
     let t_start = Instant::now();
     let map_labels = [
         "MAP 0: FULDA SPRAWL (Urban+Fields)",
@@ -1836,7 +1836,7 @@ fn run_grand_league() {
         ArmyDeck::faction_regiments(FACTION_CHIMERA),
     ];
     for (f, fac_regs) in regs.iter().enumerate() {
-        assert_eq!(fac_regs.len(), 6);
+        assert_eq!(fac_regs.len(), N_REGS);
         for (ri, d) in fac_regs.iter().enumerate() {
             if let Err(e) = d.validate() {
                 panic!("Regiment [F{f} R{ri}] {} invalid: {e}", d.name);
@@ -1845,18 +1845,18 @@ fn run_grand_league() {
     }
 
     println!("=============================================================================");
-    println!(" NEON ORDER — 2,034-MATCH MULTI-TOURNAMENT ROUND-ROBIN GRAND LEAGUE");
+    println!(" NEON ORDER — {}-REGIMENT MULTI-TOURNAMENT ROUND-ROBIN GRAND LEAGUE", N_REGS * 3);
     println!("=============================================================================");
 
     // =========================================================================
-    // TOURNAMENT 1: 1,296-Match Double Round-Robin (18 Regiments x 2 Sides x 3 Maps x 2 Leagues)
+    // TOURNAMENT 1: Full Cross-Faction Round-Robin (All 30 Regiments x 2 Sides x 3 Maps)
     // =========================================================================
-    let mut t1_specs: Vec<MatchSpec> = Vec::with_capacity(1296);
+    let mut t1_specs: Vec<MatchSpec> = Vec::with_capacity(3 * N_REGS * N_REGS * NUM_MAPS * 2);
     let fac_pairs = [(0usize, 1usize), (1, 2), (2, 0)];
-    for league in 0..2u32 {
+    for league in 0..1u32 {
         for (pidx, &(fa, fb)) in fac_pairs.iter().enumerate() {
-            for ra in 0..6usize {
-                for rb in 0..6usize {
+            for ra in 0..N_REGS {
+                for rb in 0..N_REGS {
                     for map_id in 0..NUM_MAPS {
                         for side in 0..2usize {
                             let (b_fac, b_reg, r_fac, r_reg) = if side == 0 {
@@ -1891,7 +1891,7 @@ fn run_grand_league() {
             }
         }
     }
-    eprintln!("[T1] Running {} Double Round-Robin Regiment matches...", t1_specs.len());
+    eprintln!("[T1] Running {} Cross-Faction Regiment matches...", t1_specs.len());
     let t1_t0 = Instant::now();
     let t1_res = run_parallel_matches(&t1_specs);
     let t1_el = t1_t0.elapsed().as_secs_f64();
@@ -1914,27 +1914,27 @@ fn run_grand_league() {
     let mut t1_side_w = [0i32; 2];
     let mut t1_side_d = 0i32;
 
-    // 18-Regiment detailed breakdown
-    let mut rw = [[0i32; 6]; 3];
-    let mut rl = [[0i32; 6]; 3];
-    let mut rd = [[0i32; 6]; 3];
-    let mut rvp = [[0i64; 6]; 3];
-    let mut r_side_w = [[[0i32; 2]; 6]; 3];
-    let mut r_side_d = [[[0i32; 2]; 6]; 3];
-    let mut r_side_n = [[[0i32; 2]; 6]; 3];
-    let mut r_map_w = [[[0i32; NUM_MAPS]; 6]; 3];
-    let mut r_map_d = [[[0i32; NUM_MAPS]; 6]; 3];
-    let mut r_map_n = [[[0i32; NUM_MAPS]; 6]; 3];
-    let mut r_vs_w = [[[0i32; 3]; 6]; 3];
-    let mut r_vs_d = [[[0i32; 3]; 6]; 3];
-    let mut r_vs_n = [[[0i32; 3]; 6]; 3];
-    let mut r_dep = [[0i64; 6]; 3];
-    let mut r_res = [[0i64; 6]; 3];
-    let mut r_req = [[0i64; 6]; 3];
-    let mut r_reinf = [[0i64; 6]; 3];
-    let mut r_alive = [[0i64; 6]; 3];
-    let mut r_cvl = [[0i64; 6]; 3];
-    let mut r_strat_last = [[0u8; 6]; 3];
+    // 30-Regiment detailed breakdown
+    let mut rw = [[0i32; N_REGS]; 3];
+    let mut rl = [[0i32; N_REGS]; 3];
+    let mut rd = [[0i32; N_REGS]; 3];
+    let mut rvp = [[0i64; N_REGS]; 3];
+    let mut r_side_w = [[[0i32; 2]; N_REGS]; 3];
+    let mut r_side_d = [[[0i32; 2]; N_REGS]; 3];
+    let mut r_side_n = [[[0i32; 2]; N_REGS]; 3];
+    let mut r_map_w = [[[0i32; NUM_MAPS]; N_REGS]; 3];
+    let mut r_map_d = [[[0i32; NUM_MAPS]; N_REGS]; 3];
+    let mut r_map_n = [[[0i32; NUM_MAPS]; N_REGS]; 3];
+    let mut r_vs_w = [[[0i32; 3]; N_REGS]; 3];
+    let mut r_vs_d = [[[0i32; 3]; N_REGS]; 3];
+    let mut r_vs_n = [[[0i32; 3]; N_REGS]; 3];
+    let mut r_dep = [[0i64; N_REGS]; 3];
+    let mut r_res = [[0i64; N_REGS]; 3];
+    let mut r_req = [[0i64; N_REGS]; 3];
+    let mut r_reinf = [[0i64; N_REGS]; 3];
+    let mut r_alive = [[0i64; N_REGS]; 3];
+    let mut r_cvl = [[0i64; N_REGS]; 3];
+    let mut r_strat_last = [[0u8; N_REGS]; 3];
     let mut ut_tot = [UnitTelemetry::default(); NUM_UNIT_TYPES];
 
     for r in &t1_res {
@@ -2090,10 +2090,10 @@ fn run_grand_league() {
         }
     }
 
-    println!("\n  ALL 18 REGIMENTS FULL ROUND-ROBIN LEADERBOARD (144 matches each: 72 Blue + 72 Red):");
+    println!("\n  ALL {} REGIMENTS FULL ROUND-ROBIN LEADERBOARD ({} matches each):", N_REGS * 3, N_REGS * 12);
     println!("  FAC      REGIMENT               STRAT       W-L-D     WR   VP  B/R%     M0/M1/M2%    vsA/F/C%     REQ RNF END CVL BEST-MAP");
     for f in 0..3usize {
-        for ri in 0..6usize {
+        for ri in 0..N_REGS {
             let n = (rw[f][ri] + rl[f][ri] + rd[f][ri]).max(1);
             let wr = ((rw[f][ri] * 100) + (rd[f][ri] * 50)) / n;
             let b_wr = ((r_side_w[f][ri][0] * 100) + (r_side_d[f][ri][0] * 50)) / r_side_n[f][ri][0].max(1);
@@ -2439,11 +2439,11 @@ fn run_grand_league() {
     }
 
     // =========================================================================
-    // TOURNAMENT 4: 108-Match Pure Mirror Side-Fairness League (All 18 Regiments x 3 Maps x 2 Seeds)
+    // TOURNAMENT 4: Pure Mirror Side-Fairness League (All 30 Regiments x 3 Maps x 2 Seeds)
     // =========================================================================
-    let mut t4_specs: Vec<MatchSpec> = Vec::with_capacity(108);
+    let mut t4_specs: Vec<MatchSpec> = Vec::with_capacity(3 * N_REGS * NUM_MAPS * 2);
     for fac in 0..3u8 {
-        for reg in 0..6usize {
+        for reg in 0..N_REGS {
             for map_id in 0..NUM_MAPS {
                 for rep in 0..2u32 {
                     let seed = 0x4000_0000u32 + (fac as u32) * 1000 + (reg as u32) * 100 + (map_id as u32) * 10 + rep;
@@ -2489,7 +2489,7 @@ fn run_grand_league() {
     let tot_bw: i32 = mm_bw.iter().sum();
     let tot_rw: i32 = mm_rw.iter().sum();
     let tot_d: i32 = mm_d.iter().sum();
-    println!("\n[T4] 108-MATCH PURE MIRROR SIDE-FAIRNESS LEAGUE (ALL 18 REGIMENTS x 3 MAPS x 2 SEEDS | {:.1}s):", t4_el);
+    println!("\n[T4] {}-MATCH PURE MIRROR SIDE-FAIRNESS LEAGUE (ALL {} REGIMENTS x 3 MAPS x 2 SEEDS | {:.1}s):", t4_res.len(), N_REGS * 3, t4_el);
     for m in 0..NUM_MAPS {
         let n = (mm_bw[m] + mm_rw[m] + mm_d[m]).max(1);
         let bsc = ((mm_bw[m] * 100) + (mm_d[m] * 50)) / n;
@@ -2510,6 +2510,322 @@ fn run_grand_league() {
     );
 }
 
+/// Counter-Meta Boss Showdown + Full 30-Regiment Championship (`--counter-meta`)!
+///   CM1: 162-Match Targeted Anti-Meta Boss Gauntlet (Every Counter-Meta Regiment vs the Top Meta Bosses
+///        & Dominant Strategies, side-swapped across all 3 maps, alongside Starter Baseline Controls!)
+///   CM2: 600-Match Full 30-Regiment Cross-Faction Side-Swapped Championship (All 300 pairs x 2 sides!)
+fn run_counter_meta_showdown() {
+    const N_REGS: usize = OFFICIAL_REGIMENTS_PER_FACTION;
+    let t_start = Instant::now();
+    let regs: [Vec<ArmyDeck>; 3] = [
+        ArmyDeck::faction_regiments(FACTION_AEGIS),
+        ArmyDeck::faction_regiments(FACTION_FERRUM),
+        ArmyDeck::faction_regiments(FACTION_CHIMERA),
+    ];
+    for (f, fac_regs) in regs.iter().enumerate() {
+        assert_eq!(fac_regs.len(), N_REGS, "Faction {f} must have {N_REGS} Regiments!");
+        for (ri, d) in fac_regs.iter().enumerate() {
+            if let Err(e) = d.validate() {
+                panic!("Regiment [F{f} R{ri}] {} invalid: {e}", d.name);
+            }
+        }
+    }
+
+    println!("=============================================================================");
+    println!(" NEON ORDER — ANTI-META BOSS SHOWDOWN & 30-REGIMENT CHAMPIONSHIP");
+    println!("=============================================================================");
+
+    // (boss_label, boss_fac, boss_reg, boss_strat, boss_axis, counter_fac, counter_reg, is_control)
+    let gauntlet: &[(&str, u8, usize, u8, u8, u8, usize, bool)] = &[
+        // Boss 1: 3RD MOLOCH TANKS (BLITZ, 77% Wave 2 Leader)
+        ("3RD MOLOCH (BLITZ)", FACTION_FERRUM, 1, AI_STRAT_BLITZ, AI_AXIS_AUTO, FACTION_AEGIS,   0, true),
+        ("3RD MOLOCH (BLITZ)", FACTION_FERRUM, 1, AI_STRAT_BLITZ, AI_AXIS_AUTO, FACTION_AEGIS,   6, false), // IRON-BREAKER AT
+        ("3RD MOLOCH (BLITZ)", FACTION_FERRUM, 1, AI_STRAT_BLITZ, AI_AXIS_AUTO, FACTION_CHIMERA, 0, true),
+        ("3RD MOLOCH (BLITZ)", FACTION_FERRUM, 1, AI_STRAT_BLITZ, AI_AXIS_AUTO, FACTION_CHIMERA, 6, false), // KRAKEN TANK-KILLERS
+        ("3RD MOLOCH (BLITZ)", FACTION_FERRUM, 1, AI_STRAT_BLITZ, AI_AXIS_AUTO, FACTION_CHIMERA, 7, false), // GORGON IRON-VANGUARD
+        // Boss 2: 7TH KESTREL AIR (77% Wave 2 Co-Leader)
+        ("7TH KESTREL AIR",    FACTION_AEGIS,  3, AI_STRAT_AUTO,  AI_AXIS_AUTO, FACTION_FERRUM,  0, true),
+        ("7TH KESTREL AIR",    FACTION_AEGIS,  3, AI_STRAT_AUTO,  AI_AXIS_AUTO, FACTION_FERRUM,  8, false), // SKY-IRON FLAK WALL
+        ("7TH KESTREL AIR",    FACTION_AEGIS,  3, AI_STRAT_AUTO,  AI_AXIS_AUTO, FACTION_CHIMERA, 0, true),
+        ("7TH KESTREL AIR",    FACTION_AEGIS,  3, AI_STRAT_AUTO,  AI_AXIS_AUTO, FACTION_CHIMERA, 9, false), // RAVEN SKY-HUNTERS
+        ("7TH KESTREL AIR",    FACTION_AEGIS,  3, AI_STRAT_AUTO,  AI_AXIS_AUTO, FACTION_AEGIS,   9, false), // SKY-SHIELD DENIAL (Mirror Air Counter!)
+        // Boss 3: 1ST PALADIN ARMOR (BLITZ, 70% Wave 2)
+        ("1ST PALADIN (BLITZ)", FACTION_AEGIS, 1, AI_STRAT_BLITZ, AI_AXIS_AUTO, FACTION_FERRUM,  0, true),
+        ("1ST PALADIN (BLITZ)", FACTION_AEGIS, 1, AI_STRAT_BLITZ, AI_AXIS_AUTO, FACTION_FERRUM,  6, false), // IRON-SPEAR ANTI-ARMOR
+        ("1ST PALADIN (BLITZ)", FACTION_AEGIS, 1, AI_STRAT_BLITZ, AI_AXIS_AUTO, FACTION_FERRUM,  9, false), // VDV STORM SPEARHEAD
+        ("1ST PALADIN (BLITZ)", FACTION_AEGIS, 1, AI_STRAT_BLITZ, AI_AXIS_AUTO, FACTION_CHIMERA, 6, false), // KRAKEN TANK-KILLERS
+        ("1ST PALADIN (BLITZ)", FACTION_AEGIS, 1, AI_STRAT_BLITZ, AI_AXIS_AUTO, FACTION_CHIMERA, 7, false), // GORGON IRON-VANGUARD
+        // Boss 4: 11TH HUSK HORDE (Swarm Blitz, 58-69%)
+        ("11TH HUSK HORDE",    FACTION_FERRUM, 2, AI_STRAT_BLITZ, AI_AXIS_AUTO, FACTION_AEGIS,   0, true),
+        ("11TH HUSK HORDE",    FACTION_FERRUM, 2, AI_STRAT_BLITZ, AI_AXIS_AUTO, FACTION_AEGIS,   8, false), // SYLVAN REAPER COY
+        ("11TH HUSK HORDE",    FACTION_FERRUM, 2, AI_STRAT_BLITZ, AI_AXIS_AUTO, FACTION_CHIMERA, 8, false), // VIPER SIEGE-BREAKER
+        // Boss 5: DEF-DEPTH Fortress Doctrine (55-63%)
+        ("DEF-DEPTH (MOLOCH)", FACTION_FERRUM, 1, AI_STRAT_AUTO, AI_AXIS_DEF_DEPTH, FACTION_AEGIS,   7, false), // SIEGE-CRACKER TF
+        ("DEF-DEPTH (PALADIN)",FACTION_AEGIS,  1, AI_STRAT_AUTO, AI_AXIS_DEF_DEPTH, FACTION_FERRUM,  7, false), // FORGE-BREAKER SIEGE
+        ("DEF-DEPTH (MOLOCH)", FACTION_FERRUM, 1, AI_STRAT_AUTO, AI_AXIS_DEF_DEPTH, FACTION_CHIMERA, 8, false), // VIPER SIEGE-BREAKER
+        // Boss 6: FLANK-DENY Doctrine (63%) + VELVET NULL
+        ("FLANK-DENY (VELVET)",FACTION_CHIMERA,0, AI_STRAT_AUTO, AI_AXIS_FLANK_DENY, FACTION_FERRUM, 0, true),
+        ("FLANK-DENY (VELVET)",FACTION_CHIMERA,0, AI_STRAT_AUTO, AI_AXIS_FLANK_DENY, FACTION_FERRUM, 9, false), // VDV STORM SPEARHEAD
+        ("FLANK-DENY (VELVET)",FACTION_CHIMERA,0, AI_STRAT_AUTO, AI_AXIS_FLANK_DENY, FACTION_AEGIS,  7, false), // SIEGE-CRACKER TF
+        ("FLANK-DENY (VELVET)",FACTION_CHIMERA,0, AI_STRAT_AUTO, AI_AXIS_FLANK_DENY, FACTION_AEGIS,  8, false), // SYLVAN REAPER COY
+        ("FLANK-DENY (KESTRL)",FACTION_AEGIS,  3, AI_STRAT_AUTO, AI_AXIS_FLANK_DENY, FACTION_CHIMERA,7, false), // GORGON IRON-VANGUARD
+        ("FLANK-DENY (KESTRL)",FACTION_AEGIS,  3, AI_STRAT_AUTO, AI_AXIS_FLANK_DENY, FACTION_FERRUM, 8, false), // SKY-IRON FLAK WALL
+    ];
+
+    let mut cm1_specs: Vec<MatchSpec> = Vec::with_capacity(gauntlet.len() * NUM_MAPS * 2);
+    for (gi, &(_, bfac, breg, bstrat, baxis, cfac, creg, _)) in gauntlet.iter().enumerate() {
+        for map_id in 0..NUM_MAPS {
+            for side in 0..2usize {
+                let (bf, br, bs, ba, rf, rr, rs, ra) = if side == 0 {
+                    (cfac, creg, AI_STRAT_AUTO, AI_AXIS_AUTO, bfac, breg, bstrat, baxis)
+                } else {
+                    (bfac, breg, bstrat, baxis, cfac, creg, AI_STRAT_AUTO, AI_AXIS_AUTO)
+                };
+                cm1_specs.push(MatchSpec {
+                    seed: 0xC100_0000u32 + (gi as u32) * 100 + (map_id as u32) * 10 + (side as u32),
+                    map_id,
+                    b_fac: bf,
+                    r_fac: rf,
+                    b_reg: br,
+                    r_reg: rr,
+                    b_strat: bs,
+                    r_strat: rs,
+                    b_axis: ba,
+                    r_axis: ra,
+                    b_deck: regs[bf as usize][br].clone(),
+                    r_deck: regs[rf as usize][rr].clone(),
+                });
+            }
+        }
+    }
+    eprintln!("[CM1] Running {} Counter-Meta Boss Showdown matches...", cm1_specs.len());
+    let t1 = Instant::now();
+    let cm1_res = run_parallel_matches(&cm1_specs);
+    let el1 = t1.elapsed().as_secs_f64();
+    eprintln!("[CM1] Done in {:.1}s!", el1);
+
+    println!("\n[CM1] {}-MATCH COUNTER-META BOSS GAUNTLET (Side-Swapped x All 3 Maps = 6 Matches/Row | {:.1}s):", cm1_res.len(), el1);
+    println!("  META BOSS            CHALLENGER REGIMENT    TAG     STRAT        W-L-D   WR%  AVG-VP  M0/M1/M2");
+    for (gi, &(boss_lbl, _, _, _, _, cfac, creg, is_ctrl)) in gauntlet.iter().enumerate() {
+        let base = gi * 6;
+        let mut w = 0i32; let mut l = 0i32; let mut d = 0i32;
+        let mut vp_sum = 0i64;
+        let mut m_sc = [0i32; NUM_MAPS];
+        let mut c_strat = 0u8;
+        for off in 0..6usize {
+            let r = &cm1_res[base + off];
+            let counter_is_blue = (off % 2) == 0;
+            let map_id = off / 2;
+            c_strat = if counter_is_blue { r.b_strat_eff } else { r.r_strat_eff };
+            let diff = if counter_is_blue { r.b_vp - r.r_vp } else { r.r_vp - r.b_vp } as i64;
+            vp_sum += diff;
+            let won = (counter_is_blue && r.winner_team == 0) || (!counter_is_blue && r.winner_team == 1);
+            let lost = (counter_is_blue && r.winner_team == 1) || (!counter_is_blue && r.winner_team == 0);
+            if won { w += 1; m_sc[map_id] += 50; }
+            else if lost { l += 1; }
+            else { d += 1; m_sc[map_id] += 25; }
+        }
+        let wr = ((w * 100) + (d * 50)) / 6;
+        let tag = if is_ctrl { "[BASE]" } else { "[ANTI]" };
+        println!(
+            "  {:<20} {:<22} {:<7} {:<11} {:>2}-{:>2}-{:>1}  {:>3}%  {:>+5}   {:>2}/{:>2}/{:>2}%",
+            boss_lbl,
+            regs[cfac as usize][creg].name,
+            tag,
+            AI_STRAT_NAMES[(c_strat as usize).min(NUM_AI_STRATS - 1)],
+            w, l, d, wr, vp_sum / 6,
+            m_sc[0].min(99), m_sc[1].min(99), m_sc[2].min(99),
+        );
+    }
+
+    // =========================================================================
+    // CM2: 600-Match Full 30-Regiment Cross-Faction Side-Swapped Championship!
+    // =========================================================================
+    let mut cm2_specs: Vec<MatchSpec> = Vec::with_capacity(3 * N_REGS * N_REGS * 2);
+    let fac_pairs = [(0usize, 1usize), (1, 2), (2, 0)];
+    for (pidx, &(fa, fb)) in fac_pairs.iter().enumerate() {
+        for ra in 0..N_REGS {
+            for rb in 0..N_REGS {
+                for side in 0..2usize {
+                    let map_id = (ra + rb + pidx + side) % NUM_MAPS;
+                    let (bf, br, rf, rr) = if side == 0 {
+                        (fa as u8, ra, fb as u8, rb)
+                    } else {
+                        (fb as u8, rb, fa as u8, ra)
+                    };
+                    cm2_specs.push(MatchSpec {
+                        seed: 0xC200_0000u32 + (pidx as u32) * 10_000 + (ra as u32) * 100 + (rb as u32) * 4 + (side as u32),
+                        map_id,
+                        b_fac: bf,
+                        r_fac: rf,
+                        b_reg: br,
+                        r_reg: rr,
+                        b_strat: AI_STRAT_AUTO,
+                        r_strat: AI_STRAT_AUTO,
+                        b_axis: AI_AXIS_AUTO,
+                        r_axis: AI_AXIS_AUTO,
+                        b_deck: regs[bf as usize][br].clone(),
+                        r_deck: regs[rf as usize][rr].clone(),
+                    });
+                }
+            }
+        }
+    }
+    eprintln!("[CM2] Running {} 30-Regiment Championship matches...", cm2_specs.len());
+    let t2 = Instant::now();
+    let cm2_res = run_parallel_matches(&cm2_specs);
+    let el2 = t2.elapsed().as_secs_f64();
+    eprintln!("[CM2] Done in {:.1}s!", el2);
+
+    let mut fw = [0i32; 3]; let mut fl = [0i32; 3]; let mut fd = [0i32; 3]; let mut fvp = [0i64; 3];
+    let mut h2h_w = [[0i32; 3]; 3]; let mut h2h_d = [[0i32; 3]; 3]; let mut h2h_n = [[0i32; 3]; 3];
+    let mut map_fw = [[0i32; 3]; NUM_MAPS];
+    let mut side_w = [0i32; 2]; let mut side_d = 0i32;
+    let mut rw = [[0i32; N_REGS]; 3]; let mut rl = [[0i32; N_REGS]; 3]; let mut rd = [[0i32; N_REGS]; 3];
+    let mut rvp = [[0i64; N_REGS]; 3];
+    let mut r_bw = [[0i32; N_REGS]; 3]; let mut r_rw = [[0i32; N_REGS]; 3];
+    let mut r_map_w = [[[0i32; NUM_MAPS]; N_REGS]; 3];
+    let mut r_map_d = [[[0i32; NUM_MAPS]; N_REGS]; 3];
+    let mut r_map_n = [[[0i32; NUM_MAPS]; N_REGS]; 3];
+    let mut r_strat = [[0u8; N_REGS]; 3];
+    let mut r_dep = [[0i64; N_REGS]; 3];
+    let mut r_cvl = [[0i64; N_REGS]; 3];
+    let mut strat_w = [0i32; NUM_AI_STRATS];
+    let mut strat_d = [0i32; NUM_AI_STRATS];
+    let mut strat_n = [0i32; NUM_AI_STRATS];
+    let mut strat_vp = [0i64; NUM_AI_STRATS];
+    let mut ut_all = [UnitTelemetry::default(); NUM_UNIT_TYPES];
+
+    for r in &cm2_res {
+        let bf = r.b_fac as usize; let rf = r.r_fac as usize;
+        let diff = (r.b_vp - r.r_vp) as i64;
+        fvp[bf] += diff; fvp[rf] -= diff;
+        rvp[bf][r.b_reg] += diff; rvp[rf][r.r_reg] -= diff;
+        r_strat[bf][r.b_reg] = r.b_strat_eff; r_strat[rf][r.r_reg] = r.r_strat_eff;
+        r_dep[bf][r.b_reg] += r.deploy_spend_pct[0] as i64;
+        r_dep[rf][r.r_reg] += r.deploy_spend_pct[1] as i64;
+        r_cvl[bf][r.b_reg] += r.cvs_lost[0] as i64;
+        r_cvl[rf][r.r_reg] += r.cvs_lost[1] as i64;
+        h2h_n[bf][rf] += 1; h2h_n[rf][bf] += 1;
+        r_map_n[bf][r.b_reg][r.map_id] += 1; r_map_n[rf][r.r_reg][r.map_id] += 1;
+        let bs = (r.b_strat_eff as usize).min(NUM_AI_STRATS - 1);
+        let rs = (r.r_strat_eff as usize).min(NUM_AI_STRATS - 1);
+        strat_n[bs] += 1; strat_n[rs] += 1;
+        strat_vp[bs] += diff; strat_vp[rs] -= diff;
+        match r.winner_team {
+            0 => {
+                side_w[0] += 1;
+                fw[bf] += 1; fl[rf] += 1;
+                h2h_w[bf][rf] += 1; map_fw[r.map_id][bf] += 1;
+                rw[bf][r.b_reg] += 1; r_bw[bf][r.b_reg] += 1; r_map_w[bf][r.b_reg][r.map_id] += 1;
+                rl[rf][r.r_reg] += 1;
+                strat_w[bs] += 1;
+            }
+            1 => {
+                side_w[1] += 1;
+                fw[rf] += 1; fl[bf] += 1;
+                h2h_w[rf][bf] += 1; map_fw[r.map_id][rf] += 1;
+                rw[rf][r.r_reg] += 1; r_rw[rf][r.r_reg] += 1; r_map_w[rf][r.r_reg][r.map_id] += 1;
+                rl[bf][r.b_reg] += 1;
+                strat_w[rs] += 1;
+            }
+            _ => {
+                side_d += 1;
+                fd[bf] += 1; fd[rf] += 1;
+                h2h_d[bf][rf] += 1; h2h_d[rf][bf] += 1;
+                rd[bf][r.b_reg] += 1; rd[rf][r.r_reg] += 1;
+                r_map_d[bf][r.b_reg][r.map_id] += 1; r_map_d[rf][r.r_reg][r.map_id] += 1;
+                strat_d[bs] += 1; strat_d[rs] += 1;
+            }
+        }
+        for u in 0..NUM_UNIT_TYPES {
+            ut_all[u].spawned += r.ut_stats[u].spawned;
+            ut_all[u].lost += r.ut_stats[u].lost;
+            ut_all[u].kills_est += r.ut_stats[u].kills_est;
+            ut_all[u].req_lost += r.ut_stats[u].req_lost;
+            ut_all[u].req_dealt_val += r.ut_stats[u].req_dealt_val;
+        }
+    }
+
+    println!("\n[CM2] {}-MATCH 30-REGIMENT CROSS-FACTION CHAMPIONSHIP ({:.1}s | Blue {}W vs Red {}W vs {}D):", cm2_res.len(), el2, side_w[0], side_w[1], side_d);
+    for f in 0..3usize {
+        let tot = (fw[f] + fl[f] + fd[f]).max(1);
+        let sc = ((fw[f] * 100) + (fd[f] * 50)) / tot;
+        println!(
+            "  {:<9}: {:>3}W - {:>3}L - {:>3}D ({:>2}% Score) | Avg VP: {:>+4} | Map Wins [Fulda:{:>3}, Forest:{:>3}, Airfld:{:>3}]",
+            FACTION_META[f].code, fw[f], fl[f], fd[f], sc, fvp[f] / tot as i64,
+            map_fw[0][f], map_fw[1][f], map_fw[2][f]
+        );
+    }
+    println!("\n  FACTION HEAD-TO-HEAD (200 side-swapped matches/pair):");
+    for a in 0..3usize {
+        print!("    {:<9}", FACTION_META[a].code);
+        for b in 0..3usize {
+            if a == b { print!("  ---            "); } else {
+                let n = h2h_n[a][b].max(1);
+                let sc = ((h2h_w[a][b] * 100) + (h2h_d[a][b] * 50)) / n;
+                print!("  {:>2}%({:>2}W-{:>2}D)    ", sc, h2h_w[a][b], h2h_d[a][b]);
+            }
+        }
+        println!();
+    }
+
+    println!("\n  STRATEGY STANDINGS ACROSS 30 REGIMENTS:");
+    for s in 1..NUM_AI_STRATS {
+        if strat_n[s] == 0 { continue; }
+        let sc = ((strat_w[s] * 100) + (strat_d[s] * 50)) / strat_n[s];
+        println!("    {:<12}: {:>3} matches | Score {:>2}% | Avg VP {:>+4}", AI_STRAT_NAMES[s], strat_n[s], sc, strat_vp[s] / strat_n[s] as i64);
+    }
+
+    // Sort all 30 Regiments by (WR, AvgVP) descending!
+    let mut ranked: Vec<(usize, usize, i32, i64)> = Vec::with_capacity(3 * N_REGS);
+    for f in 0..3usize {
+        for ri in 0..N_REGS {
+            let n = (rw[f][ri] + rl[f][ri] + rd[f][ri]).max(1);
+            let wr = ((rw[f][ri] * 100) + (rd[f][ri] * 50)) / n;
+            ranked.push((f, ri, wr, rvp[f][ri] / n as i64));
+        }
+    }
+    ranked.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| b.3.cmp(&a.3)));
+
+    println!("\n  ALL 30 REGIMENTS CHAMPIONSHIP LEADERBOARD (40 matches each: 20 Blue + 20 Red):");
+    println!("  RK  FAC      REGIMENT               TIER    STRAT        W-L-D   B/R-W  WR%   VP  M0/M1/M2%  DEP% CVL");
+    for (rank, &(f, ri, wr, vp)) in ranked.iter().enumerate() {
+        let n = (rw[f][ri] + rl[f][ri] + rd[f][ri]).max(1);
+        let tier = if ri >= 6 { "[ANTI]" } else { "[CORE]" };
+        let m_sc: [i32; 3] = std::array::from_fn(|m| {
+            ((r_map_w[f][ri][m] * 100) + (r_map_d[f][ri][m] * 50)) / r_map_n[f][ri][m].max(1)
+        });
+        println!(
+            "  {:>2}. {:<8} {:<22} {:<7} {:<11} {:>2}-{:>2}-{:>2} {:>2}/{:>2}  {:>3}% {:>+4}  {:>2}/{:>2}/{:>2}%  {:>3}% {:>3.1}",
+            rank + 1,
+            FACTION_META[f].code,
+            regs[f][ri].name,
+            tier,
+            AI_STRAT_NAMES[(r_strat[f][ri] as usize).min(NUM_AI_STRATS - 1)],
+            rw[f][ri], rl[f][ri], rd[f][ri],
+            r_bw[f][ri], r_rw[f][ri],
+            wr, vp,
+            m_sc[0].min(99), m_sc[1].min(99), m_sc[2].min(99),
+            r_dep[f][ri] / n as i64,
+            (r_cvl[f][ri] as f64) / (n as f64),
+        );
+    }
+
+    // Check ATGM/MANPADS/Ambush Telemetry after Stealth-Hold-Fire Fix!
+    println!("\n  AMBUSH & WAVE-2 COUNTER SPECIALIST TELEMETRY ACROSS 600 MATCHES:");
+    for &ut in &[14usize, 70, 96, 111, 127, 126, 125, 115, 22, 53, 79, 106, 135, 104, 118, 134, 131, 132, 116, 102] {
+        let st = ut_all[ut];
+        let d = &UNIT_DEFS[ut];
+        let eff = if st.req_lost > 0 { st.req_dealt_val as f64 / st.req_lost as f64 } else { st.req_dealt_val as f64 / d.cost.max(1) as f64 };
+        println!(
+            "    [{:>3}] {:<8} {:<5} {:<22} | Spw:{:>4} Lost:{:>3} Kill:{:>4} | Eff:{:>5.2}x",
+            ut, FACTION_META[d.faction as usize].code, d.code, d.name, st.spawned, st.lost, st.kills_est, eff
+        );
+    }
+    println!("\n=== COUNTER-META SHOWDOWN COMPLETE: {} MATCHES IN {:.1}s ===", cm1_res.len() + cm2_res.len(), t_start.elapsed().as_secs_f64());
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--diag-side") {
@@ -2518,6 +2834,10 @@ fn main() {
     }
     if args.iter().any(|a| a == "--grand-league") {
         run_grand_league();
+        return;
+    }
+    if args.iter().any(|a| a == "--counter-meta") {
+        run_counter_meta_showdown();
         return;
     }
     let has_c = args.iter().any(|a| a == "--stage-c");

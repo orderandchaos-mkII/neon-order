@@ -648,6 +648,23 @@ fn run_dump_ui_shots(dir: &str) {
     renderer.render(&menu_s, &empty_sel, true, 1.0, audio_hud(), &disp);
     renderer.write_png(&format!("{dir}/armory_platoons.png")).expect("write armory_platoons.png");
 
+    // 2a-bis. armory_counter_meta.png — Bespoke Anti-Meta Counter-Army (CHIMERA GORGON IRON-VANGUARD w/ 7 Custom Platoons!)
+    renderer.armory.select_faction(FACTION_CHIMERA);
+    if let Some(cm_idx) = renderer.armory.saved_armies.iter().position(|d| d.name == "GORGON IRON-VANGUARD") {
+        renderer.armory.active_army_idx = cm_idx;
+        renderer.armory.active_deck = renderer.armory.saved_armies[cm_idx].clone();
+    }
+    if let Some(g_idx) = renderer.armory.active_deck.cards.iter().position(|c| c.unit_type == 131) {
+        renderer.armory.selected_card_idx = Some(g_idx);
+        renderer.armory.inspected_unit = 131;
+    }
+    renderer.armory.platoon_view = true;
+    renderer.armory.platoon_page = 0;
+    renderer.armory.turntable_frame = 20;
+    renderer.render(&menu_s, &empty_sel, true, 1.0, audio_hud(), &disp);
+    renderer.write_png(&format!("{dir}/armory_counter_meta.png")).expect("write armory_counter_meta.png");
+    renderer.armory.select_faction(FACTION_AEGIS);
+
     // 2b. armory_main.png — Classic 7-Tab 50-AP Matrix (with [1]..[7] Platoon Badges on Cards!)
     renderer.armory.platoon_view = false;
     renderer.render(&menu_s, &empty_sel, true, 1.0, audio_hud(), &disp);

@@ -286,6 +286,52 @@ fn make_bake_spec(unit_id: u8, faction: u8, chassis_kind: u8, is_infantry: bool,
         82 => { world_span = 3.78; anchor_y_frac = 0.74; } // FLY Flayer Sonic Walker (massive parabolic sonic dish + fins)
         84 => { world_span = 3.46; anchor_y_frac = 0.70; } // VNM Venom Toxin Arty (3 bio-toxic tanks + hooded mortar)
         85 => { world_span = 3.68; anchor_y_frac = 0.72; } // SHK Shriek Panic-MLRS (splayed double-wing pods + siren horn)
+        // Wave 2 (+45 Gap-Filler & Flexibility Units: IDs 92..137) framing calibration (edge-touch = 0!)
+        92  => { world_span = 3.18; anchor_y_frac = 0.72; } // CMDL Justicar Recon CV (6x6 + golden command halo)
+        93  => { world_span = 2.96; anchor_y_frac = 0.62; } // LSUP Pelican Air-Supply (tandem twin rotors + cargo box)
+        94  => { world_span = 2.40; anchor_y_frac = 0.78; } // JGR Sylvan Jaegers (boonie helm + slung AT-4)
+        95  => { world_span = 2.40; anchor_y_frac = 0.78; } // GRN Valkyr Grenadiers (handheld rotary AGL)
+        96  => { world_span = 2.66; anchor_y_frac = 0.80; } // LAT Lance MANPADS (upturned 42-deg Stinger + IFF)
+        97  => { world_span = 2.48; anchor_y_frac = 0.78; } // FLM Solaris Plasma-Eng (cyan plasma tank + thrower)
+        98  => { world_span = 3.12; anchor_y_frac = 0.67; } // STRK Striker Assault-IFV (tracked ERA + twin 40mm)
+        99  => { world_span = 3.12; anchor_y_frac = 0.68; } // DRGN Dragoon Recon-Tank (6x6 + 90mm cannon)
+        100 => { world_span = 2.68; anchor_y_frac = 0.64; } // SNRL Oracle Radar-UAV (AWACS circular rotodome)
+        101 => { world_span = 3.30; anchor_y_frac = 0.66; } // TKN Centurion-II MBT (arrowhead wedge turret)
+        102 => { world_span = 3.88; anchor_y_frac = 0.75; } // THOR Aegis Crawler-Mech (quad flak arms + optic pod)
+        103 => { world_span = 3.44; anchor_y_frac = 0.70; } // GMLR Arrowhead GMLRS (tracked NATO M270 pod)
+        104 => { world_span = 3.60; anchor_y_frac = 0.72; } // PTR Patriot-L Radar SAM (8x8 + tall Patriot canisters)
+        105 => { world_span = 3.24; anchor_y_frac = 0.62; } // CSPV Seraphim CAS-VTOL (twin-boom + 4 rocket pods)
+        106 => { world_span = 3.08; anchor_y_frac = 0.62; } // INTC Falcon Interceptor (canard twin-tail + wingtip AAM)
+        107 => { world_span = 3.54; anchor_y_frac = 0.72; } // FFOB Smelter Bulk-Depot (armored twin-silo tracks)
+        108 => { world_span = 2.66; anchor_y_frac = 0.82; } // OCMD Commissar Inf-CV (tall furnace-gold banner pole)
+        109 => { world_span = 2.48; anchor_y_frac = 0.78; } // VDV Desant Shock-VDV (drop-pack + slung RPG-29)
+        110 => { world_span = 2.38; anchor_y_frac = 0.79; } // AGS Kiln-AGS Grenadiers (low tripod drum AGL)
+        111 => { world_span = 2.66; anchor_y_frac = 0.80; } // IGLA Sting MANPADS (upturned 42-deg Igla IR seeker)
+        112 => { world_span = 2.44; anchor_y_frac = 0.78; } // STRM Iron-Guard Rifles (heavy pauldrons + back RPG)
+        113 => { world_span = 2.64; anchor_y_frac = 0.78; } // SPZ Spetsnaz Razvedka (crouched hood + Shmel tube)
+        114 => { world_span = 3.26; anchor_y_frac = 0.67; } // PT76 Caiman Amphib Rec (boat-bow tracked recon tank)
+        115 => { world_span = 3.44; anchor_y_frac = 0.72; } // ATGMV Viper-AT Shturm (pop-up twin ATGM rack)
+        116 => { world_span = 3.44; anchor_y_frac = 0.68; } // BMPT Terminator (ERA hull + twin 30mm + 4x Ataka)
+        117 => { world_span = 4.04; anchor_y_frac = 0.73; } // PION Colossus 203mm SPH (open-mount giant gun + spade)
+        118 => { world_span = 3.16; anchor_y_frac = 0.70; } // STR Arrow-10 Opt-SAM (compact MT-LB + 4 stubby pods)
+        119 => { world_span = 3.34; anchor_y_frac = 0.64; } // KA50 Scorpion-50 Shark (tall coaxial twin rotors)
+        120 => { world_span = 3.10; anchor_y_frac = 0.62; } // FROG Ironclad SEAD-Rook (armored straight wings + ARMs)
+        121 => { world_span = 2.92; anchor_y_frac = 0.62; } // HORN Hornet Rocket-VTL (twin industrial light helis)
+        122 => { world_span = 2.58; anchor_y_frac = 0.80; } // VCMD Veil Garrison-CV (curved horns + magenta diamond)
+        123 => { world_span = 3.46; anchor_y_frac = 0.72; } // HIVE Cocoon Stealth-FOB (ribbed obsidian chrysalis)
+        124 => { world_span = 2.48; anchor_y_frac = 0.78; } // CHTN Chitin-Guard Inf (spiked carapace + bone ridges)
+        125 => { world_span = 2.44; anchor_y_frac = 0.79; } // FLSH Scalpel Flechette-MG (needle gun + optic crest)
+        126 => { world_span = 2.48; anchor_y_frac = 0.78; } // KRT Kraken Close-AT (twin-barrel rail-bazooka)
+        127 => { world_span = 2.66; anchor_y_frac = 0.80; } // WSP Vespa MANPADS (upturned split-rail obsidian AA)
+        128 => { world_span = 3.04; anchor_y_frac = 0.68; } // CARP Carapace Heavy-APC (faceted 6x6 obsidian carrier)
+        129 => { world_span = 3.14; anchor_y_frac = 0.68; } // LYNX Lynx Stealth-Cav (hover-wedge + 90mm rail-needle)
+        130 => { world_span = 2.52; anchor_y_frac = 0.62; } // ECHO Echo Sonar-Drone (circular ring-wing saucer)
+        131 => { world_span = 4.02; anchor_y_frac = 0.76; } // GORG Gorgon Heavy-Mech (obsidian 4-leg rail-juggernaut)
+        132 => { world_span = 3.58; anchor_y_frac = 0.67; } // CHMR Hydra Rail-Hover (wide hover-MBT + twin barrels)
+        133 => { world_span = 3.92; anchor_y_frac = 0.72; } // RPR Reaper 155mm SPH (6x6 + split twin-rail barrel)
+        134 => { world_span = 3.66; anchor_y_frac = 0.73; } // GZE Medusa Radar-SAM (6-tube halo + tall radar eye)
+        135 => { world_span = 3.08; anchor_y_frac = 0.62; } // RVEN Raven Interceptor (crescent double-needle stealth)
+        136 => { world_span = 3.16; anchor_y_frac = 0.62; } // SRPN Serpent Toxin-VTL (triple bio-toxin spray tanks)
         _ => {}
     }
 
@@ -469,7 +515,7 @@ fn bake_all_unit_sheets(specs: &[UnitBakeSpec], scale_hi: usize) -> Vec<UnitShee
         .collect()
 }
 
-const ATLAS_CACHE_MAGIC_V9: &[u8; 8] = b"NOA9_PAR";
+const ATLAS_CACHE_MAGIC_V9: &[u8; 8] = b"NOA10PAR";
 
 fn atlas_cache_dir() -> Option<PathBuf> {
     if let Ok(xdg) = std::env::var("XDG_CACHE_HOME")
@@ -486,7 +532,7 @@ fn atlas_cache_dir() -> Option<PathBuf> {
 }
 
 fn atlas_cache_path_v9() -> Option<PathBuf> {
-    Some(atlas_cache_dir()?.join("atlas_hires_v9_par.zlib"))
+    Some(atlas_cache_dir()?.join("atlas_hires_v10_par.zlib"))
 }
 
 fn read_u16_le(cur: &mut &[u8]) -> Option<u16> {
@@ -1547,6 +1593,81 @@ impl SpriteAtlas {
         write_argb_png(path, w, h, &buf)
     }
 
+    /// Render a crisp 1650x540 gallery PNG displaying ALL 45 Wave 2 gap-filler units (`92..137`)
+    /// arranged cleanly as 3 faction rows (AEGIS +15, FERRUM-9 +15, CHIMERA +15) for visual QA!
+    pub fn write_wave2_showcase(&self, path: &str) -> std::io::Result<()> {
+        let cols = 15usize;
+        let rows = 3usize;
+        let cell_w = 108usize;
+        let cell_h = 160usize;
+        let hdr_h = 46usize;
+        let pad = 8usize;
+        let w = cols * cell_w + pad * 2;
+        let h = hdr_h + rows * cell_h + pad * 2;
+        let mut buf = vec![0xff0a_0f18u32; w * h];
+
+        for py in 0..hdr_h {
+            for px in 0..w {
+                buf[py * w + px] = if py == hdr_h - 1 { 0xff26_364d } else { 0xff10_1724 };
+            }
+        }
+        draw_text(
+            &mut buf, w, h, 12, 10,
+            "NEON ORDER // WAVE 2 +45 GAP-FILLER & FLEXIBILITY TROOPS (15 PER FACTION | 137 TOTAL BESPOKE SHEETS | NOA10PAR)",
+            0xffe2_e8f0, 1,
+        );
+        draw_text(&mut buf, w, h, 12, 27, "ROW 1: AEGIS (+15: IDs 92..106)", 0xff00_e5ff, 1);
+        draw_text(&mut buf, w, h, 272, 27, "ROW 2: FERRUM-9 (+15: IDs 107..121)", 0xffff_6b1a, 1);
+        draw_text(&mut buf, w, h, 560, 27, "ROW 3: CHIMERA (+15: IDs 122..136)", 0xffe6_19d1, 1);
+
+        let fac_cols = [0xff00_e5ffu32, 0xffff_6b1au32, 0xffe6_19d1u32];
+        for row in 0..rows {
+            let base_id = 92 + row * 15;
+            let fcol = fac_cols[row];
+            let y0 = hdr_h + pad + row * cell_h;
+            for col in 0..cols {
+                let ut = (base_id + col) as u8;
+                let def = &UNIT_DEFS[ut as usize];
+                let x0 = pad + col * cell_w;
+                let x1 = x0 + cell_w - 4;
+                let y1 = y0 + cell_h - 4;
+                for py in y0..y1 {
+                    for px in x0..x1 {
+                        let bdr = px == x0 || px == x1 - 1 || py == y0 || py == y1 - 1;
+                        buf[py * w + px] = if bdr {
+                            if py == y0 { fcol } else { 0xff1e_2c42 }
+                        } else {
+                            0xff0e_1524
+                        };
+                    }
+                }
+                let tab_s = TAB_NAMES[(def.tab as usize) % NUM_TABS];
+                draw_text(&mut buf, w, h, (x0 + 4) as i32, (y0 + 5) as i32, def.code, 0xfff8_fafc, 1);
+                draw_text(&mut buf, w, h, (x1 - tab_s.len() * 6 - 4) as i32, (y0 + 5) as i32, tab_s, fcol, 1);
+
+                let body = self.get_body(0, ut, 0, 0);
+                let max_sp = body.w.max(body.h) as f32;
+                let zoom = if def.squad_size > 1 {
+                    (92.0 / max_sp).clamp(1.25, 1.55)
+                } else {
+                    (96.0 / max_sp).clamp(0.72, 1.02)
+                };
+                let cx = (x0 + (x1 - x0) / 2) as i32;
+                let cy = (y0 + if def.is_air { 74 } else if def.squad_size > 1 { 104 } else { 96 }) as i32;
+                blit_argb_zoom(&mut buf, w, h, body, cx, cy, zoom, false);
+                if let Some(tur) = self.get_turret(0, ut, 248) {
+                    blit_argb_zoom(&mut buf, w, h, tur, cx, cy, zoom, false);
+                }
+
+                let cost_s = format!("{}R {}", def.cost, AFFINITY_TAGS[(def.terrain_affinity as usize).min(4)]);
+                draw_text(&mut buf, w, h, (x0 + 4) as i32, (y1 - 24) as i32, &cost_s, 0xfffacc15, 1);
+                let nm = if def.name.len() > 16 { &def.name[..16] } else { def.name };
+                draw_text(&mut buf, w, h, (x0 + 4) as i32, (y1 - 12) as i32, nm, 0xff94_a3b8, 1);
+            }
+        }
+        write_argb_png(path, w, h, &buf)
+    }
+
     /// Render a full-window (`1280x720`) 3-Faction Dota 2 Silhouette Showcase PNG displaying:
     ///   - All 33 `CHASSIS_*` archetypes (`00..32`) balanced across AEGIS, FERRUM-9 & CHIMERA
     ///   - Bottom comparison strip: 3-faction same-chassis material/trim comparison,
@@ -1564,7 +1685,7 @@ impl SpriteAtlas {
         }
         draw_text(
             &mut buf, w, h, 14, 10,
-            &format!("NEON ORDER // DOTA 2 33-CHASSIS X 3-FACTION SILHOUETTE SHOWCASE (92 UNITS, {} UNIQUE SHEETS)", self.total_unit_sheets()),
+            &format!("NEON ORDER // DOTA 2 33-CHASSIS X 3-FACTION SILHOUETTE SHOWCASE ({} UNITS, {} UNIQUE SHEETS)", NUM_UNIT_TYPES, self.total_unit_sheets()),
             0xffe2_e8f0, 1,
         );
         draw_text(&mut buf, w, h, 14, 28, "[AEGIS: SLATE + TITANIUM + CYAN #00E5FF]", 0xff00_e5ff, 1);

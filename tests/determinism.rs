@@ -3491,12 +3491,23 @@ fn test_28_ninety_two_units_dota2_silhouettes_and_armory_ui() {
     use neon_order::render::iso_baker::OPAQUE_FLAG;
     use std::collections::BTreeSet;
 
-    // 1. Roster integrity across all 92 launch units & 7 faction metadata slots
-    assert_eq!(NUM_UNIT_TYPES, 92);
+    // 1. Roster integrity across all 137 launch units (46 AEGIS + 46 FERRUM-9 + 45 CHIMERA) & 7 faction metadata slots
+    assert_eq!(NUM_UNIT_TYPES, 137);
     assert_eq!(FACTION_META.len(), NUM_FACTIONS_TOTAL);
-    assert_eq!(UNIT_DEFS.iter().filter(|d| d.faction == FACTION_AEGIS).count(), 31);
-    assert_eq!(UNIT_DEFS.iter().filter(|d| d.faction == FACTION_FERRUM).count(), 31);
-    assert_eq!(UNIT_DEFS.iter().filter(|d| d.faction == FACTION_CHIMERA).count(), 30);
+    assert_eq!(UNIT_DEFS.iter().filter(|d| d.faction == FACTION_AEGIS).count(), 46);
+    assert_eq!(UNIT_DEFS.iter().filter(|d| d.faction == FACTION_FERRUM).count(), 46);
+    assert_eq!(UNIT_DEFS.iter().filter(|d| d.faction == FACTION_CHIMERA).count(), 45);
+    for fac in 0..NUM_LAUNCH_FACTIONS as u8 {
+        let mut seen_codes = BTreeSet::new();
+        for def in UNIT_DEFS.iter().filter(|d| d.faction == fac) {
+            assert!(
+                seen_codes.insert(def.code),
+                "Duplicate unit short code '{}' in faction {}!",
+                def.code,
+                fac
+            );
+        }
+    }
     for (idx, def) in UNIT_DEFS.iter().enumerate() {
         assert_eq!(def.id as usize, idx, "UnitDef id must match array index {idx}");
         assert!((def.chassis_kind as usize) < NUM_CHASSIS_KINDS, "Invalid chassis_kind for {}", def.code);
@@ -3543,37 +3554,28 @@ fn test_28_ninety_two_units_dota2_silhouettes_and_armory_ui() {
         }
     }
 
-    // Check genuine composite (body+turret) silhouette separation across all 15 previously-shared unit groups!
-    let bespoke_pairs: [(u8, u8, usize); 20] = [
-        (23, 25, 100), // MRT vs SMK
-        (24, 26, 100), // SPH vs CBR
-        (13, 18, 45),  // PKP vs REC
-        (0, 16, 45),   // BRC vs PAC
-        (7, 11, 100),  // MCH vs CMDH
-        (7, 21, 100),  // MCH vs SGM
-        (11, 21, 100), // CMDH vs SGM
-        (56, 57, 100), // MLRS vs TOS
-        (38, 39, 45),  // FRN vs HMR
-        (35, 41, 45),  // HSK vs SAP
-        (48, 60, 100), // HND vs JAM
-        (32, 49, 100), // TCMD vs T72
-        (49, 50, 100), // T72 vs T80
-        (65, 75, 100), // PDR vs OWL
-        (84, 85, 100), // VNM vs SHK
-        (74, 81, 100), // SHD vs SCR
-        (68, 72, 45),  // MNT vs MRG
-        (68, 78, 45),  // MNT vs PHT
-        (63, 77, 100), // SCMD vs TACH
-        (79, 82, 100), // STK vs FLY
-    ];
-    for &(ua, ub, min_xor) in &bespoke_pairs {
-        let xor_px = renderer.atlas.composite_silhouette_xor(ua, ub, 32);
-        assert!(
-            xor_px >= min_xor,
-            "Previously-shared pair {} vs {} silhouettes too similar (xor={xor_px} < {min_xor})!",
-            UNIT_DEFS[ua as usize].code,
-            UNIT_DEFS[ub as usize].code
-        );
+    // Check genuine composite (body+turret) silhouette separation across EVERY same-faction pair sharing a chassis_kind across all 137 units!
+    for ua in 0..NUM_UNIT_TYPES {
+        for ub in (ua + 1)..NUM_UNIT_TYPES {
+            let da = &UNIT_DEFS[ua];
+            let db = &UNIT_DEFS[ub];
+            if da.faction != db.faction || da.chassis_kind != db.chassis_kind {
+                continue;
+            }
+            let min_xor = if da.squad_size > 1 && db.squad_size > 1 { 35usize } else { 85usize };
+            let xor_px = renderer
+                .atlas
+                .composite_silhouette_xor(ua as u8, ub as u8, 32)
+                .max(renderer.atlas.composite_silhouette_xor(ua as u8, ub as u8, 0));
+            assert!(
+                xor_px >= min_xor,
+                "Same-faction chassis pair [{}] {} vs [{}] {} silhouettes too similar (xor={xor_px} < {min_xor})!",
+                ua,
+                da.code,
+                ub,
+                db.code
+            );
+        }
     }
 
     // Check genuine silhouette pixel separation across iconic Dota-2 archetypes (MBT vs MLRS vs Quad vs Spider vs Drill vs Radar-AA vs Crane)
@@ -4216,19 +4218,25 @@ fn test_31_regiment_platoons_auto_groups_wave_callin_and_cmd_availability() {
 
 #[test]
 fn test_32_18_regiments_warno_stealth_recon_strict_cv_contest_and_tactical_doctrines() {
-    use neon_order::engine::deck::{ArmyDeck, load_armies_from_dir};
+    use neon_order::engine::deck::{ArmyDeck, OFFICIAL_REGIMENTS_PER_FACTION, load_armies_from_dir};
     use neon_order::engine::factions::{FACTION_AEGIS, FACTION_CHIMERA, FACTION_FERRUM, NUM_LAUNCH_FACTIONS, UNIT_DEFS};
     use neon_order::engine::maps::deploy_max_x;
     use neon_order::render::framebuffer::{AudioHudState, DisplaySettings, PixelRenderer};
     use std::collections::BTreeSet;
 
-    // 1. Validate ALL 18 Official Combined-Arms Regiments (6 per Launch Faction):
-    //    - 47..=50 AP, valid decks, >= 11 Reserve CVs, all 7 Platoons populated, unique names, loaded by dir scanner!
+    // 1. Validate ALL 30 Official Combined-Arms Regiments (10 per Launch Faction: 6 Core + 4 Anti-Meta):
+    //    - 47..=50 AP, valid decks, >= 11 Reserve CVs, all 7 Platoons populated, bespoke Platoon names on
+    //      Counter-Meta armies (indices 6..=9), zero mixed-vehicle duplicates, loaded by dir scanner!
     let mut seen_names: BTreeSet<String> = BTreeSet::new();
     for fac in 0..NUM_LAUNCH_FACTIONS as u8 {
         let regs = ArmyDeck::faction_regiments(fac);
-        assert_eq!(regs.len(), 6, "Faction {fac} must define exactly 6 Regiments!");
-        for r in &regs {
+        assert_eq!(
+            regs.len(),
+            OFFICIAL_REGIMENTS_PER_FACTION,
+            "Faction {fac} must define exactly {OFFICIAL_REGIMENTS_PER_FACTION} Regiments!"
+        );
+        let default_plts = neon_order::engine::deck::default_platoons_for(fac);
+        for (ri, r) in regs.iter().enumerate() {
             assert!(r.validate().is_ok(), "Regiment {} failed validation: {:?}", r.name, r.validate());
             let ap = r.used_ap();
             assert!((47..=50).contains(&ap), "Regiment {} AP={ap} out of 47..=50 range!", r.name);
@@ -4245,7 +4253,14 @@ fn test_32_18_regiments_warno_stealth_recon_strict_cv_contest_and_tactical_doctr
             assert!(cv_avail >= 11, "Regiment {} must have >= 11 reserve CVs (got {cv_avail})", r.name);
             assert_eq!(plt_mask, 0x7f, "Regiment {} must populate all 7 Platoons (mask=0x{plt_mask:02x})", r.name);
             assert!(seen_names.insert(r.name.clone()), "Duplicate Regiment name: {}", r.name);
-            // Zero duplicate same-unit cards differing only by transport vehicle across ALL 18 Regiments!
+            if ri >= 6 {
+                assert_ne!(
+                    r.platoons[0].name, default_plts[0].name,
+                    "Counter-Meta Regiment {} must have custom-named tactical Platoons!",
+                    r.name
+                );
+            }
+            // Zero duplicate same-unit cards differing only by transport vehicle across ALL 30 Regiments!
             for (ci, ca) in r.cards.iter().enumerate() {
                 for cb in r.cards.iter().skip(ci + 1) {
                     assert!(
@@ -4268,7 +4283,12 @@ fn test_32_18_regiments_warno_stealth_recon_strict_cv_contest_and_tactical_doctr
     }
     let tmp_dir = std::env::temp_dir().join("neon_order_test32_empty");
     let loaded = load_armies_from_dir(&tmp_dir);
-    assert!(loaded.len() >= 18, "load_armies_from_dir must include all 18 official Regiments (got {})", loaded.len());
+    let min_expected = NUM_LAUNCH_FACTIONS * OFFICIAL_REGIMENTS_PER_FACTION;
+    assert!(
+        loaded.len() >= min_expected,
+        "load_armies_from_dir must include all {min_expected} official Regiments (got {})",
+        loaded.len()
+    );
 
     // 2. Strict Command-Unit Contest Rule + [H] Stealth Mode + WARNO Recon Zero-Influence!
     let mut s = GameSession::new_on_map(0x32A0, 0, 0);

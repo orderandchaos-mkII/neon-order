@@ -5473,28 +5473,31 @@ mod warno_rps_tests {
         let mut sess = GameSession::new_on_map(0x1a08_0001, 1, 0); // Deploy phase, Blue = Aegis starter deck
         sess.sim.emit_visual_events = false;
         sess.sim.enable_red_ai = false;
-        // Card slot 4 in Aegis starter deck: Peacekeeper (13, cost 35) + Bulwark APC (10, cost 40), vet 1 -> total 75 REQ!
-        assert_eq!(sess.state.deck_unit[0][4], 13);
-        assert_eq!(sess.state.deck_trn[0][4], 10);
+        // Card slot 4 in Aegis starter deck: Sylvan Jaegers (94, cost 48) + Bulwark APC (10, cost 40), vet 1 -> total 88 REQ!
+        let exp_ut = sess.state.deck_unit[0][4];
+        let exp_trn = sess.state.deck_trn[0][4];
+        assert_eq!(exp_ut, 94);
+        assert_eq!(exp_trn, 10);
+        let exp_cost = UNIT_DEFS[exp_ut as usize].cost + UNIT_DEFS[exp_trn as usize].cost;
         let req0 = sess.state.req[0];
         let rem0 = sess.state.deck_rem[0][4];
         let alive0 = sess.state.unit_alive;
         let deploy_y = sess.state.map_spec().blue_entry[1].1;
         sess.enqueue_command(Command::spawn_card(0, 4, (36 * TILE_PX) << FP_SHIFT, (deploy_y * TILE_PX) << FP_SHIFT));
         sess.step_live();
-        assert_eq!(sess.state.req[0], req0 - 75, "CMD_SPAWN_CARD must deduct combined unit+transport REQ");
+        assert_eq!(sess.state.req[0], req0 - exp_cost, "CMD_SPAWN_CARD must deduct combined unit+transport REQ");
         assert_eq!(sess.state.deck_rem[0][4], rem0 - 1, "CMD_SPAWN_CARD must decrement deck_rem by 1");
         assert_eq!(sess.state.unit_alive, alive0 + 2, "Paired transport card must spawn transport + infantry");
-        let mut found_embarked_pkp = false;
+        let mut found_embarked_inf = false;
         for u in 0..MAX_UNITS {
-            if sess.state.u_active[u] != 0 && sess.state.u_team[u] == 0 && sess.state.u_type[u] == 13 && sess.state.u_state[u] == STATE_EMBARKED {
-                found_embarked_pkp = true;
+            if sess.state.u_active[u] != 0 && sess.state.u_team[u] == 0 && sess.state.u_type[u] == exp_ut && sess.state.u_state[u] == STATE_EMBARKED {
+                found_embarked_inf = true;
                 assert_eq!(sess.state.u_vet[u], 1);
                 let tr = sess.state.u_loaded_in[u] as usize;
-                assert_eq!(sess.state.u_type[tr], 10);
+                assert_eq!(sess.state.u_type[tr], exp_trn);
             }
         }
-        assert!(found_embarked_pkp, "CMD_SPAWN_CARD must auto-embark infantry inside paired transport");
+        assert!(found_embarked_inf, "CMD_SPAWN_CARD must auto-embark infantry inside paired transport");
 
         // Zero availability rejects spawning!
         sess.state.deck_rem[0][4] = 0;

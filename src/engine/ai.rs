@@ -204,7 +204,8 @@ pub fn resolve_team_strategy(s: &SimState, team: u8) -> u8 {
     let mut total_val = 0i32;
     let mut infil_val = 0i32;
     let mut terror_cards = 0i32;
-    let mut def_at_cards = 0i32;
+    let mut dedicated_at_cards = 0i32;
+    let mut dedicated_aa_cards = 0i32;
     for slot in 0..card_cnt {
         let ut = s.deck_unit[t_idx][slot];
         if (ut as usize) >= NUM_UNIT_TYPES {
@@ -221,25 +222,30 @@ pub fn resolve_team_strategy(s: &SimState, team: u8) -> u8 {
         if (d.traits & (TRAIT_TERROR_AURA | TRAIT_NEURO_TOXIN)) != 0 {
             terror_cards += 1;
         }
-        if d.dmg_family == DMG_HEAT_AT || d.code == "HMG" || d.code == "ATD" || d.code == "ANV" || d.code == "STK" {
-            def_at_cards += 1;
+        if matches!(d.code, "ATGM" | "RZR" | "HMR" | "KRT" | "ATD" | "ANV" | "STK" | "ATGMV") {
+            dedicated_at_cards += 1;
+        }
+        if d.target_domain == TARGET_AIR || d.tab == TAB_AA {
+            dedicated_aa_cards += 1;
         }
     }
     let tv = total_val.max(1);
     let arm_pct = (tab_val[TAB_ARM as usize] * 100) / tv;
     let art_pct = (tab_val[TAB_ART as usize] * 100) / tv;
+    let aa_pct = (tab_val[TAB_AA as usize] * 100) / tv;
     let vtl_pct = (tab_val[TAB_VTL as usize] * 100) / tv;
     let air_rec_pct = ((tab_val[TAB_VTL as usize] + tab_val[TAB_REC as usize] + infil_val / 2) * 100) / tv;
-    let inf_pct = (tab_val[TAB_INF as usize] * 100) / tv;
 
-    // Distinct Regiment Doctrine Auto-Classification across ALL 18 Regiments (6 per Faction!)
+    // Distinct Regiment Doctrine Auto-Classification across ALL 30 Official Regiments (10 per Faction!)
     if art_pct >= 14 || (art_pct >= 11 && terror_cards >= 6) {
         AI_STRAT_ATTRITION
-    } else if arm_pct >= 29 {
+    } else if dedicated_aa_cards >= 6 || (aa_pct >= 13 && dedicated_aa_cards >= 5) || dedicated_at_cards >= 5 {
+        AI_STRAT_COUNTER_TECH
+    } else if arm_pct >= 28 {
         AI_STRAT_BLITZ
     } else if vtl_pct >= 16 || air_rec_pct >= 26 {
         AI_STRAT_FLANK_RAID
-    } else if inf_pct >= 35 && def_at_cards >= 2 {
+    } else if dedicated_at_cards >= 4 && arm_pct < 28 {
         AI_STRAT_COUNTER_TECH
     } else {
         AI_STRAT_BALANCED
@@ -266,23 +272,23 @@ fn strategy_profile(strat: u8) -> AiStrategyProfile {
             counter_armor_thresh: 2,
         },
         AI_STRAT_ATTRITION => AiStrategyProfile {
-            deploy_reserve_pct: 34,
-            wave_req_thresh: 195,
+            deploy_reserve_pct: 20,
+            wave_req_thresh: 190,
             live_save_target: 165,
-            live_reserve_floor: 40,
+            live_reserve_floor: 25,
             desired_cvs: 3,
-            max_arty: 3,
+            max_arty: 2,
             max_aa: 3,
             max_recon: 4,
             max_vtl: 2,
-            choke_min_defenders: 3,
-            flank_min_squad: 3,
+            choke_min_defenders: 2,
+            flank_min_squad: 2,
             min_assault_size: 3,
-            tab_weights: [0, 30, 12, 18, 24, 12, 4],
+            tab_weights: [0, 28, 12, 30, 14, 10, 6],
             counter_armor_thresh: 2,
         },
         AI_STRAT_FLANK_RAID => AiStrategyProfile {
-            deploy_reserve_pct: 25,
+            deploy_reserve_pct: 22,
             wave_req_thresh: 180,
             live_save_target: 155,
             live_reserve_floor: 25,
@@ -294,14 +300,14 @@ fn strategy_profile(strat: u8) -> AiStrategyProfile {
             choke_min_defenders: 1,
             flank_min_squad: 2,
             min_assault_size: 3,
-            tab_weights: [0, 24, 24, 20, 5, 7, 20],
+            tab_weights: [0, 24, 22, 24, 5, 7, 18],
             counter_armor_thresh: 2,
         },
         AI_STRAT_COUNTER_TECH => AiStrategyProfile {
-            deploy_reserve_pct: 25,
+            deploy_reserve_pct: 20,
             wave_req_thresh: 185,
             live_save_target: 165,
-            live_reserve_floor: 25,
+            live_reserve_floor: 22,
             desired_cvs: 3,
             max_arty: 2,
             max_aa: 4,
@@ -310,7 +316,7 @@ fn strategy_profile(strat: u8) -> AiStrategyProfile {
             choke_min_defenders: 2,
             flank_min_squad: 2,
             min_assault_size: 3,
-            tab_weights: [0, 30, 16, 26, 10, 10, 8],
+            tab_weights: [0, 28, 14, 30, 8, 12, 8],
             counter_armor_thresh: 1,
         },
         _ => AiStrategyProfile {
@@ -1175,7 +1181,12 @@ fn is_sead_unit(def: &UnitDef) -> bool {
 
 #[inline]
 fn is_attack_vtol(def: &UnitDef) -> bool {
-    def.is_air && def.tab == TAB_VTL && !is_sead_unit(def)
+    def.is_air && def.tab == TAB_VTL && !is_sead_unit(def) && def.target_domain != TARGET_AIR
+}
+
+#[inline]
+fn is_air_interceptor(def: &UnitDef) -> bool {
+    def.is_air && def.target_domain == TARGET_AIR
 }
 
 #[inline]
@@ -1354,9 +1365,9 @@ pub fn run_deploy_phase_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
                 1 => [2, 0, 2, 1, 5, 9, 3, 7, 4],
                 _ => [2, 0, 2, 5, 1, 9, 4, 8, 3],
             },
-            AI_STRAT_ATTRITION => [1, 8, 6, 0, 5, 3, 2, 4, 6],
-            AI_STRAT_FLANK_RAID => [1, 6, 7, 4, 0, 2, 5, 7, 3],
-            AI_STRAT_COUNTER_TECH => [1, 0, 8, 5, 4, 2, 3, 6, 7],
+            AI_STRAT_ATTRITION => [0, 2, 6, 1, 5, 8, 9, 4, 3],
+            AI_STRAT_FLANK_RAID => [0, 2, 1, 7, 5, 6, 9, 4, 3],
+            AI_STRAT_COUNTER_TECH => [2, 8, 0, 5, 1, 2, 9, 4, 7],
             _ => match map_mod {
                 0 => [0, 1, 2, 3, 4, 5, 8, 6, 7],
                 1 => [0, 1, 6, 4, 2, 3, 5, 8, 7],
@@ -1407,8 +1418,8 @@ pub fn run_deploy_phase_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
                     if d.tab == TAB_REC && d.is_air { 120 } else { 0 }
                 }
                 5 => {
-                    if d.tab == TAB_AA {
-                        100 + if (d.traits & TRAIT_RADAR_AA) != 0 { 25 } else if d.is_jammer { 15 } else { 22 }
+                    if d.tab == TAB_AA || d.target_domain == TARGET_AIR {
+                        100 + if (d.traits & TRAIT_RADAR_AA) != 0 { 25 } else if d.is_jammer { 15 } else { 24 }
                     } else {
                         0
                     }
@@ -1432,7 +1443,12 @@ pub fn run_deploy_phase_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
                     if d.tab == TAB_VTL && !is_sead_unit(d) { 135 + d.damage as i32 } else { 0 }
                 }
                 8 => {
-                    if d.dmg_family == DMG_HEAT_AT || (d.tab == TAB_ARM && d.pen >= 13 && d.range_px >= 320) {
+                    if d.tab == TAB_ARM && d.dmg_family == DMG_KINETIC_AP && d.pen >= 20 {
+                        155 + d.pen as i32 * 3 // Prioritize ERA-ignoring KE Tank Destroyers!
+                    } else if d.dmg_family == DMG_HEAT_AT
+                        || d.code == "KRT"
+                        || (d.tab == TAB_ARM && d.pen >= 13 && d.range_px >= 320)
+                    {
                         120 + d.pen as i32 * 3
                     } else {
                         0
@@ -2304,6 +2320,7 @@ pub fn run_team_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
     let mut uav_cnt = 0i32;
     let mut recon_cnt = 0i32;
     let mut aa_cnt = 0i32;
+    let mut intc_cnt = 0i32;
     let mut sead_cnt = 0i32;
     let mut arty_cnt = 0i32;
     let mut inf_cnt = 0i32;
@@ -2358,7 +2375,8 @@ pub fn run_team_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
             if (def.traits & TRAIT_SALVAGE) != 0 { salvage_cnt += 1; }
             if is_recon_uav(def) { uav_cnt += 1; }
             if def.tab == TAB_REC { recon_cnt += 1; }
-            if def.tab == TAB_AA || def.is_jammer { aa_cnt += 1; }
+            if def.tab == TAB_AA || def.is_jammer || def.target_domain == TARGET_AIR { aa_cnt += 1; }
+            if is_air_interceptor(def) { intc_cnt += 1; }
             if is_sead_unit(def) { sead_cnt += 1; }
             if is_indirect_arty(def) { arty_cnt += 1; }
             if def.tab == TAB_INF && def.can_garrison { inf_cnt += 1; }
@@ -2731,11 +2749,29 @@ pub fn run_team_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
                     }
                     if matches!(decision, BuyDecision::Skip)
                         && enemy_air_spotted > 0
+                        && intc_cnt == 0
+                        && vtl_cnt < sp.max_vtl
+                        && aa_cnt >= 1
+                    {
+                        decision = pick_card_or_save(s, team, avail_req, 70, |d, _| {
+                            if is_air_interceptor(d) { 240 } else { 0 }
+                        });
+                    }
+                    if matches!(decision, BuyDecision::Skip)
+                        && enemy_air_spotted > 0
                         && aa_cnt < (enemy_air_spotted + 1).min(sp.max_aa)
                     {
                         is_urgent = aa_cnt == 0;
                         decision = pick_card_or_save(s, team, avail_req, 75, |d, _| {
-                            if d.tab == TAB_AA && !d.is_jammer { 160 + d.range_px / 10 } else if d.tab == TAB_AA { 110 } else { 0 }
+                            if is_air_interceptor(d) && (aa_cnt >= 1 || enemy_air_spotted >= 2) {
+                                235 // Scramble Air-Superiority Interceptors (Falcon/Raven) once SAM net is online!
+                            } else if (d.tab == TAB_AA || d.target_domain == TARGET_AIR) && !d.is_jammer {
+                                160 + d.range_px / 10
+                            } else if d.tab == TAB_AA {
+                                110
+                            } else {
+                                0
+                            }
                         });
                     }
                     if matches!(decision, BuyDecision::Skip) && enemy_radars > 0 && sead_cnt == 0 && vtl_cnt < sp.max_vtl {
@@ -2749,7 +2785,9 @@ pub fn run_team_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
                         && (avail_req >= eff_wave_thresh || home_under_threat || anti_armor_cnt == 0)
                     {
                         decision = pick_card_or_save(s, team, avail_req, 85, |d, _| {
-                            if d.dmg_family == DMG_HEAT_AT || (d.tab == TAB_ARM && d.pen >= 13) {
+                            if d.tab == TAB_ARM && d.dmg_family == DMG_KINETIC_AP && d.pen >= 20 {
+                                180 + (d.pen as i32) * 5 // Prefer KE-21/23 ERA-piercing Tank Destroyers vs Heavy ERA!
+                            } else if d.dmg_family == DMG_HEAT_AT || d.code == "KRT" || (d.tab == TAB_ARM && d.pen >= 13) {
                                 140 + (d.pen as i32) * 5 + if strat_id == AI_STRAT_COUNTER_TECH && d.cost <= 135 { 25 } else { 0 }
                             } else {
                                 0
@@ -2922,7 +2960,8 @@ pub fn run_team_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
                         if def.is_command { cmd_cnt += 1; }
                         if def.is_supply { sup_cnt += 1; active_sup_with_cargo += 1; }
                         if def.tab == TAB_REC { recon_cnt += 1; if def.is_air { uav_cnt += 1; } }
-                        if def.tab == TAB_AA { aa_cnt += 1; }
+                        if def.tab == TAB_AA || def.target_domain == TARGET_AIR { aa_cnt += 1; }
+                        if is_air_interceptor(def) { intc_cnt += 1; }
                         if is_sead_unit(def) { sead_cnt += 1; }
                         if is_indirect_arty(def) { arty_cnt += 1; }
                         if def.tab == TAB_INF && def.can_garrison { inf_cnt += 1; }
@@ -3051,26 +3090,51 @@ pub fn run_team_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
 
             // Stealth Mode ([H]) Ambush & Concealment Discipline (100% via player Commands!):
             // - Stealthed scouts/ambushers hold silence while hidden in cover unless they have a
-            //   prime ambush shot (enemy CV/Overseer/Arty/favorable kill in range) OR are spotted!
-            // - Outnumbered infantry in buildings/woods facing heavy armor with <55% odds go dark
-            //   (`toggle_stealth ON`) to stay hidden until friendly AT arrives!
+            //   prime ambush shot on their intended prey (Air for MANPADS, Armor/CV for ATGM/Close-AT,
+            //   Infantry for HMG/AGL/Flechette, or CV/Overseer/Arty/favorable kill for Recon!) OR are spotted!
+            // - Outnumbered line infantry in buildings/woods facing heavy armor they CANNOT counter go dark
+            //   (`toggle_stealth ON`) until friendly AT arrives; dedicated ATGM/MANPADS never hold fire on prey!
             if !def.is_air && !def.is_command && !def.is_supply && !is_indirect_arty(def) {
+                let is_manpads_ambush = def.target_domain == TARGET_AIR;
+                let is_at_ambush = def.dmg_family == DMG_HEAT_AT || def.pen >= 14;
+                let is_mg_ambush = matches!(def.code, "HMG" | "AGS" | "FLSH");
                 let ev_stl = eval_local_engagement(s, team, i, &idx);
                 if s.u_stealth_mode[i] != 0 {
                     let spotted_by_foe = (s.u_spotted[i] & (1 << enemy_team)) != 0;
                     let prime_ambush = if def.range_px > 0 {
-                        nearest_from_list(s, &idx.spotted_enemies, ux, uy, def.range_px)
-                            .and_then(|(eu, _)| {
-                                let edef = &UNIT_DEFS[s.u_type[eu] as usize];
-                                let e_bldg = s.u_state[eu] == STATE_GARRISONED;
-                                let etx = (s.u_x[eu] >> (FP_SHIFT + 4)).clamp(0, MAP_W as i32 - 1) as usize;
-                                let ety = (s.u_y[eu] >> (FP_SHIFT + 4)).clamp(0, MAP_H as i32 - 1) as usize;
-                                let e_woods = matches!(s.tile_type[ety * MAP_W + etx], TERRAIN_DENSE_COVER | TERRAIN_LIGHT_COVER);
+                        let r_sq = (def.range_px as i64) * (def.range_px as i64);
+                        let mut best_amb: Option<(usize, i32)> = None;
+                        for &eu in &idx.spotted_enemies {
+                            let edef = &UNIT_DEFS[s.u_type[eu] as usize];
+                            if is_manpads_ambush && !edef.is_air { continue; }
+                            if def.target_domain == TARGET_GROUND && edef.is_air { continue; }
+                            let d2 = dist_sq_px(ux, uy, s.u_x[eu] >> FP_SHIFT, s.u_y[eu] >> FP_SHIFT);
+                            if d2 > r_sq { continue; }
+                            let e_bldg = s.u_state[eu] == STATE_GARRISONED;
+                            let etx = (s.u_x[eu] >> (FP_SHIFT + 4)).clamp(0, MAP_W as i32 - 1) as usize;
+                            let ety = (s.u_y[eu] >> (FP_SHIFT + 4)).clamp(0, MAP_H as i32 - 1) as usize;
+                            let e_woods = matches!(s.tile_type[ety * MAP_W + etx], TERRAIN_DENSE_COVER | TERRAIN_LIGHT_COVER);
+                            let mult = matchup_multiplier_pct(def, edef, e_bldg, e_woods);
+                            let valid_prey = if is_manpads_ambush {
+                                true
+                            } else if is_at_ambush {
+                                (edef.front_armor >= 4 || edef.is_command) && (ev_stl.in_cover || ev_stl.odds_pct >= 50)
+                            } else if is_mg_ambush {
+                                edef.front_armor == 0 && (ev_stl.in_cover || ev_stl.odds_pct >= 60)
+                            } else {
                                 let hv = edef.is_command
                                     || (edef.traits & (TRAIT_OVERSEER | TRAIT_INDIRECT_ARTY)) != 0
-                                    || matchup_multiplier_pct(def, edef, e_bldg, e_woods) >= 120;
-                                if hv && ev_stl.odds_pct >= 82 { Some(eu) } else { None }
-                            })
+                                    || mult >= 120;
+                                hv && ev_stl.odds_pct >= 82
+                            };
+                            if valid_prey {
+                                let sc = mult + if edef.is_command { 80 } else { 0 } + edef.cost / 2;
+                                if best_amb.is_none_or(|(_, bs)| sc > bs) {
+                                    best_amb = Some((eu, sc));
+                                }
+                            }
+                        }
+                        best_amb.map(|(eu, _)| eu)
                     } else {
                         None
                     };
@@ -3081,7 +3145,7 @@ pub fn run_team_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
                             handled[i] = true;
                             continue;
                         }
-                    } else if spotted_by_foe && ev_stl.odds_pct >= 75 {
+                    } else if spotted_by_foe && (ev_stl.odds_pct >= 75 || is_at_ambush || is_mg_ambush) {
                         let unstl = Command::toggle_stealth(team, vec![i as u16], 2);
                         if budget.try_issue(sim, s, &unstl, ux, uy, false) {
                             handled[i] = true;
@@ -3101,6 +3165,9 @@ pub fn run_team_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
                     && ev_stl.odds_pct < 55
                     && !ev_stl.foe_flusher_near
                     && def.can_garrison
+                    && !is_manpads_ambush
+                    && !is_at_ambush
+                    && !is_mg_ambush
                     && s.u_noise_timer[i] == 0
                 {
                     // Trapped in building/woods vs unstoppable heavy armor -> go dark in Stealth Mode!
@@ -3670,7 +3737,7 @@ pub fn run_team_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
             ai_step_sead(sim, s, &idx, &mut budget, i, team, push_dir, front_cx, front_cy);
             continue;
         }
-        if is_attack_vtol(def) {
+        if is_attack_vtol(def) || is_air_interceptor(def) {
             ai_step_attack_vtol(sim, s, &idx, &mut budget, i, team, push_dir, front_cx, front_cy);
             continue;
         }
@@ -4182,15 +4249,43 @@ fn ai_step_attack_vtol(
     }
 
     if s.u_state[i] == STATE_IDLE && budget.can_issue(ux, uy, false) {
-        let tgt = nearest_from_list(s, &idx.spotted_heavy_armor, ux, uy, 900)
-            .or_else(|| nearest_from_list(s, &idx.spotted_cb_arty, ux, uy, 900));
-        if let Some((tu, _)) = tgt {
-            let tx = s.u_x[tu] >> FP_SHIFT;
-            let ty = s.u_y[tu] >> FP_SHIFT;
-            if nearest_from_list(s, &idx.spotted_aa, tx, ty, 270).is_none() {
+        let def = &UNIT_DEFS[s.u_type[i] as usize];
+        if def.target_domain == TARGET_AIR {
+            // Air-Superiority Interceptor CAP: hunt spotted enemy air outside enemy SAM bubbles!
+            let mut best_air: Option<(usize, i64)> = None;
+            for &eu in &idx.spotted_enemies {
+                if !UNIT_DEFS[s.u_type[eu] as usize].is_air {
+                    continue;
+                }
+                let ex = s.u_x[eu] >> FP_SHIFT;
+                let ey = s.u_y[eu] >> FP_SHIFT;
+                let d2 = dist_sq_px(ux, uy, ex, ey);
+                if d2 <= 1400 * 1400 && nearest_from_list(s, &idx.spotted_aa, ex, ey, 260).is_none() {
+                    if best_air.is_none_or(|(_, bd2)| d2 < bd2) {
+                        best_air = Some((eu, d2));
+                    }
+                }
+            }
+            if let Some((tu, _)) = best_air {
                 let cmd = Command::attack_unit(team, vec![i as u16], tu as i16);
                 budget.try_issue(sim, s, &cmd, ux, uy, false);
                 return;
+            }
+        } else {
+            let tgt = if def.dmg_family == DMG_HE_BLAST || def.dmg_family == DMG_NEURO_TOXIN {
+                nearest_from_list(s, &idx.spotted_enemies, ux, uy, 900)
+            } else {
+                nearest_from_list(s, &idx.spotted_heavy_armor, ux, uy, 900)
+                    .or_else(|| nearest_from_list(s, &idx.spotted_cb_arty, ux, uy, 900))
+            };
+            if let Some((tu, _)) = tgt {
+                let tx = s.u_x[tu] >> FP_SHIFT;
+                let ty = s.u_y[tu] >> FP_SHIFT;
+                if nearest_from_list(s, &idx.spotted_aa, tx, ty, 270).is_none() {
+                    let cmd = Command::attack_unit(team, vec![i as u16], tu as i16);
+                    budget.try_issue(sim, s, &cmd, ux, uy, false);
+                    return;
+                }
             }
         }
         let sx = (front_cx - push_dir * 130).clamp(8 * TILE_PX, WORLD_W_PX - 8 * TILE_PX);

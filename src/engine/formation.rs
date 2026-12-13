@@ -30,7 +30,17 @@ fn formation_rank(unit_type: u8) -> u8 {
     match unit_type {
         UTYPE_WALKER | UTYPE_IFV | UTYPE_APC | UTYPE_BREACHER | UTYPE_JETPACK => 0,
         UTYPE_PHASE | UTYPE_SNIPER | UTYPE_JAMMER => 1,
-        _ => 2,
+        UTYPE_DRONE | UTYPE_COMMAND | UTYPE_SUPPLY => 2,
+        _ => {
+            let d = &UNIT_DEFS[(unit_type as usize).min(NUM_UNIT_TYPES - 1)];
+            if d.is_command || d.is_supply || d.is_air || (d.traits & TRAIT_INDIRECT_ARTY) != 0 {
+                2
+            } else if d.tab == TAB_ARM || d.transport_cap > 0 || (d.tab == TAB_INF && d.range_px <= 210 && d.target_domain != TARGET_AIR) {
+                0
+            } else {
+                1
+            }
+        }
     }
 }
 
@@ -43,7 +53,23 @@ fn line_rank(unit_type: u8) -> u8 {
         UTYPE_APC => 2,
         UTYPE_PHASE | UTYPE_SNIPER | UTYPE_JAMMER => 3,
         UTYPE_COMMAND => 4,
-        _ => 5,
+        UTYPE_DRONE | UTYPE_SUPPLY => 5,
+        _ => {
+            let d = &UNIT_DEFS[(unit_type as usize).min(NUM_UNIT_TYPES - 1)];
+            if d.tab == TAB_ARM && d.front_armor >= 10 {
+                0
+            } else if d.tab == TAB_ARM || (d.transport_cap == 1 && d.front_armor >= 5) || (d.tab == TAB_INF && d.range_px <= 210 && d.target_domain != TARGET_AIR) {
+                1
+            } else if d.transport_cap > 0 {
+                2
+            } else if d.is_command {
+                4
+            } else if d.is_supply || d.is_air || (d.traits & TRAIT_INDIRECT_ARTY) != 0 {
+                5
+            } else {
+                3
+            }
+        }
     }
 }
 
@@ -57,7 +83,25 @@ fn wedge_rank(unit_type: u8) -> u8 {
         UTYPE_BREACHER | UTYPE_JETPACK => 3,
         UTYPE_PHASE | UTYPE_SNIPER | UTYPE_JAMMER => 4,
         UTYPE_COMMAND => 5,
-        _ => 6,
+        UTYPE_DRONE | UTYPE_SUPPLY => 6,
+        _ => {
+            let d = &UNIT_DEFS[(unit_type as usize).min(NUM_UNIT_TYPES - 1)];
+            if d.tab == TAB_ARM && d.front_armor >= 10 {
+                0
+            } else if d.tab == TAB_ARM || (d.transport_cap == 1 && d.front_armor >= 5) {
+                1
+            } else if d.transport_cap > 0 {
+                2
+            } else if d.tab == TAB_INF && d.range_px <= 210 && d.target_domain != TARGET_AIR {
+                3
+            } else if d.is_command {
+                5
+            } else if d.is_supply || d.is_air || (d.traits & TRAIT_INDIRECT_ARTY) != 0 {
+                6
+            } else {
+                4
+            }
+        }
     }
 }
 

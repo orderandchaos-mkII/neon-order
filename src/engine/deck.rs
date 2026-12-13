@@ -21,6 +21,11 @@ use crate::engine::factions::{
 };
 use crate::engine::types::*;
 
+/// Number of curated official Regiments built into every Launch Faction (`10` x 3 = `30` total!).
+/// Indices `0..=5` are the 6 core doctrinal Regiments (`0` = canonical Starter);
+/// Indices `6..=9` are the 4 bespoke Anti-Meta Counter-Armies with custom tactical Platoons!
+pub const OFFICIAL_REGIMENTS_PER_FACTION: usize = 10;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PlatoonDef {
     pub name: String,
@@ -93,8 +98,8 @@ pub fn default_platoon_for_unit(unit_type: u8) -> u8 {
             }
         }
         TAB_INF => {
-            if d.range_px >= 320 || d.dmg_family == DMG_HEAT_AT || d.code == "HMG" {
-                3 // [4] Strongpoint / AT Ambush
+            if d.target_domain == TARGET_AIR || d.range_px >= 320 || d.dmg_family == DMG_HEAT_AT || d.code == "HMG" || d.code == "AGS" || d.code == "FLSH" {
+                3 // [4] Strongpoint / AT & MANPADS Ambush
             } else if matches!(d.special, SpecialKind::Jetpack | SpecialKind::Phase)
                 || d.dmg_family == DMG_THERMOBARIC
             {
@@ -451,32 +456,32 @@ impl ArmyDeck {
                     (9, 0, NO_TRANSPORT, 0),  // [1] Mule-6 Supply x4 -> 1st Armor Field Supply
                     (12, 0, NO_TRANSPORT, 5), // [6] Aegis Heavy Hauler x2 -> 6th Arty Battery Depot
                     // INF (7 slots: 1+1+1+2+2+2+3 = 12 AP — 7 distinct infantry squads, zero duplicates!)
-                    (13, 1, 10, 1),           // [2] Peacekeeper Line + Bulwark APC x7
-                    (0, 1, 10, 1),            // [2] Enforcer Breachers + Bulwark APC x6
-                    (16, 1, 6, 1),            // [2] Pacifier Arc-Eng + Razorback IFV x6
+                    (94, 1, 10, 1),           // [2] Sylvan Jaegers [WDS] + Bulwark APC x6
+                    (0, 1, 98, 1),            // [2] Enforcer Breachers + Striker Assault-IFV x6
+                    (95, 1, 6, 1),            // [2] Valkyr Grenadiers + Razorback IFV x6
                     (14, 1, NO_TRANSPORT, 3), // [4] Sentinel Heavy ATGM x5
-                    (15, 1, NO_TRANSPORT, 3), // [4] Arbiter Rotary MG x4
+                    (96, 1, NO_TRANSPORT, 3), // [4] Lance MANPADS Optical AA x4
                     (1, 1, NO_TRANSPORT, 2),  // [3] Seraph Jumpers x5
                     (2, 2, NO_TRANSPORT, 2),  // [3] Null-Sec Phase x4
                     // REC (4 slots: 1+1+2+2 = 6 AP)
                     (4, 1, NO_TRANSPORT, 4),  // [5] Kestrel Recon UAV x3
                     (3, 1, NO_TRANSPORT, 4),  // [5] Eidolon Snipers x4
-                    (17, 1, NO_TRANSPORT, 2), // [3] Argus GSR Scout Car x3 -> Cavalry Flank Eyes
+                    (99, 1, NO_TRANSPORT, 2), // [3] Dragoon 90mm Recon-Tank x4 -> Cavalry Flank Eyes
                     (18, 2, NO_TRANSPORT, 4), // [5] Specter Commandos x4
                     // ARM (5 slots: 1+1+2+2+3 = 9 AP)
-                    (7, 1, NO_TRANSPORT, 0),  // [1] Vanguard Strider x3
+                    (7, 1, NO_TRANSPORT, 1),  // [2] Vanguard Strider x3 -> Mech Inf River-Wading Anchor
+                    (101, 1, NO_TRANSPORT, 0),// [1] Centurion-II Workhorse MBT x4
                     (19, 1, NO_TRANSPORT, 0), // [1] Paladin Heavy Rail-Tank x3
                     (20, 1, NO_TRANSPORT, 2), // [3] Lancer Hover-Tank x4 -> Cavalry Flank Armor
-                    (21, 1, NO_TRANSPORT, 1), // [2] Bastion Urban Siege-Mech x3 -> Urban Mech Inf Support
                     (22, 1, NO_TRANSPORT, 3), // [4] Javelin Rail-TD x4 -> Strongpoint Overwatch
                     // ART (4 slots: 1+2+2+3 = 8 AP)
                     (23, 0, NO_TRANSPORT, 5), // [6] Whisper 81mm Mortar x3
                     (24, 0, NO_TRANSPORT, 5), // [6] Verdict 155mm SPH x2
                     (25, 0, NO_TRANSPORT, 5), // [6] Shroud Smoke Projector x3
-                    (26, 0, NO_TRANSPORT, 5), // [6] Lance Counter-Batt SPG x2
+                    (103, 0, NO_TRANSPORT, 5),// [6] Arrowhead GMLRS Precision Rockets x2
                     // AA/EW (3 slots: 1+1+2 = 4 AP)
                     (27, 1, NO_TRANSPORT, 0), // [1] Halcyon 35mm Radar Flak x3 -> 1st Armor Mobile AA
-                    (28, 1, NO_TRANSPORT, 6), // [7] Aegis-SAM Optical x2 -> 7th Air & SAM Umbrella
+                    (104, 1, NO_TRANSPORT, 6),// [7] Patriot-L 510px Radar SAM x2 -> 7th Air & SAM Umbrella
                     (5, 1, NO_TRANSPORT, 3),  // [4] Siren EW Jammer x3 -> Strongpoint EW Screen
                     // VTL (2 slots: 1+2 = 3 AP) -> Total 48/50 AP, 29 unique units, 13 Reserve CVs!
                     (29, 1, NO_TRANSPORT, 6), // [7] Valkyrie Gunship x2
@@ -491,7 +496,7 @@ impl ArmyDeck {
                 let mut deck = ArmyDeck::new("79TH FOUNDRY REGT", FACTION_FERRUM);
                 // Platoons: 0=1ST SHOCK ARMOR, 1=2ND SWARM COY, 2=3RD SIEGE BREACH,
                 //           3=4TH TANK GUARD, 4=5TH RECON SCREEN, 5=6TH IRON ARTY HQ, 6=7TH AIR DEF CAS
-                let picks: [(u8, u8, u8, u8); 28] = [
+                let picks: [(u8, u8, u8, u8); 29] = [
                     // LOG (4 slots: 1+1+1+2 = 5 AP, 13 Reserve CVs — zero duplicate CMD cards!)
                     (31, 1, NO_TRANSPORT, 1), // [2] Foreman CMD Track x8 -> 2nd Swarm Coy HQ
                     (32, 1, NO_TRANSPORT, 0), // [1] Foundry CMD Tank x5 -> 1st Shock Armor HQ
@@ -499,14 +504,14 @@ impl ArmyDeck {
                     (34, 0, NO_TRANSPORT, 0), // [1] Reclaimer Salvage Crane x3 -> 1st Shock Wreck Salvage
                     // INF (7 slots: 1+1+1+2+2+2+3 = 12 AP — 7 distinct infantry squads, zero duplicates!)
                     (35, 0, 42, 1),           // [2] Rivet-Husk Swarm + Box-Hauler APC
-                    (41, 0, 42, 1),           // [2] Gantry Sappers + Box-Hauler APC
                     (36, 1, 42, 1),           // [2] Overseer MP-Node + Box-Hauler APC
                     (37, 1, 43, 1),           // [2] Slag-Cutters + Boar-2 IFV
+                    (109, 1, NO_TRANSPORT, 2),// [3] Desant Shock-VDV Forward Airborne [WDS]
                     (38, 1, 44, 2),           // [3] Furnace Thermobaric + Mole Drill-APC
                     (39, 0, NO_TRANSPORT, 3), // [4] Hammer AT-Crew -> 4th Tank Guard AT Wall
-                    (40, 1, 43, 2),           // [3] Piston Exosuits + Boar-2 IFV
+                    (111, 1, NO_TRANSPORT, 3),// [4] Sting MANPADS Optical AA (SEAD-immune!)
                     // REC (4 slots: 1+2+3+4 = 10 AP — all 4 distinct FERRUM recon units!)
-                    (45, 0, NO_TRANSPORT, 6), // [7] Moth Survey Drone -> 7th Air Def & CAS Recon
+                    (45, 0, NO_TRANSPORT, 4), // [5] Moth Survey Drone
                     (46, 0, NO_TRANSPORT, 4), // [5] Bore-Sight Spotter
                     (47, 0, NO_TRANSPORT, 4), // [5] Jackal Scout Car
                     (48, 0, NO_TRANSPORT, 4), // [5] Hound Seismic GSR
@@ -514,8 +519,8 @@ impl ArmyDeck {
                     (49, 1, NO_TRANSPORT, 0), // [1] Crusher-72 MBT -> 1st Shock Armor
                     (50, 1, NO_TRANSPORT, 0), // [1] Moloch-80U ERA -> 1st Shock Armor Lead
                     (51, 1, NO_TRANSPORT, 2), // [3] Goliath Quad Siege Walker -> 3rd Siege Breach
-                    (52, 1, NO_TRANSPORT, 2), // [3] Kiln Flame-Tank -> 3rd Siege Breach
-                    (53, 1, NO_TRANSPORT, 3), // [4] Anvil Casemate TD -> 4th Tank Guard
+                    (116, 1, NO_TRANSPORT, 2),// [3] Terminator BMPT Urban Escort Brawler
+                    (115, 1, NO_TRANSPORT, 3),// [4] Viper-AT Shturm 415px ATGM Carrier
                     // ART (4 slots: 1+1+2+2 = 6 AP)
                     (54, 0, NO_TRANSPORT, 5), // [6] Sledge 120mm Mortar
                     (55, 0, NO_TRANSPORT, 5), // [6] Vulcan 152mm SPH
@@ -524,9 +529,10 @@ impl ArmyDeck {
                     // AA/EW (3 slots: 1+1+2 = 4 AP)
                     (58, 0, NO_TRANSPORT, 0), // [1] Shredder Quad-23 Flak -> 1st Shock Armor Escort
                     (59, 1, NO_TRANSPORT, 6), // [7] Pike Radar SAM -> 7th Air Def
-                    (60, 0, NO_TRANSPORT, 3), // [4] Static-Mill Jammer -> 4th Tank Guard EW
-                    // VTL (1 slot: 2 AP) -> Total = 47/50 AP, 28 unique units, 13 Reserve CVs!
+                    (118, 1, NO_TRANSPORT, 6),// [7] Arrow-10 Optical SAM (SEAD-immune!)
+                    // VTL (2 slots: 2+3 = 5 AP) -> Total = 50/50 AP, 29 unique units, 13 Reserve CVs!
                     (61, 1, NO_TRANSPORT, 6), // [7] Wasp Assault Gunship
+                    (120, 1, NO_TRANSPORT, 6),// [7] Ironclad SEAD-Rook Anti-Radar VTOL
                 ];
                 for (ut, vet, trn, plt) in picks {
                     let _ = deck.add_card_to_platoon(ut, vet, trn, plt);
@@ -545,13 +551,13 @@ impl ArmyDeck {
                     (65, 0, NO_TRANSPORT, 6), // [7] Parasite Drop-Drone x3 -> 7th Apex Air Forward Resupply
                     // INF (8 slots: 1+1+1+1+2+2+2+3 = 13 AP — 8 distinct INF units, zero duplicates!)
                     (66, 1, 73, 1),           // [2] Replicant Husks + Fang Buggy
-                    (72, 1, 74, 1),           // [2] Mirage Holo-EW + Shade Hover-IFV
+                    (124, 1, 128, 1),         // [2] Chitin-Guard Armored Inf + Carapace Heavy-APC
                     (67, 1, 73, 1),           // [2] Banshee Psy-Squad + Fang Buggy
                     (68, 2, NO_TRANSPORT, 2), // [3] Mantis Phase-Stalkers -> 3rd Phantom Cell
                     (69, 1, 74, 1),           // [2] Viper Neuro-Toxin + Shade Hover-IFV
                     (70, 1, NO_TRANSPORT, 3), // [4] Razor Stealth ATGM -> 4th Ambush & EW
+                    (126, 1, NO_TRANSPORT, 3),// [4] Kraken ERA-Piercing Close-AT -> 4th Ambush & EW
                     (71, 1, NO_TRANSPORT, 2), // [3] Harpy Jump-Raiders -> 3rd Phantom Cell
-                    (74, 1, NO_TRANSPORT, 2), // [3] Shade Hover-IFV (Standalone Fast Recon-Killer)
                     // REC (4 slots: 1+1+1+2 = 5 AP — all 4 distinct CHIMERA recon units!)
                     (75, 1, NO_TRANSPORT, 4), // [5] Owl Whisper-Drone
                     (76, 2, NO_TRANSPORT, 4), // [5] Widow CV-Assassin
@@ -560,19 +566,19 @@ impl ArmyDeck {
                     // ARM (4 slots: 1+2+3+4 = 10 AP)
                     (79, 1, NO_TRANSPORT, 0), // [1] Stalker Tri-Leg TD
                     (80, 1, NO_TRANSPORT, 0), // [1] Mantis-Prime Strider
-                    (81, 1, NO_TRANSPORT, 0), // [1] Scorpion Hover-Tank
-                    (82, 1, NO_TRANSPORT, 2), // [3] Flayer Sonic Walker -> 3rd Phantom Cell Terror
+                    (131, 1, NO_TRANSPORT, 0),// [1] Gorgon Heavy Obsidian Rail-Mech (Frontline MBT Anchor!)
+                    (132, 1, NO_TRANSPORT, 2),// [3] Hydra Twin-Rail Hover-MBT -> 3rd Phantom Cell
                     // ART (3 slots: 1+2+3 = 6 AP)
                     (83, 0, NO_TRANSPORT, 5), // [6] Stinger Mortar Buggy
                     (84, 0, NO_TRANSPORT, 5), // [6] Venom Toxin Arty
-                    (85, 0, NO_TRANSPORT, 5), // [6] Shriek Panic-MLRS
+                    (133, 0, NO_TRANSPORT, 5),// [6] Reaper 155mm Rail-SPH (Lethal HE Artillery!)
                     // AA/EW (3 slots: 1+1+2 = 4 AP)
                     (86, 1, NO_TRANSPORT, 3), // [4] Needle Ambush-SAM -> 4th Ambush & EW
                     (87, 1, NO_TRANSPORT, 0), // [1] Basilisk Laser AA -> 1st Killer Cell Mobile AA
-                    (88, 1, NO_TRANSPORT, 3), // [4] Nightmare Cyber-EW -> 4th Ambush & EW
+                    (134, 1, NO_TRANSPORT, 6),// [7] Medusa 500px Radar-SAM -> 7th Apex Air Umbrella
                     // VTL (3 slots: 1+1+2 = 4 AP) -> Total 48/50 AP, 29 unique units, 13 Reserve CVs!
                     (89, 1, NO_TRANSPORT, 6), // [7] Nightjar Stealth VTOL
-                    (90, 1, NO_TRANSPORT, 6), // [7] Locust Drone Swarm
+                    (135, 1, NO_TRANSPORT, 6),// [7] Raven Stealth Interceptor (Air-to-Air Hunter!)
                     (91, 1, NO_TRANSPORT, 6), // [7] Harbinger SEAD-EW
                 ];
                 for (ut, vet, trn, plt) in picks {
@@ -595,169 +601,462 @@ impl ArmyDeck {
         deck
     }
 
-    /// 6 Distinct, Battle-Ready 47-50 AP Combined-Arms Regiments per Launch Faction (18 Total!).
-    /// Index 0 is always the canonical `starter_deck(faction)`; indices 1..=5 cover Armor Blitz,
-    /// Urban/Siege/Swarm, Airmobile/Hover, Recon-SOF/Ambush, and Artillery/Terror doctrines!
+    /// Build a curated Regiment with 7 bespoke named tactical Platoons (`[1]..[7]`) & default Formations!
+    fn build_regiment_with_platoons(
+        name: &str,
+        faction: u8,
+        platoon_specs: &[(&str, u8); 7],
+        picks: &[(u8, u8, u8, u8)],
+    ) -> Self {
+        let mut deck = Self::build_regiment(name, faction, picks);
+        for (i, &(pname, form)) in platoon_specs.iter().enumerate() {
+            deck.platoons[i] = PlatoonDef::new(pname, form);
+        }
+        deck
+    }
+
+    /// 10 Distinct, Battle-Ready 47-50 AP Combined-Arms Regiments per Launch Faction (30 Total!).
+    /// - Index `0`: Canonical `starter_deck(faction)`
+    /// - Indices `1..=5`: Doctrinal Specialists (Armor, Urban/Swarm, Air/Siege, Recon-SOF, Arty/Hover)
+    /// - Indices `6..=9`: Bespoke Anti-Meta Counter-Armies w/ 7 custom tactical Platoons built to beat
+    ///   the strongest empirical strategies (`BLITZ`, `DEF-DEPTH`, `FLANK-DENY`) & top meta armies
+    ///   (`3RD MOLOCH TANKS`, `7TH KESTREL AIR`, `1ST PALADIN ARMOR`, `11TH HUSK HORDE`, `VELVET NULL`)!
     pub fn faction_regiments(faction: u8) -> Vec<Self> {
         let fac = faction % (NUM_LAUNCH_FACTIONS as u8);
-        let mut list = Vec::with_capacity(6);
+        let mut list = Vec::with_capacity(OFFICIAL_REGIMENTS_PER_FACTION);
         list.push(Self::starter_deck(fac));
         match fac {
             FACTION_AEGIS => {
-                // 2. 1ST PALADIN ARMOR (48/50 AP | Heavy Armor Blitz | 11 Reserve CVs)
+                // 2. 1ST PALADIN ARMOR (48/50 AP | Heavy Armor Blitz w/ Centurion-II & Striker IFV | 14 Reserve CVs)
                 list.push(Self::build_regiment("1ST PALADIN ARMOR", FACTION_AEGIS, &[
-                    (11, 1, NO_TRANSPORT, 0), (11, 1, NO_TRANSPORT, 1), (8, 1, NO_TRANSPORT, 5), (9, 0, NO_TRANSPORT, 0), (12, 0, NO_TRANSPORT, 5),
-                    (13, 1, 10, 1), (0, 1, 6, 1), (14, 1, NO_TRANSPORT, 3), (15, 1, NO_TRANSPORT, 3), (16, 1, 6, 1),
-                    (4, 1, NO_TRANSPORT, 4), (17, 1, NO_TRANSPORT, 2), (17, 1, NO_TRANSPORT, 4), (3, 1, NO_TRANSPORT, 4),
-                    (19, 1, NO_TRANSPORT, 0), (7, 1, NO_TRANSPORT, 0), (7, 1, NO_TRANSPORT, 2), (20, 1, NO_TRANSPORT, 2), (21, 1, NO_TRANSPORT, 1), (22, 1, NO_TRANSPORT, 3),
-                    (23, 0, NO_TRANSPORT, 5), (25, 0, NO_TRANSPORT, 5), (24, 0, NO_TRANSPORT, 5),
-                    (27, 1, NO_TRANSPORT, 0), (27, 1, NO_TRANSPORT, 2), (28, 1, NO_TRANSPORT, 6), (5, 1, NO_TRANSPORT, 3),
+                    (11, 1, NO_TRANSPORT, 0), (92, 1, NO_TRANSPORT, 2), (8, 1, NO_TRANSPORT, 5), (9, 0, NO_TRANSPORT, 0), (12, 0, NO_TRANSPORT, 5),
+                    (94, 1, 10, 1), (0, 1, 98, 1), (14, 1, NO_TRANSPORT, 3), (95, 1, 6, 1), (16, 1, 6, 1),
+                    (100, 1, NO_TRANSPORT, 4), (99, 1, NO_TRANSPORT, 2), (17, 1, NO_TRANSPORT, 4), (3, 1, NO_TRANSPORT, 4),
+                    (19, 1, NO_TRANSPORT, 0), (101, 1, NO_TRANSPORT, 0), (7, 1, NO_TRANSPORT, 0), (102, 1, NO_TRANSPORT, 2), (20, 1, NO_TRANSPORT, 2), (22, 1, NO_TRANSPORT, 3),
+                    (23, 0, NO_TRANSPORT, 5), (25, 0, NO_TRANSPORT, 5), (103, 0, NO_TRANSPORT, 5),
+                    (27, 1, NO_TRANSPORT, 0), (104, 1, NO_TRANSPORT, 6), (28, 1, NO_TRANSPORT, 6), (5, 1, NO_TRANSPORT, 3),
                     (29, 1, NO_TRANSPORT, 6), (30, 1, NO_TRANSPORT, 6),
                 ]));
-                // 3. 4TH URBAN SHIELD (48/50 AP | Urban Siege & Garrison Fortress | 13 Reserve CVs)
+                // 3. 4TH URBAN SHIELD (48/50 AP | Urban & Forest Siege Fortress w/ Solaris Plasma & Crawler-Mech | 13 Reserve CVs)
                 list.push(Self::build_regiment("4TH URBAN SHIELD", FACTION_AEGIS, &[
                     (8, 1, 10, 1), (11, 1, NO_TRANSPORT, 0), (9, 0, NO_TRANSPORT, 1), (12, 0, NO_TRANSPORT, 5),
-                    (0, 1, 6, 1), (16, 1, 6, 2), (13, 1, 10, 1), (15, 1, NO_TRANSPORT, 3), (14, 1, NO_TRANSPORT, 3), (1, 1, NO_TRANSPORT, 2), (2, 2, NO_TRANSPORT, 2),
-                    (3, 1, NO_TRANSPORT, 4), (18, 2, NO_TRANSPORT, 4), (17, 1, NO_TRANSPORT, 2), (4, 1, NO_TRANSPORT, 4),
-                    (21, 1, NO_TRANSPORT, 1), (19, 1, NO_TRANSPORT, 0), (7, 1, NO_TRANSPORT, 0), (22, 1, NO_TRANSPORT, 3), (20, 1, NO_TRANSPORT, 2),
-                    (23, 0, NO_TRANSPORT, 5), (24, 0, NO_TRANSPORT, 5), (25, 0, NO_TRANSPORT, 5), (26, 0, NO_TRANSPORT, 5),
-                    (27, 1, NO_TRANSPORT, 0), (28, 1, NO_TRANSPORT, 6), (5, 1, NO_TRANSPORT, 3), (5, 1, NO_TRANSPORT, 2),
-                    (29, 1, NO_TRANSPORT, 6),
+                    (0, 1, 98, 1), (97, 1, 98, 2), (94, 1, 10, 1), (95, 1, 6, 1), (14, 1, NO_TRANSPORT, 3), (96, 1, NO_TRANSPORT, 3), (1, 1, NO_TRANSPORT, 2),
+                    (3, 1, NO_TRANSPORT, 4), (18, 2, NO_TRANSPORT, 4), (99, 1, NO_TRANSPORT, 2), (100, 1, NO_TRANSPORT, 4),
+                    (21, 1, NO_TRANSPORT, 1), (102, 1, NO_TRANSPORT, 2), (19, 1, NO_TRANSPORT, 0), (101, 1, NO_TRANSPORT, 0), (22, 1, NO_TRANSPORT, 3),
+                    (23, 0, NO_TRANSPORT, 5), (24, 0, NO_TRANSPORT, 5), (25, 0, NO_TRANSPORT, 5), (103, 0, NO_TRANSPORT, 5),
+                    (27, 1, NO_TRANSPORT, 0), (28, 1, NO_TRANSPORT, 6), (104, 1, NO_TRANSPORT, 6), (5, 1, NO_TRANSPORT, 3),
+                    (105, 1, NO_TRANSPORT, 6),
                 ]));
-                // 4. 7TH KESTREL AIR (48/50 AP | Full Air Wing & Rapid Cavalry | 13 Reserve CVs)
+                // 4. 7TH KESTREL AIR (48/50 AP | Full Air Wing w/ Pelican, Seraphim CAS & Falcon Interceptor | 11 Reserve CVs)
                 list.push(Self::build_regiment("7TH KESTREL AIR", FACTION_AEGIS, &[
-                    (8, 1, 10, 1), (11, 1, NO_TRANSPORT, 0), (9, 0, NO_TRANSPORT, 0), (12, 0, NO_TRANSPORT, 5),
-                    (1, 1, NO_TRANSPORT, 2), (1, 1, NO_TRANSPORT, 2), (2, 2, NO_TRANSPORT, 2), (13, 1, 10, 1), (0, 1, 6, 1), (14, 1, NO_TRANSPORT, 3),
-                    (4, 1, NO_TRANSPORT, 4), (4, 1, NO_TRANSPORT, 6), (17, 1, NO_TRANSPORT, 0), (18, 2, NO_TRANSPORT, 4), (3, 1, NO_TRANSPORT, 4),
-                    (19, 1, NO_TRANSPORT, 0), (20, 1, NO_TRANSPORT, 2), (7, 1, NO_TRANSPORT, 0), (22, 1, NO_TRANSPORT, 3), (21, 1, NO_TRANSPORT, 1),
+                    (92, 0, NO_TRANSPORT, 2), (11, 1, NO_TRANSPORT, 0), (93, 0, NO_TRANSPORT, 6), (12, 0, NO_TRANSPORT, 5),
+                    (1, 1, NO_TRANSPORT, 2), (2, 2, NO_TRANSPORT, 2), (94, 1, 10, 1), (95, 1, 6, 1), (14, 1, NO_TRANSPORT, 3), (96, 1, NO_TRANSPORT, 3),
+                    (4, 1, NO_TRANSPORT, 4), (100, 1, NO_TRANSPORT, 6), (99, 1, NO_TRANSPORT, 0), (18, 2, NO_TRANSPORT, 4), (3, 1, NO_TRANSPORT, 4),
+                    (19, 1, NO_TRANSPORT, 0), (101, 1, NO_TRANSPORT, 0), (20, 1, NO_TRANSPORT, 2), (22, 1, NO_TRANSPORT, 3), (102, 1, NO_TRANSPORT, 1),
                     (23, 0, NO_TRANSPORT, 5), (25, 0, NO_TRANSPORT, 5),
-                    (27, 1, NO_TRANSPORT, 0), (28, 1, NO_TRANSPORT, 6), (28, 1, NO_TRANSPORT, 3), (5, 1, NO_TRANSPORT, 3),
-                    (29, 1, NO_TRANSPORT, 6), (29, 1, NO_TRANSPORT, 6), (30, 1, NO_TRANSPORT, 6),
+                    (27, 1, NO_TRANSPORT, 0), (28, 1, NO_TRANSPORT, 6), (104, 1, NO_TRANSPORT, 6), (5, 1, NO_TRANSPORT, 3),
+                    (29, 1, NO_TRANSPORT, 6), (105, 1, NO_TRANSPORT, 6), (106, 1, NO_TRANSPORT, 6),
                 ]));
-                // 5. 9TH EIDOLON SOF (47/50 AP | Forward Stealth Recon & Ambush | 13 Reserve CVs)
+                // 5. 9TH EIDOLON SOF (48/50 AP | Forward Woodland Stealth Recon, Jaegers & Ambush | 11 Reserve CVs)
                 list.push(Self::build_regiment("9TH EIDOLON SOF", FACTION_AEGIS, &[
-                    (8, 1, 10, 1), (11, 1, NO_TRANSPORT, 0), (9, 0, NO_TRANSPORT, 5), (12, 0, NO_TRANSPORT, 5),
-                    (2, 2, NO_TRANSPORT, 2), (2, 2, NO_TRANSPORT, 2), (1, 1, NO_TRANSPORT, 2), (14, 1, NO_TRANSPORT, 3), (14, 1, NO_TRANSPORT, 3), (13, 1, 10, 1), (0, 1, 6, 1),
-                    (3, 1, NO_TRANSPORT, 4), (3, 1, NO_TRANSPORT, 4), (18, 2, NO_TRANSPORT, 4), (18, 2, NO_TRANSPORT, 1), (4, 1, NO_TRANSPORT, 4),
-                    (22, 1, NO_TRANSPORT, 3), (22, 1, NO_TRANSPORT, 0), (20, 1, NO_TRANSPORT, 0), (7, 1, NO_TRANSPORT, 0),
-                    (24, 0, NO_TRANSPORT, 5), (26, 0, NO_TRANSPORT, 5), (25, 0, NO_TRANSPORT, 5),
-                    (5, 1, NO_TRANSPORT, 3), (5, 1, NO_TRANSPORT, 1), (28, 1, NO_TRANSPORT, 6), (27, 1, NO_TRANSPORT, 0),
-                    (30, 1, NO_TRANSPORT, 6), (29, 1, NO_TRANSPORT, 6),
+                    (92, 0, NO_TRANSPORT, 1), (11, 1, NO_TRANSPORT, 0), (93, 0, NO_TRANSPORT, 5), (9, 0, NO_TRANSPORT, 5),
+                    (94, 1, 10, 1), (97, 1, 6, 2), (2, 2, NO_TRANSPORT, 2), (1, 1, NO_TRANSPORT, 2), (14, 1, NO_TRANSPORT, 3), (96, 1, NO_TRANSPORT, 3), (0, 1, 98, 1),
+                    (3, 1, NO_TRANSPORT, 4), (18, 2, NO_TRANSPORT, 4), (99, 1, NO_TRANSPORT, 2), (100, 1, NO_TRANSPORT, 4), (17, 1, NO_TRANSPORT, 4),
+                    (101, 1, NO_TRANSPORT, 0), (102, 1, NO_TRANSPORT, 2), (22, 1, NO_TRANSPORT, 3), (7, 1, NO_TRANSPORT, 0),
+                    (24, 0, NO_TRANSPORT, 5), (103, 0, NO_TRANSPORT, 5), (25, 0, NO_TRANSPORT, 5),
+                    (5, 1, NO_TRANSPORT, 3), (28, 1, NO_TRANSPORT, 6), (104, 1, NO_TRANSPORT, 6), (27, 1, NO_TRANSPORT, 0),
+                    (106, 1, NO_TRANSPORT, 6), (29, 1, NO_TRANSPORT, 6),
                 ]));
-                // 6. 12TH VERDICT ARTY (48/50 AP | Precision Counter-Battery & Air Umbrella | 13 Reserve CVs)
+                // 6. 12TH VERDICT ARTY (48/50 AP | Precision Counter-Battery, GMLRS & Patriot Umbrella | 13 Reserve CVs)
                 list.push(Self::build_regiment("12TH VERDICT ARTY", FACTION_AEGIS, &[
                     (8, 1, 10, 1), (11, 1, NO_TRANSPORT, 0), (12, 0, NO_TRANSPORT, 5), (9, 0, NO_TRANSPORT, 0),
-                    (13, 1, 10, 1), (15, 1, NO_TRANSPORT, 3), (15, 1, NO_TRANSPORT, 3), (14, 1, NO_TRANSPORT, 3), (0, 1, 6, 2), (16, 1, 10, 1),
-                    (4, 1, NO_TRANSPORT, 4), (3, 1, NO_TRANSPORT, 4), (17, 1, NO_TRANSPORT, 4), (18, 2, NO_TRANSPORT, 2),
-                    (19, 1, NO_TRANSPORT, 0), (22, 1, NO_TRANSPORT, 0), (22, 1, NO_TRANSPORT, 3), (21, 1, NO_TRANSPORT, 2), (7, 1, NO_TRANSPORT, 0),
-                    (24, 0, NO_TRANSPORT, 5), (26, 0, NO_TRANSPORT, 5), (23, 0, NO_TRANSPORT, 5), (25, 0, NO_TRANSPORT, 2),
-                    (27, 1, NO_TRANSPORT, 0), (28, 1, NO_TRANSPORT, 6), (28, 1, NO_TRANSPORT, 6), (5, 1, NO_TRANSPORT, 3), (27, 1, NO_TRANSPORT, 2),
-                    (30, 1, NO_TRANSPORT, 6),
+                    (13, 1, 10, 1), (94, 1, 10, 1), (95, 1, 6, 1), (15, 1, NO_TRANSPORT, 3), (14, 1, NO_TRANSPORT, 3), (96, 1, NO_TRANSPORT, 3),
+                    (100, 1, NO_TRANSPORT, 4), (3, 1, NO_TRANSPORT, 4), (17, 1, NO_TRANSPORT, 4), (18, 2, NO_TRANSPORT, 2),
+                    (19, 1, NO_TRANSPORT, 0), (101, 1, NO_TRANSPORT, 0), (22, 1, NO_TRANSPORT, 3), (21, 1, NO_TRANSPORT, 2), (7, 1, NO_TRANSPORT, 0),
+                    (24, 0, NO_TRANSPORT, 5), (26, 0, NO_TRANSPORT, 5), (103, 0, NO_TRANSPORT, 5), (23, 0, NO_TRANSPORT, 5),
+                    (27, 1, NO_TRANSPORT, 0), (104, 1, NO_TRANSPORT, 6), (28, 1, NO_TRANSPORT, 6), (5, 1, NO_TRANSPORT, 3),
+                    (105, 1, NO_TRANSPORT, 6), (30, 1, NO_TRANSPORT, 6),
                 ]));
+                // 7. IRON-BREAKER AT (48/50 AP | Anti-Moloch / Anti-BLITZ KE-22 Rail-TD & Phase EMP | 13 CVs)
+                list.push(Self::build_regiment_with_platoons(
+                    "IRON-BREAKER AT",
+                    FACTION_AEGIS,
+                    &[
+                        ("SABOT SPEARHEAD", FORM_WEDGE),
+                        ("STRIKER MECH COY", FORM_LINE),
+                        ("PHASE FLANKERS", FORM_WEDGE),
+                        ("RAIL-TD KILLBOX", FORM_LINE),
+                        ("OPTICS & LASER", FORM_SPREAD),
+                        ("SMOKE & GMLRS", FORM_SPREAD),
+                        ("SEAD & VALKYRIE", FORM_WEDGE),
+                    ],
+                    &[
+                        (92, 0, NO_TRANSPORT, 2), (11, 1, NO_TRANSPORT, 0), (9, 0, NO_TRANSPORT, 0), (12, 0, NO_TRANSPORT, 5),
+                        (14, 1, 10, 3), (2, 2, NO_TRANSPORT, 2), (94, 1, 10, 1), (0, 1, 98, 1), (95, 1, 6, 1), (96, 1, NO_TRANSPORT, 3),
+                        (99, 1, NO_TRANSPORT, 2), (3, 1, NO_TRANSPORT, 4), (100, 1, NO_TRANSPORT, 4), (17, 1, NO_TRANSPORT, 4),
+                        (22, 1, NO_TRANSPORT, 3), (22, 1, NO_TRANSPORT, 3), (19, 1, NO_TRANSPORT, 0), (101, 1, NO_TRANSPORT, 0), (101, 1, NO_TRANSPORT, 0), (20, 1, NO_TRANSPORT, 2),
+                        (25, 0, NO_TRANSPORT, 5), (103, 0, NO_TRANSPORT, 5), (23, 0, NO_TRANSPORT, 5),
+                        (27, 1, NO_TRANSPORT, 0), (104, 1, NO_TRANSPORT, 6), (28, 1, NO_TRANSPORT, 6),
+                        (29, 1, NO_TRANSPORT, 6), (30, 1, NO_TRANSPORT, 6), (106, 1, NO_TRANSPORT, 6),
+                    ],
+                ));
+                // 8. SIEGE-CRACKER TF (50/50 AP | Anti-DEF-DEPTH & FLANK-DENY 4-Arty + Plasma Striker Breach | 13 CVs)
+                list.push(Self::build_regiment_with_platoons(
+                    "SIEGE-CRACKER TF",
+                    FACTION_AEGIS,
+                    &[
+                        ("BREACH ARMOR", FORM_WEDGE),
+                        ("STRIKER ASSAULT", FORM_LINE),
+                        ("PLASMA SAPPERS", FORM_WEDGE),
+                        ("OVERWATCH SCREEN", FORM_LINE),
+                        ("TARGET ACQ REC", FORM_SPREAD),
+                        ("SIEGE BATTERY HQ", FORM_SPREAD),
+                        ("CAS & SEAD WING", FORM_WEDGE),
+                    ],
+                    &[
+                        (92, 0, NO_TRANSPORT, 2), (11, 1, NO_TRANSPORT, 0), (12, 0, NO_TRANSPORT, 5), (9, 0, NO_TRANSPORT, 0),
+                        (97, 1, 98, 2), (0, 1, 98, 1), (16, 1, 6, 1), (94, 1, 10, 1), (14, 1, 10, 3), (96, 1, NO_TRANSPORT, 3),
+                        (100, 1, NO_TRANSPORT, 4), (3, 1, NO_TRANSPORT, 4), (18, 2, NO_TRANSPORT, 4), (99, 1, NO_TRANSPORT, 2),
+                        (19, 1, NO_TRANSPORT, 0), (101, 1, NO_TRANSPORT, 0), (21, 1, NO_TRANSPORT, 2), (102, 1, NO_TRANSPORT, 1), (22, 1, NO_TRANSPORT, 3),
+                        (103, 0, NO_TRANSPORT, 5), (24, 0, NO_TRANSPORT, 5), (26, 0, NO_TRANSPORT, 5), (25, 0, NO_TRANSPORT, 5),
+                        (27, 1, NO_TRANSPORT, 0), (104, 1, NO_TRANSPORT, 6), (28, 1, NO_TRANSPORT, 6), (5, 1, NO_TRANSPORT, 3),
+                        (105, 1, NO_TRANSPORT, 6), (30, 1, NO_TRANSPORT, 6), (106, 1, NO_TRANSPORT, 6),
+                    ],
+                ));
+                // 9. SYLVAN REAPER COY (48/50 AP | Anti-11TH HUSK HORDE & Black Forest Woodland Dominance | 13 CVs)
+                list.push(Self::build_regiment_with_platoons(
+                    "SYLVAN REAPER COY",
+                    FACTION_AEGIS,
+                    &[
+                        ("CANOPY ARMOR", FORM_WEDGE),
+                        ("JAEGER LINE COY", FORM_LINE),
+                        ("PLASMA & CRAWLER", FORM_WEDGE),
+                        ("HMG & ATGM NEST", FORM_LINE),
+                        ("SNIPER HUNTERS", FORM_SPREAD),
+                        ("FOREST MORTARS", FORM_SPREAD),
+                        ("CAS SWEEP WING", FORM_WEDGE),
+                    ],
+                    &[
+                        (92, 0, NO_TRANSPORT, 2), (11, 1, NO_TRANSPORT, 0), (93, 0, NO_TRANSPORT, 5), (9, 0, NO_TRANSPORT, 0),
+                        (94, 1, 10, 1), (94, 1, 10, 1), (95, 1, 6, 1), (97, 1, 98, 2), (15, 1, 10, 3), (14, 1, NO_TRANSPORT, 3), (96, 1, NO_TRANSPORT, 3),
+                        (3, 1, NO_TRANSPORT, 4), (18, 2, NO_TRANSPORT, 4), (99, 1, NO_TRANSPORT, 2), (100, 1, NO_TRANSPORT, 4),
+                        (102, 1, NO_TRANSPORT, 2), (102, 1, NO_TRANSPORT, 0), (19, 1, NO_TRANSPORT, 0), (101, 1, NO_TRANSPORT, 0), (22, 1, NO_TRANSPORT, 3),
+                        (23, 0, NO_TRANSPORT, 5), (24, 0, NO_TRANSPORT, 5), (25, 0, NO_TRANSPORT, 5),
+                        (27, 1, NO_TRANSPORT, 0), (28, 1, NO_TRANSPORT, 6), (104, 1, NO_TRANSPORT, 6),
+                        (105, 1, NO_TRANSPORT, 6), (106, 1, NO_TRANSPORT, 6), (29, 1, NO_TRANSPORT, 6),
+                    ],
+                ));
+                // 10. SKY-SHIELD DENIAL (48/50 AP | Anti-7TH KESTREL AIR 4-Layer IADS + 2x Falcon CAP | 13 CVs)
+                list.push(Self::build_regiment_with_platoons(
+                    "SKY-SHIELD DENIAL",
+                    FACTION_AEGIS,
+                    &[
+                        ("IRON AEGIS MBT", FORM_WEDGE),
+                        ("MECHANIZED GUARD", FORM_LINE),
+                        ("MOBILE FLAK CAV", FORM_WEDGE),
+                        ("MANPADS & EW NET", FORM_LINE),
+                        ("GSR RADAR EYES", FORM_SPREAD),
+                        ("GMLRS & SUPPLY", FORM_SPREAD),
+                        ("PATRIOT & FALCON", FORM_WEDGE),
+                    ],
+                    &[
+                        (92, 0, NO_TRANSPORT, 2), (11, 1, NO_TRANSPORT, 0), (9, 0, NO_TRANSPORT, 0), (12, 0, NO_TRANSPORT, 5),
+                        (96, 1, NO_TRANSPORT, 3), (96, 1, NO_TRANSPORT, 3), (94, 1, 10, 1), (0, 1, 98, 1), (95, 1, 6, 1), (14, 1, 10, 3),
+                        (100, 1, NO_TRANSPORT, 4), (17, 1, NO_TRANSPORT, 4), (99, 1, NO_TRANSPORT, 2), (3, 1, NO_TRANSPORT, 4),
+                        (19, 1, NO_TRANSPORT, 0), (101, 1, NO_TRANSPORT, 0), (101, 1, NO_TRANSPORT, 0), (22, 1, NO_TRANSPORT, 3), (102, 1, NO_TRANSPORT, 2),
+                        (23, 0, NO_TRANSPORT, 5), (103, 0, NO_TRANSPORT, 5),
+                        (104, 1, NO_TRANSPORT, 6), (28, 1, NO_TRANSPORT, 6), (28, 1, NO_TRANSPORT, 3), (27, 1, NO_TRANSPORT, 0), (5, 1, NO_TRANSPORT, 3),
+                        (106, 1, NO_TRANSPORT, 6), (106, 1, NO_TRANSPORT, 6), (30, 1, NO_TRANSPORT, 6),
+                    ],
+                ));
             }
             FACTION_FERRUM => {
-                // 2. 3RD MOLOCH TANKS (48/50 AP | Full 7/7 Armor Tank Fist | 11 Reserve CVs)
+                // 2. 3RD MOLOCH TANKS (48/50 AP | Heavy Armor Fist w/ Terminator BMPT & Arrow-10 | 13 Reserve CVs)
                 list.push(Self::build_regiment("3RD MOLOCH TANKS", FACTION_FERRUM, &[
-                    (32, 1, NO_TRANSPORT, 0), (32, 1, NO_TRANSPORT, 3), (31, 1, NO_TRANSPORT, 6), (34, 0, NO_TRANSPORT, 0), (33, 0, NO_TRANSPORT, 5),
-                    (35, 0, 42, 1), (36, 1, 42, 1), (37, 1, 43, 1), (39, 0, NO_TRANSPORT, 3), (40, 1, 43, 2),
-                    (45, 0, NO_TRANSPORT, 4), (47, 0, NO_TRANSPORT, 4), (48, 0, NO_TRANSPORT, 4),
-                    (50, 1, NO_TRANSPORT, 0), (49, 1, NO_TRANSPORT, 0), (49, 0, NO_TRANSPORT, 3), (49, 0, NO_TRANSPORT, 2), (51, 1, NO_TRANSPORT, 2), (53, 1, NO_TRANSPORT, 3), (52, 1, NO_TRANSPORT, 2),
+                    (32, 1, NO_TRANSPORT, 0), (31, 1, NO_TRANSPORT, 1), (34, 0, NO_TRANSPORT, 0), (107, 0, NO_TRANSPORT, 5),
+                    (112, 1, 42, 1), (37, 1, 43, 1), (39, 0, NO_TRANSPORT, 3), (111, 1, NO_TRANSPORT, 3), (40, 1, 43, 2),
+                    (45, 0, NO_TRANSPORT, 4), (114, 1, NO_TRANSPORT, 4), (48, 0, NO_TRANSPORT, 4),
+                    (50, 1, NO_TRANSPORT, 0), (49, 1, NO_TRANSPORT, 0), (116, 1, NO_TRANSPORT, 2), (115, 1, NO_TRANSPORT, 3), (51, 1, NO_TRANSPORT, 2), (53, 1, NO_TRANSPORT, 3), (52, 1, NO_TRANSPORT, 2),
                     (54, 0, NO_TRANSPORT, 5), (55, 0, NO_TRANSPORT, 5), (57, 0, NO_TRANSPORT, 5),
-                    (58, 0, NO_TRANSPORT, 0), (58, 1, NO_TRANSPORT, 2), (59, 1, NO_TRANSPORT, 6), (60, 0, NO_TRANSPORT, 3),
-                    (61, 1, NO_TRANSPORT, 6),
+                    (58, 0, NO_TRANSPORT, 0), (118, 1, NO_TRANSPORT, 0), (59, 1, NO_TRANSPORT, 6), (60, 0, NO_TRANSPORT, 3),
+                    (119, 1, NO_TRANSPORT, 6), (120, 1, NO_TRANSPORT, 6),
                 ]));
-                // 3. 11TH HUSK HORDE (49/50 AP | Full 8/8 Overseer Human-Wave Swarm | 13 Reserve CVs)
+                // 3. 11TH HUSK HORDE (49/50 AP | Overseer Human-Wave Swarm w/ Commissar Inf-CV & AGS | 13 Reserve CVs)
                 list.push(Self::build_regiment("11TH HUSK HORDE", FACTION_FERRUM, &[
-                    (31, 1, NO_TRANSPORT, 1), (32, 1, NO_TRANSPORT, 0), (33, 0, NO_TRANSPORT, 5), (34, 0, NO_TRANSPORT, 0),
-                    (35, 0, 42, 1), (35, 0, 42, 2), (36, 1, 42, 1), (36, 1, 42, 2), (37, 1, 43, 1), (38, 1, 44, 2), (39, 0, NO_TRANSPORT, 3), (41, 0, 42, 2),
-                    (45, 0, NO_TRANSPORT, 4), (46, 0, NO_TRANSPORT, 4), (47, 0, NO_TRANSPORT, 4),
-                    (49, 0, NO_TRANSPORT, 0), (49, 0, NO_TRANSPORT, 3), (50, 1, NO_TRANSPORT, 0), (52, 1, NO_TRANSPORT, 2), (53, 1, NO_TRANSPORT, 3), (51, 1, NO_TRANSPORT, 0),
-                    (54, 0, NO_TRANSPORT, 5), (54, 0, NO_TRANSPORT, 5), (56, 0, NO_TRANSPORT, 5), (57, 0, NO_TRANSPORT, 5),
-                    (58, 0, NO_TRANSPORT, 0), (59, 1, NO_TRANSPORT, 6), (60, 0, NO_TRANSPORT, 3),
-                    (61, 1, NO_TRANSPORT, 6),
+                    (108, 1, 42, 1), (32, 1, NO_TRANSPORT, 0), (33, 0, NO_TRANSPORT, 5), (34, 0, NO_TRANSPORT, 0),
+                    (35, 0, 42, 1), (36, 1, 42, 1), (112, 0, 42, 2), (110, 1, NO_TRANSPORT, 3), (37, 1, 43, 1), (38, 1, 44, 2), (39, 0, NO_TRANSPORT, 3), (111, 1, NO_TRANSPORT, 3),
+                    (45, 0, NO_TRANSPORT, 4), (113, 2, NO_TRANSPORT, 4), (47, 0, NO_TRANSPORT, 4),
+                    (49, 0, NO_TRANSPORT, 0), (50, 1, NO_TRANSPORT, 0), (116, 1, NO_TRANSPORT, 2), (52, 1, NO_TRANSPORT, 2), (115, 1, NO_TRANSPORT, 3), (51, 1, NO_TRANSPORT, 0),
+                    (54, 0, NO_TRANSPORT, 5), (56, 0, NO_TRANSPORT, 5), (57, 0, NO_TRANSPORT, 5), (55, 0, NO_TRANSPORT, 5),
+                    (58, 0, NO_TRANSPORT, 0), (118, 1, NO_TRANSPORT, 6), (59, 1, NO_TRANSPORT, 6),
+                    (121, 1, NO_TRANSPORT, 6),
                 ]));
-                // 4. 5TH MOLE SIEGE (49/50 AP | Subterranean Drill & Thermobaric Breach | 13 Reserve CVs)
+                // 4. 5TH MOLE SIEGE (49/50 AP | Subterranean Drill, BMPT & 203mm Colossus Breach | 13 Reserve CVs)
                 list.push(Self::build_regiment("5TH MOLE SIEGE", FACTION_FERRUM, &[
-                    (31, 1, NO_TRANSPORT, 1), (31, 1, NO_TRANSPORT, 6), (32, 1, NO_TRANSPORT, 0), (33, 0, NO_TRANSPORT, 5), (34, 0, NO_TRANSPORT, 0),
-                    (38, 1, 44, 2), (38, 1, 44, 2), (40, 1, 43, 1), (40, 1, 43, 2), (37, 1, 43, 1), (41, 0, 42, 1), (39, 0, NO_TRANSPORT, 3),
-                    (46, 0, NO_TRANSPORT, 4), (48, 0, NO_TRANSPORT, 4), (45, 0, NO_TRANSPORT, 4),
-                    (51, 1, NO_TRANSPORT, 0), (52, 1, NO_TRANSPORT, 2), (52, 1, NO_TRANSPORT, 0), (50, 1, NO_TRANSPORT, 0), (49, 1, NO_TRANSPORT, 3), (53, 1, NO_TRANSPORT, 3),
-                    (57, 0, NO_TRANSPORT, 5), (56, 0, NO_TRANSPORT, 5), (54, 0, NO_TRANSPORT, 5), (55, 0, NO_TRANSPORT, 5),
-                    (58, 0, NO_TRANSPORT, 0), (59, 1, NO_TRANSPORT, 6), (60, 0, NO_TRANSPORT, 3),
-                    (61, 1, NO_TRANSPORT, 6),
+                    (108, 1, 44, 1), (32, 1, NO_TRANSPORT, 0), (107, 0, NO_TRANSPORT, 5), (34, 0, NO_TRANSPORT, 0),
+                    (38, 1, 44, 2), (40, 1, 43, 1), (109, 1, NO_TRANSPORT, 2), (37, 1, 43, 1), (41, 0, 42, 1), (110, 1, NO_TRANSPORT, 3), (39, 0, NO_TRANSPORT, 3),
+                    (113, 2, NO_TRANSPORT, 4), (48, 0, NO_TRANSPORT, 4), (45, 0, NO_TRANSPORT, 4),
+                    (51, 1, NO_TRANSPORT, 0), (116, 1, NO_TRANSPORT, 2), (52, 1, NO_TRANSPORT, 2), (50, 1, NO_TRANSPORT, 0), (49, 1, NO_TRANSPORT, 3), (115, 1, NO_TRANSPORT, 3),
+                    (57, 0, NO_TRANSPORT, 5), (117, 0, NO_TRANSPORT, 5), (54, 0, NO_TRANSPORT, 5), (55, 0, NO_TRANSPORT, 5),
+                    (58, 0, NO_TRANSPORT, 0), (118, 1, NO_TRANSPORT, 6), (59, 1, NO_TRANSPORT, 6),
+                    (61, 1, NO_TRANSPORT, 6), (120, 1, NO_TRANSPORT, 6),
                 ]));
-                // 5. 88TH FOUNDRY ARTY (50/50 AP | Full 6/6 Rocket & Howitzer Barrage | 13 Reserve CVs)
+                // 5. 88TH FOUNDRY ARTY (49/50 AP | Full 203mm Pion + MLRS + Smelter Depot Barrage | 13 Reserve CVs)
                 list.push(Self::build_regiment("88TH FOUNDRY ARTY", FACTION_FERRUM, &[
-                    (31, 1, NO_TRANSPORT, 1), (31, 1, NO_TRANSPORT, 6), (32, 1, NO_TRANSPORT, 0), (33, 0, NO_TRANSPORT, 5), (33, 0, NO_TRANSPORT, 5),
-                    (35, 0, 42, 1), (36, 1, 42, 1), (39, 0, NO_TRANSPORT, 3), (39, 0, NO_TRANSPORT, 3), (37, 1, 43, 2), (41, 0, NO_TRANSPORT, 1),
-                    (46, 0, NO_TRANSPORT, 4), (46, 0, NO_TRANSPORT, 4), (45, 0, NO_TRANSPORT, 4),
-                    (53, 1, NO_TRANSPORT, 3), (53, 1, NO_TRANSPORT, 0), (49, 0, NO_TRANSPORT, 0), (50, 1, NO_TRANSPORT, 0),
-                    (56, 0, NO_TRANSPORT, 5), (57, 0, NO_TRANSPORT, 5), (55, 0, NO_TRANSPORT, 5), (55, 0, NO_TRANSPORT, 2), (54, 0, NO_TRANSPORT, 2), (54, 0, NO_TRANSPORT, 2),
-                    (59, 1, NO_TRANSPORT, 6), (59, 1, NO_TRANSPORT, 6), (58, 0, NO_TRANSPORT, 0), (60, 0, NO_TRANSPORT, 3),
-                    (61, 1, NO_TRANSPORT, 6),
+                    (31, 1, NO_TRANSPORT, 1), (32, 1, NO_TRANSPORT, 0), (107, 0, NO_TRANSPORT, 5), (33, 0, NO_TRANSPORT, 5),
+                    (112, 1, 42, 1), (110, 1, NO_TRANSPORT, 3), (39, 0, NO_TRANSPORT, 3), (111, 1, NO_TRANSPORT, 3), (37, 1, 43, 2), (109, 1, NO_TRANSPORT, 2),
+                    (46, 0, NO_TRANSPORT, 4), (113, 2, NO_TRANSPORT, 4), (45, 0, NO_TRANSPORT, 4),
+                    (115, 1, NO_TRANSPORT, 3), (53, 1, NO_TRANSPORT, 0), (49, 0, NO_TRANSPORT, 0), (50, 1, NO_TRANSPORT, 0),
+                    (117, 0, NO_TRANSPORT, 5), (56, 0, NO_TRANSPORT, 5), (57, 0, NO_TRANSPORT, 5), (55, 0, NO_TRANSPORT, 5), (54, 0, NO_TRANSPORT, 2),
+                    (59, 1, NO_TRANSPORT, 6), (118, 1, NO_TRANSPORT, 6), (58, 0, NO_TRANSPORT, 0), (60, 0, NO_TRANSPORT, 3),
+                    (120, 1, NO_TRANSPORT, 6), (121, 1, NO_TRANSPORT, 6),
                 ]));
-                // 6. 24TH JACKAL RAID (48/50 AP | Motorized Flank & Double Wasp Gunships | 13 Reserve CVs)
+                // 6. 24TH JACKAL RAID (49/50 AP | Forward VDV, Caiman Amphib & Full VTOL Wing | 13 Reserve CVs)
                 list.push(Self::build_regiment("24TH JACKAL RAID", FACTION_FERRUM, &[
-                    (31, 1, NO_TRANSPORT, 1), (31, 1, NO_TRANSPORT, 6), (32, 1, NO_TRANSPORT, 0), (33, 0, NO_TRANSPORT, 5), (34, 0, NO_TRANSPORT, 0),
-                    (37, 1, 43, 1), (37, 1, 43, 2), (38, 1, 44, 2), (40, 1, 43, 1), (39, 0, NO_TRANSPORT, 3), (35, 0, 42, 1),
-                    (47, 0, NO_TRANSPORT, 4), (47, 0, NO_TRANSPORT, 2), (45, 0, NO_TRANSPORT, 4), (48, 0, NO_TRANSPORT, 4),
-                    (49, 1, NO_TRANSPORT, 0), (49, 0, NO_TRANSPORT, 0), (52, 1, NO_TRANSPORT, 2), (53, 1, NO_TRANSPORT, 3), (50, 1, NO_TRANSPORT, 0),
+                    (31, 1, NO_TRANSPORT, 1), (32, 1, NO_TRANSPORT, 0), (33, 0, NO_TRANSPORT, 5), (34, 0, NO_TRANSPORT, 0),
+                    (109, 1, NO_TRANSPORT, 2), (37, 1, 43, 1), (38, 1, 44, 2), (112, 1, 42, 1), (39, 0, NO_TRANSPORT, 3), (111, 1, NO_TRANSPORT, 3),
+                    (47, 0, NO_TRANSPORT, 4), (114, 1, NO_TRANSPORT, 2), (113, 2, NO_TRANSPORT, 4), (45, 0, NO_TRANSPORT, 4),
+                    (49, 1, NO_TRANSPORT, 0), (115, 1, NO_TRANSPORT, 3), (116, 1, NO_TRANSPORT, 2), (50, 1, NO_TRANSPORT, 0), (52, 1, NO_TRANSPORT, 2),
                     (54, 0, NO_TRANSPORT, 5), (55, 0, NO_TRANSPORT, 5), (56, 0, NO_TRANSPORT, 5),
-                    (58, 0, NO_TRANSPORT, 0), (59, 1, NO_TRANSPORT, 6), (60, 0, NO_TRANSPORT, 3),
-                    (61, 1, NO_TRANSPORT, 6), (61, 1, NO_TRANSPORT, 6),
+                    (58, 0, NO_TRANSPORT, 0), (118, 1, NO_TRANSPORT, 6), (59, 1, NO_TRANSPORT, 6),
+                    (61, 1, NO_TRANSPORT, 6), (119, 1, NO_TRANSPORT, 6), (121, 1, NO_TRANSPORT, 6),
                 ]));
+                // 7. IRON-SPEAR ANTI-ARMOR (50/50 AP | Anti-1ST PALADIN & Gorgon 415px Shturm + Anvil KE-21 | 13 CVs)
+                list.push(Self::build_regiment_with_platoons(
+                    "IRON-SPEAR ANTI-ARMOR",
+                    FACTION_FERRUM,
+                    &[
+                        ("ANVIL SABOT FIST", FORM_WEDGE),
+                        ("BOAR-IFV RIFLES", FORM_LINE),
+                        ("VDV & BMPT BREACH", FORM_WEDGE),
+                        ("SHTURM ATGM WALL", FORM_LINE),
+                        ("SEISMIC RECON", FORM_SPREAD),
+                        ("COLOSSUS & DEPOT", FORM_SPREAD),
+                        ("SHARK & SEAD WING", FORM_WEDGE),
+                    ],
+                    &[
+                        (32, 1, NO_TRANSPORT, 0), (108, 1, 42, 1), (34, 0, NO_TRANSPORT, 0), (107, 0, NO_TRANSPORT, 5),
+                        (39, 0, 43, 3), (109, 1, NO_TRANSPORT, 2), (112, 1, 42, 1), (37, 1, 43, 1), (111, 1, NO_TRANSPORT, 3), (38, 1, 44, 2),
+                        (48, 0, NO_TRANSPORT, 4), (114, 1, NO_TRANSPORT, 2), (45, 0, NO_TRANSPORT, 4),
+                        (115, 1, NO_TRANSPORT, 3), (115, 1, NO_TRANSPORT, 3), (53, 1, NO_TRANSPORT, 0), (53, 1, NO_TRANSPORT, 0), (50, 1, NO_TRANSPORT, 0), (49, 1, NO_TRANSPORT, 0), (116, 1, NO_TRANSPORT, 2),
+                        (54, 0, NO_TRANSPORT, 5), (55, 0, NO_TRANSPORT, 5), (117, 0, NO_TRANSPORT, 5),
+                        (58, 0, NO_TRANSPORT, 0), (118, 1, NO_TRANSPORT, 6), (59, 1, NO_TRANSPORT, 6), (60, 0, NO_TRANSPORT, 3),
+                        (119, 1, NO_TRANSPORT, 6), (120, 1, NO_TRANSPORT, 6),
+                    ],
+                ));
+                // 8. FORGE-BREAKER SIEGE (49/50 AP | Anti-DEF-DEPTH & FLANK-DENY 5-Arty + Mole/BMPT Breach | 13 CVs)
+                list.push(Self::build_regiment_with_platoons(
+                    "FORGE-BREAKER SIEGE",
+                    FACTION_FERRUM,
+                    &[
+                        ("MOLOCH & GOLIATH", FORM_WEDGE),
+                        ("IRON-GUARD LINE", FORM_LINE),
+                        ("MOLE & BMPT BREACH", FORM_WEDGE),
+                        ("AGS & ATGM GUARD", FORM_LINE),
+                        ("SPETSNAZ SPOTTERS", FORM_SPREAD),
+                        ("203MM SIEGE TRAIN", FORM_SPREAD),
+                        ("SEAD & WASP CAS", FORM_WEDGE),
+                    ],
+                    &[
+                        (108, 1, 44, 1), (32, 1, NO_TRANSPORT, 0), (107, 0, NO_TRANSPORT, 5), (33, 0, NO_TRANSPORT, 5),
+                        (38, 1, 44, 2), (112, 1, 42, 1), (37, 1, 43, 1), (110, 1, 42, 3), (39, 0, NO_TRANSPORT, 3), (111, 1, NO_TRANSPORT, 3),
+                        (113, 2, NO_TRANSPORT, 4), (46, 0, NO_TRANSPORT, 4), (45, 0, NO_TRANSPORT, 4),
+                        (50, 1, NO_TRANSPORT, 0), (51, 1, NO_TRANSPORT, 0), (116, 1, NO_TRANSPORT, 2), (52, 1, NO_TRANSPORT, 2), (49, 1, NO_TRANSPORT, 0), (115, 1, NO_TRANSPORT, 3),
+                        (117, 0, NO_TRANSPORT, 5), (56, 0, NO_TRANSPORT, 5), (57, 0, NO_TRANSPORT, 5), (55, 0, NO_TRANSPORT, 5), (54, 0, NO_TRANSPORT, 5),
+                        (58, 0, NO_TRANSPORT, 0), (118, 1, NO_TRANSPORT, 6), (59, 1, NO_TRANSPORT, 6),
+                        (120, 1, NO_TRANSPORT, 6), (61, 1, NO_TRANSPORT, 6),
+                    ],
+                ));
+                // 9. SKY-IRON FLAK WALL (48/50 AP | Anti-7TH KESTREL AIR 5-Card IADS + 2x Sting + 2x BMPT | 13 CVs)
+                list.push(Self::build_regiment_with_platoons(
+                    "SKY-IRON FLAK WALL",
+                    FACTION_FERRUM,
+                    &[
+                        ("MOLOCH & FLAK FIST", FORM_WEDGE),
+                        ("IRON-GUARD SCREEN", FORM_LINE),
+                        ("BMPT SKY-BRAWL", FORM_WEDGE),
+                        ("MANPADS & SHTURM", FORM_LINE),
+                        ("HOUND GSR EYES", FORM_SPREAD),
+                        ("203MM COUNTER-BATT", FORM_SPREAD),
+                        ("PIKE & ARROW SAM", FORM_WEDGE),
+                    ],
+                    &[
+                        (32, 1, NO_TRANSPORT, 0), (108, 1, 42, 1), (34, 0, NO_TRANSPORT, 0), (107, 0, NO_TRANSPORT, 5),
+                        (111, 1, NO_TRANSPORT, 3), (111, 1, NO_TRANSPORT, 3), (112, 1, 42, 1), (37, 1, 43, 1), (109, 1, NO_TRANSPORT, 2), (39, 0, 42, 3),
+                        (48, 0, NO_TRANSPORT, 4), (114, 1, NO_TRANSPORT, 2), (45, 0, NO_TRANSPORT, 4),
+                        (116, 1, NO_TRANSPORT, 2), (116, 1, NO_TRANSPORT, 0), (50, 1, NO_TRANSPORT, 0), (49, 1, NO_TRANSPORT, 0), (115, 1, NO_TRANSPORT, 3), (53, 1, NO_TRANSPORT, 3),
+                        (54, 0, NO_TRANSPORT, 5), (117, 0, NO_TRANSPORT, 5),
+                        (59, 1, NO_TRANSPORT, 6), (118, 1, NO_TRANSPORT, 6), (118, 1, NO_TRANSPORT, 0), (58, 0, NO_TRANSPORT, 0), (60, 0, NO_TRANSPORT, 3),
+                        (120, 1, NO_TRANSPORT, 6), (121, 1, NO_TRANSPORT, 6),
+                    ],
+                ));
+                // 10. VDV STORM SPEARHEAD (48/50 AP | Anti-FLANK-DENY & VELVET NULL T=0 VDV + 7-Armor Blitz | 13 CVs)
+                list.push(Self::build_regiment_with_platoons(
+                    "VDV STORM SPEARHEAD",
+                    FACTION_FERRUM,
+                    &[
+                        ("MOLOCH & BMPT FIST", FORM_WEDGE),
+                        ("COMMISSAR MECH", FORM_LINE),
+                        ("DESANT VDV ASSAULT", FORM_WEDGE),
+                        ("ATGM & MANPADS", FORM_LINE),
+                        ("SPETSNAZ & PT-76", FORM_SPREAD),
+                        ("TOS & MORTAR HQ", FORM_SPREAD),
+                        ("HORNET & SHARK AIR", FORM_WEDGE),
+                    ],
+                    &[
+                        (108, 1, 42, 1), (32, 1, NO_TRANSPORT, 0), (33, 0, NO_TRANSPORT, 5), (34, 0, NO_TRANSPORT, 0),
+                        (109, 1, NO_TRANSPORT, 2), (109, 1, NO_TRANSPORT, 2), (38, 1, 44, 2), (37, 1, 43, 1), (112, 1, 42, 1), (39, 0, 42, 3), (111, 1, NO_TRANSPORT, 3),
+                        (113, 2, NO_TRANSPORT, 4), (114, 1, NO_TRANSPORT, 2), (47, 0, NO_TRANSPORT, 4),
+                        (50, 1, NO_TRANSPORT, 0), (49, 1, NO_TRANSPORT, 0), (49, 1, NO_TRANSPORT, 0), (116, 1, NO_TRANSPORT, 0), (52, 1, NO_TRANSPORT, 2), (115, 1, NO_TRANSPORT, 3), (53, 1, NO_TRANSPORT, 3),
+                        (54, 0, NO_TRANSPORT, 5), (57, 0, NO_TRANSPORT, 5),
+                        (118, 1, NO_TRANSPORT, 6), (58, 0, NO_TRANSPORT, 0), (59, 1, NO_TRANSPORT, 6),
+                        (121, 1, NO_TRANSPORT, 6), (119, 1, NO_TRANSPORT, 6),
+                    ],
+                ));
             }
             _ => {
-                // 2. APEX NIGHTJAR AIR (48/50 AP | Full 5/5 Air Wing & Jump Raiders | 13 Reserve CVs)
+                // 2. APEX NIGHTJAR AIR (48/50 AP | Full 5/5 Air Wing w/ Fang-Mounted Veil CV, Raven & Gorgon | 13 Reserve CVs)
                 list.push(Self::build_regiment("APEX NIGHTJAR AIR", FACTION_CHIMERA, &[
-                    (62, 1, NO_TRANSPORT, 1), (62, 1, NO_TRANSPORT, 5), (63, 1, NO_TRANSPORT, 0), (65, 0, NO_TRANSPORT, 6), (64, 0, NO_TRANSPORT, 5),
-                    (71, 1, NO_TRANSPORT, 2), (71, 1, NO_TRANSPORT, 2), (68, 2, NO_TRANSPORT, 2), (66, 1, 73, 1), (69, 1, 74, 1), (70, 1, NO_TRANSPORT, 3), (67, 1, 73, 1),
-                    (75, 1, NO_TRANSPORT, 4), (75, 1, NO_TRANSPORT, 4), (76, 2, NO_TRANSPORT, 4), (77, 1, NO_TRANSPORT, 4), (78, 2, NO_TRANSPORT, 2),
-                    (81, 1, NO_TRANSPORT, 0), (80, 1, NO_TRANSPORT, 0), (79, 1, NO_TRANSPORT, 0),
-                    (83, 0, NO_TRANSPORT, 5), (85, 0, NO_TRANSPORT, 5),
-                    (86, 1, NO_TRANSPORT, 3), (87, 1, NO_TRANSPORT, 0), (88, 1, NO_TRANSPORT, 3),
-                    (89, 1, NO_TRANSPORT, 6), (89, 1, NO_TRANSPORT, 6), (90, 1, NO_TRANSPORT, 6), (90, 1, NO_TRANSPORT, 6), (91, 1, NO_TRANSPORT, 6),
+                    (122, 1, 73, 1), (63, 1, NO_TRANSPORT, 0), (65, 0, NO_TRANSPORT, 6), (64, 0, NO_TRANSPORT, 5),
+                    (71, 1, NO_TRANSPORT, 2), (68, 2, NO_TRANSPORT, 2), (66, 1, 73, 1), (124, 1, 128, 1), (126, 1, 73, 3), (127, 1, NO_TRANSPORT, 3), (70, 1, 73, 3), (67, 1, 73, 1),
+                    (75, 1, NO_TRANSPORT, 4), (130, 1, NO_TRANSPORT, 4), (76, 2, NO_TRANSPORT, 4), (129, 1, NO_TRANSPORT, 2), (78, 2, NO_TRANSPORT, 2),
+                    (131, 1, NO_TRANSPORT, 0), (132, 1, NO_TRANSPORT, 0), (79, 1, NO_TRANSPORT, 0),
+                    (83, 0, NO_TRANSPORT, 5), (133, 0, NO_TRANSPORT, 5),
+                    (86, 1, NO_TRANSPORT, 3), (87, 1, NO_TRANSPORT, 0), (134, 1, NO_TRANSPORT, 6),
+                    (89, 1, NO_TRANSPORT, 6), (135, 1, NO_TRANSPORT, 6), (136, 1, NO_TRANSPORT, 6), (90, 1, NO_TRANSPORT, 6), (91, 1, NO_TRANSPORT, 6),
                 ]));
-                // 3. WIDOW HUNTER CELL (49/50 AP | Full 6/6 Stealth Recon & CV-Assassin Ambush | 13 Reserve CVs)
+                // 3. WIDOW HUNTER CELL (49/50 AP | Stealth Recon, Fang-Mounted Veil CV, Kraken & Lynx Ambush | 13 Reserve CVs)
                 list.push(Self::build_regiment("WIDOW HUNTER CELL", FACTION_CHIMERA, &[
-                    (62, 1, NO_TRANSPORT, 1), (62, 1, NO_TRANSPORT, 5), (63, 1, NO_TRANSPORT, 0), (64, 0, NO_TRANSPORT, 5), (65, 0, NO_TRANSPORT, 6),
-                    (68, 2, NO_TRANSPORT, 2), (68, 2, NO_TRANSPORT, 2), (70, 1, NO_TRANSPORT, 3), (70, 1, NO_TRANSPORT, 3), (72, 1, NO_TRANSPORT, 3), (66, 1, 73, 1), (71, 1, NO_TRANSPORT, 2),
-                    (76, 2, NO_TRANSPORT, 4), (76, 2, NO_TRANSPORT, 4), (78, 2, NO_TRANSPORT, 2), (78, 2, NO_TRANSPORT, 4), (75, 1, NO_TRANSPORT, 4), (77, 1, NO_TRANSPORT, 1),
-                    (79, 1, NO_TRANSPORT, 0), (79, 1, NO_TRANSPORT, 0), (80, 1, NO_TRANSPORT, 0),
-                    (83, 0, NO_TRANSPORT, 5), (84, 0, NO_TRANSPORT, 5),
-                    (86, 1, NO_TRANSPORT, 3), (86, 1, NO_TRANSPORT, 1), (87, 1, NO_TRANSPORT, 0), (88, 1, NO_TRANSPORT, 1),
-                    (89, 1, NO_TRANSPORT, 6), (91, 1, NO_TRANSPORT, 6), (90, 1, NO_TRANSPORT, 6),
+                    (122, 1, 73, 1), (63, 1, NO_TRANSPORT, 0), (64, 0, NO_TRANSPORT, 5), (65, 0, NO_TRANSPORT, 6),
+                    (68, 2, NO_TRANSPORT, 2), (126, 1, 73, 3), (70, 1, 73, 3), (125, 1, 73, 3), (127, 1, NO_TRANSPORT, 3), (124, 1, 128, 1), (66, 1, 73, 1), (71, 1, NO_TRANSPORT, 2),
+                    (76, 2, NO_TRANSPORT, 4), (78, 2, NO_TRANSPORT, 2), (130, 1, NO_TRANSPORT, 4), (129, 1, NO_TRANSPORT, 2), (75, 1, NO_TRANSPORT, 4), (77, 1, NO_TRANSPORT, 1),
+                    (79, 1, NO_TRANSPORT, 0), (131, 1, NO_TRANSPORT, 0), (132, 1, NO_TRANSPORT, 0),
+                    (83, 0, NO_TRANSPORT, 5), (133, 0, NO_TRANSPORT, 5),
+                    (86, 1, NO_TRANSPORT, 3), (134, 1, NO_TRANSPORT, 6), (87, 1, NO_TRANSPORT, 0), (88, 1, NO_TRANSPORT, 1),
+                    (89, 1, NO_TRANSPORT, 6), (135, 1, NO_TRANSPORT, 6), (91, 1, NO_TRANSPORT, 6),
                 ]));
-                // 4. MANTIS WALKERS (49/50 AP | Heavy Spider-Walker & Laser AA Pack | 11 Reserve CVs)
+                // 4. MANTIS WALKERS (49/50 AP | Heavy Gorgon + Mantis-Prime Walker & Medusa Pack | 13 Reserve CVs)
                 list.push(Self::build_regiment("MANTIS WALKERS", FACTION_CHIMERA, &[
-                    (63, 1, NO_TRANSPORT, 0), (63, 1, NO_TRANSPORT, 1), (62, 1, NO_TRANSPORT, 5), (64, 0, NO_TRANSPORT, 0), (65, 0, NO_TRANSPORT, 6),
-                    (66, 1, 74, 1), (69, 1, 74, 1), (67, 1, 73, 1), (68, 2, NO_TRANSPORT, 2), (70, 1, NO_TRANSPORT, 3), (71, 1, NO_TRANSPORT, 2),
-                    (77, 1, NO_TRANSPORT, 4), (77, 1, NO_TRANSPORT, 2), (75, 1, NO_TRANSPORT, 4), (76, 2, NO_TRANSPORT, 4),
-                    (80, 1, NO_TRANSPORT, 0), (80, 1, NO_TRANSPORT, 2), (79, 1, NO_TRANSPORT, 0), (81, 1, NO_TRANSPORT, 3),
-                    (83, 0, NO_TRANSPORT, 5), (84, 0, NO_TRANSPORT, 5), (85, 0, NO_TRANSPORT, 5),
-                    (87, 1, NO_TRANSPORT, 0), (87, 1, NO_TRANSPORT, 2), (86, 1, NO_TRANSPORT, 3), (88, 1, NO_TRANSPORT, 3),
-                    (89, 1, NO_TRANSPORT, 6), (90, 1, NO_TRANSPORT, 6), (91, 1, NO_TRANSPORT, 6),
+                    (63, 1, NO_TRANSPORT, 0), (62, 1, NO_TRANSPORT, 1), (123, 0, NO_TRANSPORT, 5), (64, 0, NO_TRANSPORT, 0),
+                    (124, 1, 128, 1), (66, 1, 74, 1), (69, 1, 74, 1), (126, 1, 73, 3), (68, 2, NO_TRANSPORT, 2), (70, 1, 73, 3), (71, 1, NO_TRANSPORT, 2),
+                    (77, 1, NO_TRANSPORT, 4), (130, 1, NO_TRANSPORT, 4), (75, 1, NO_TRANSPORT, 4), (76, 2, NO_TRANSPORT, 4),
+                    (131, 1, NO_TRANSPORT, 0), (80, 1, NO_TRANSPORT, 0), (79, 1, NO_TRANSPORT, 0), (132, 1, NO_TRANSPORT, 2),
+                    (83, 0, NO_TRANSPORT, 5), (133, 0, NO_TRANSPORT, 5), (84, 0, NO_TRANSPORT, 5),
+                    (87, 1, NO_TRANSPORT, 0), (134, 1, NO_TRANSPORT, 6), (86, 1, NO_TRANSPORT, 3), (88, 1, NO_TRANSPORT, 3),
+                    (89, 1, NO_TRANSPORT, 6), (136, 1, NO_TRANSPORT, 6), (91, 1, NO_TRANSPORT, 6),
                 ]));
-                // 5. BANSHEE TERROR (48/50 AP | Full 4/4 Toxin/Panic Arty & Psy-Warfare | 13 Reserve CVs)
+                // 5. BANSHEE TERROR (49/50 AP | Carapace-Mounted Veil CV, Reaper 155mm SPH, Gorgon & Serpent | 13 Reserve CVs)
                 list.push(Self::build_regiment("BANSHEE TERROR", FACTION_CHIMERA, &[
-                    (62, 1, NO_TRANSPORT, 1), (63, 1, NO_TRANSPORT, 0), (64, 0, NO_TRANSPORT, 5), (65, 0, NO_TRANSPORT, 6),
-                    (67, 1, 73, 1), (67, 1, 73, 2), (69, 1, 74, 1), (69, 1, 74, 2), (72, 1, NO_TRANSPORT, 3), (70, 1, NO_TRANSPORT, 3), (66, 1, 73, 1), (71, 1, NO_TRANSPORT, 2),
-                    (75, 1, NO_TRANSPORT, 4), (76, 2, NO_TRANSPORT, 4), (78, 2, NO_TRANSPORT, 2), (77, 1, NO_TRANSPORT, 4),
-                    (82, 1, NO_TRANSPORT, 2), (79, 1, NO_TRANSPORT, 0), (80, 1, NO_TRANSPORT, 0),
-                    (84, 0, NO_TRANSPORT, 5), (85, 0, NO_TRANSPORT, 5), (83, 0, NO_TRANSPORT, 5), (83, 0, NO_TRANSPORT, 2),
-                    (88, 1, NO_TRANSPORT, 3), (87, 1, NO_TRANSPORT, 0), (86, 1, NO_TRANSPORT, 6),
-                    (90, 1, NO_TRANSPORT, 6), (91, 1, NO_TRANSPORT, 6), (89, 1, NO_TRANSPORT, 6),
+                    (122, 1, 128, 1), (63, 1, NO_TRANSPORT, 0), (123, 0, NO_TRANSPORT, 5), (65, 0, NO_TRANSPORT, 6),
+                    (67, 1, 128, 1), (69, 1, 74, 1), (124, 1, 128, 1), (125, 1, 73, 3), (126, 1, 73, 3), (70, 1, 73, 3), (66, 1, 73, 1), (71, 1, NO_TRANSPORT, 2),
+                    (130, 1, NO_TRANSPORT, 4), (76, 2, NO_TRANSPORT, 4), (78, 2, NO_TRANSPORT, 2), (77, 1, NO_TRANSPORT, 4),
+                    (131, 1, NO_TRANSPORT, 0), (82, 1, NO_TRANSPORT, 2), (79, 1, NO_TRANSPORT, 0),
+                    (133, 0, NO_TRANSPORT, 5), (84, 0, NO_TRANSPORT, 5), (85, 0, NO_TRANSPORT, 5), (83, 0, NO_TRANSPORT, 5),
+                    (88, 1, NO_TRANSPORT, 3), (87, 1, NO_TRANSPORT, 0), (134, 1, NO_TRANSPORT, 6),
+                    (136, 1, NO_TRANSPORT, 6), (90, 1, NO_TRANSPORT, 6), (89, 1, NO_TRANSPORT, 6),
                 ]));
-                // 6. SHADE HOVER BLITZ (50/50 AP | High-Speed Hover-IFV & Scorpion Blitz | 13 Reserve CVs)
+                // 6. SHADE HOVER BLITZ (50/50 AP | High-Speed Hydra Hover-MBT, Lynx & Carapace Blitz | 13 Reserve CVs)
                 list.push(Self::build_regiment("SHADE HOVER BLITZ", FACTION_CHIMERA, &[
                     (62, 1, NO_TRANSPORT, 1), (63, 1, NO_TRANSPORT, 0), (64, 0, NO_TRANSPORT, 5), (65, 0, NO_TRANSPORT, 6),
-                    (66, 1, 74, 1), (66, 1, 74, 2), (72, 1, 74, 1), (69, 1, 74, 1), (67, 1, 73, 1), (71, 1, NO_TRANSPORT, 2), (70, 1, NO_TRANSPORT, 3), (68, 2, NO_TRANSPORT, 2),
-                    (75, 1, NO_TRANSPORT, 4), (76, 2, NO_TRANSPORT, 4), (77, 1, NO_TRANSPORT, 4), (78, 2, NO_TRANSPORT, 2), (75, 1, NO_TRANSPORT, 6),
-                    (81, 1, NO_TRANSPORT, 0), (81, 1, NO_TRANSPORT, 0), (80, 1, NO_TRANSPORT, 0), (82, 1, NO_TRANSPORT, 3),
-                    (83, 0, NO_TRANSPORT, 5), (85, 0, NO_TRANSPORT, 5),
-                    (87, 1, NO_TRANSPORT, 0), (86, 1, NO_TRANSPORT, 3), (88, 1, NO_TRANSPORT, 3),
-                    (89, 1, NO_TRANSPORT, 6), (90, 1, NO_TRANSPORT, 6), (90, 1, NO_TRANSPORT, 6), (91, 1, NO_TRANSPORT, 6),
+                    (66, 1, 74, 1), (124, 1, 128, 1), (72, 1, 74, 1), (69, 1, 74, 1), (67, 1, 73, 1), (71, 1, NO_TRANSPORT, 2), (126, 1, 73, 3), (68, 2, NO_TRANSPORT, 2),
+                    (129, 1, NO_TRANSPORT, 2), (75, 1, NO_TRANSPORT, 4), (76, 2, NO_TRANSPORT, 4), (77, 1, NO_TRANSPORT, 4), (78, 2, NO_TRANSPORT, 2),
+                    (132, 1, NO_TRANSPORT, 0), (81, 1, NO_TRANSPORT, 0), (131, 1, NO_TRANSPORT, 0), (80, 1, NO_TRANSPORT, 2),
+                    (83, 0, NO_TRANSPORT, 5), (133, 0, NO_TRANSPORT, 5),
+                    (87, 1, NO_TRANSPORT, 0), (134, 1, NO_TRANSPORT, 6), (86, 1, NO_TRANSPORT, 3),
+                    (89, 1, NO_TRANSPORT, 6), (135, 1, NO_TRANSPORT, 6), (136, 1, NO_TRANSPORT, 6), (91, 1, NO_TRANSPORT, 6),
                 ]));
+                // 7. KRAKEN TANK-KILLERS (49/50 AP | Anti-3RD MOLOCH & 1ST PALADIN ERA-Piercing KE-20/23 Pack | 13 CVs)
+                list.push(Self::build_regiment_with_platoons(
+                    "KRAKEN TANK-KILLERS",
+                    FACTION_CHIMERA,
+                    &[
+                        ("GORGON & STALKER", FORM_WEDGE),
+                        ("CHITIN CARAPACE", FORM_LINE),
+                        ("KRAKEN FANG RAID", FORM_WEDGE),
+                        ("ERA-BREAKER AMBUSH", FORM_LINE),
+                        ("WIDOW & LYNX EYES", FORM_SPREAD),
+                        ("REAPER RAIL-ARTY", FORM_SPREAD),
+                        ("NIGHTJAR & SEAD", FORM_WEDGE),
+                    ],
+                    &[
+                        (62, 1, NO_TRANSPORT, 1), (63, 1, NO_TRANSPORT, 0), (64, 0, NO_TRANSPORT, 5), (65, 0, NO_TRANSPORT, 6),
+                        (126, 1, 73, 3), (126, 1, 73, 2), (70, 1, 73, 3), (124, 1, 128, 1), (66, 1, 74, 1), (68, 2, NO_TRANSPORT, 2), (127, 1, NO_TRANSPORT, 3),
+                        (129, 1, NO_TRANSPORT, 2), (76, 2, NO_TRANSPORT, 4), (130, 1, NO_TRANSPORT, 4), (77, 1, NO_TRANSPORT, 4), (75, 1, NO_TRANSPORT, 4),
+                        (79, 1, NO_TRANSPORT, 3), (79, 1, NO_TRANSPORT, 0), (131, 1, NO_TRANSPORT, 0), (132, 1, NO_TRANSPORT, 0),
+                        (83, 0, NO_TRANSPORT, 5), (133, 0, NO_TRANSPORT, 5),
+                        (134, 1, NO_TRANSPORT, 6), (86, 1, NO_TRANSPORT, 3), (87, 1, NO_TRANSPORT, 0), (88, 1, NO_TRANSPORT, 3),
+                        (89, 1, NO_TRANSPORT, 6), (89, 1, NO_TRANSPORT, 6), (91, 1, NO_TRANSPORT, 6), (135, 1, NO_TRANSPORT, 6),
+                    ],
+                ));
+                // 8. GORGON IRON-VANGUARD (48/50 AP | Anti-BLITZ Heavy Obsidian Armor + 2x Chitin Carapace | 13 CVs)
+                list.push(Self::build_regiment_with_platoons(
+                    "GORGON IRON-VANGUARD",
+                    FACTION_CHIMERA,
+                    &[
+                        ("GORGON OBSIDIAN", FORM_WEDGE),
+                        ("CHITIN HEAVY LINE", FORM_LINE),
+                        ("HYDRA HOVER CAV", FORM_WEDGE),
+                        ("KRAKEN & NEEDLE", FORM_LINE),
+                        ("TACHIKOMA & ECHO", FORM_SPREAD),
+                        ("REAPER & COCOON", FORM_SPREAD),
+                        ("MEDUSA & RAVEN", FORM_WEDGE),
+                    ],
+                    &[
+                        (63, 1, NO_TRANSPORT, 0), (62, 1, NO_TRANSPORT, 1), (123, 0, NO_TRANSPORT, 5), (64, 0, NO_TRANSPORT, 0),
+                        (124, 1, 128, 1), (124, 1, 128, 1), (66, 1, 74, 1), (69, 1, 74, 2), (126, 1, 73, 3), (70, 1, 73, 3), (68, 2, NO_TRANSPORT, 2), (127, 1, NO_TRANSPORT, 3),
+                        (129, 1, NO_TRANSPORT, 2), (77, 1, NO_TRANSPORT, 4), (130, 1, NO_TRANSPORT, 4), (76, 2, NO_TRANSPORT, 4),
+                        (131, 1, NO_TRANSPORT, 0), (132, 1, NO_TRANSPORT, 0), (132, 1, NO_TRANSPORT, 2), (80, 1, NO_TRANSPORT, 0),
+                        (133, 0, NO_TRANSPORT, 5), (83, 0, NO_TRANSPORT, 5), (84, 0, NO_TRANSPORT, 5),
+                        (87, 1, NO_TRANSPORT, 0), (134, 1, NO_TRANSPORT, 6), (86, 1, NO_TRANSPORT, 3),
+                        (89, 1, NO_TRANSPORT, 6), (135, 1, NO_TRANSPORT, 6), (91, 1, NO_TRANSPORT, 6),
+                    ],
+                ));
+                // 9. VIPER SIEGE-BREAKER (50/50 AP | Anti-DEF-DEPTH & 11TH HUSK HORDE 4-Arty + Bio-Toxin | 13 CVs)
+                list.push(Self::build_regiment_with_platoons(
+                    "VIPER SIEGE-BREAKER",
+                    FACTION_CHIMERA,
+                    &[
+                        ("GORGON BREAKER", FORM_WEDGE),
+                        ("BANSHEE & CHITIN", FORM_LINE),
+                        ("FLAYER & VIPER", FORM_WEDGE),
+                        ("SCALPEL & KRAKEN", FORM_LINE),
+                        ("WIDOW & PHANTOM", FORM_SPREAD),
+                        ("REAPER TOXIN HQ", FORM_SPREAD),
+                        ("SERPENT & LOCUST", FORM_WEDGE),
+                    ],
+                    &[
+                        (62, 1, NO_TRANSPORT, 1), (63, 1, NO_TRANSPORT, 0), (123, 0, NO_TRANSPORT, 5), (64, 0, NO_TRANSPORT, 5),
+                        (69, 1, 74, 2), (67, 1, 128, 1), (124, 1, 128, 1), (125, 1, 73, 3), (126, 1, 73, 3), (66, 1, 73, 1), (127, 1, NO_TRANSPORT, 3),
+                        (76, 2, NO_TRANSPORT, 4), (78, 2, NO_TRANSPORT, 2), (130, 1, NO_TRANSPORT, 4), (75, 1, NO_TRANSPORT, 4),
+                        (131, 1, NO_TRANSPORT, 0), (82, 1, NO_TRANSPORT, 2), (79, 1, NO_TRANSPORT, 3),
+                        (133, 0, NO_TRANSPORT, 5), (84, 0, NO_TRANSPORT, 5), (85, 0, NO_TRANSPORT, 5), (83, 0, NO_TRANSPORT, 5),
+                        (134, 1, NO_TRANSPORT, 6), (87, 1, NO_TRANSPORT, 0), (86, 1, NO_TRANSPORT, 3), (88, 1, NO_TRANSPORT, 3),
+                        (136, 1, NO_TRANSPORT, 6), (90, 1, NO_TRANSPORT, 6), (89, 1, NO_TRANSPORT, 6), (91, 1, NO_TRANSPORT, 6),
+                    ],
+                ));
+                // 10. RAVEN SKY-HUNTERS (48/50 AP | Anti-7TH KESTREL AIR 2x Raven CAP + 4/4 AA + 2x Vespa | 13 CVs)
+                list.push(Self::build_regiment_with_platoons(
+                    "RAVEN SKY-HUNTERS",
+                    FACTION_CHIMERA,
+                    &[
+                        ("GORGON & HYDRA", FORM_WEDGE),
+                        ("CHITIN GUARD LINE", FORM_LINE),
+                        ("LYNX & HARPY CAV", FORM_WEDGE),
+                        ("VESPA & NEEDLE AA", FORM_LINE),
+                        ("ECHO SONAR EYES", FORM_SPREAD),
+                        ("REAPER & SUPPLY", FORM_SPREAD),
+                        ("RAVEN CAP & MEDUSA", FORM_WEDGE),
+                    ],
+                    &[
+                        (62, 1, NO_TRANSPORT, 1), (63, 1, NO_TRANSPORT, 0), (65, 0, NO_TRANSPORT, 6), (64, 0, NO_TRANSPORT, 5),
+                        (127, 1, NO_TRANSPORT, 3), (127, 1, NO_TRANSPORT, 3), (124, 1, 128, 1), (66, 1, 74, 1), (126, 1, 73, 3), (68, 2, NO_TRANSPORT, 2), (71, 1, NO_TRANSPORT, 2),
+                        (130, 1, NO_TRANSPORT, 4), (129, 1, NO_TRANSPORT, 2), (75, 1, NO_TRANSPORT, 4), (76, 2, NO_TRANSPORT, 4), (77, 1, NO_TRANSPORT, 4),
+                        (131, 1, NO_TRANSPORT, 0), (132, 1, NO_TRANSPORT, 0), (79, 1, NO_TRANSPORT, 3),
+                        (133, 0, NO_TRANSPORT, 5), (83, 0, NO_TRANSPORT, 5),
+                        (134, 1, NO_TRANSPORT, 6), (86, 1, NO_TRANSPORT, 3), (87, 1, NO_TRANSPORT, 0), (88, 1, NO_TRANSPORT, 3),
+                        (135, 1, NO_TRANSPORT, 6), (135, 1, NO_TRANSPORT, 6), (91, 1, NO_TRANSPORT, 6), (89, 1, NO_TRANSPORT, 6), (136, 1, NO_TRANSPORT, 6),
+                    ],
+                ));
             }
         }
         list
@@ -949,9 +1248,9 @@ pub fn load_armies_from_dir(dir: &Path) -> Vec<ArmyDeck> {
             }
         }
     }
-    // Always include all 18 official combined-arms Regiments (6 per launch faction!) first
+    // Always include all 30 official combined-arms Regiments (10 per launch faction!) first
     // unless overridden by a saved deck of the exact same name, followed by custom saved decks!
-    let mut combined = Vec::with_capacity(out.len() + NUM_LAUNCH_FACTIONS * 6);
+    let mut combined = Vec::with_capacity(out.len() + NUM_LAUNCH_FACTIONS * OFFICIAL_REGIMENTS_PER_FACTION);
     for fac in 0..NUM_LAUNCH_FACTIONS as u8 {
         for reg in ArmyDeck::faction_regiments(fac) {
             if !out.iter().any(|d| d.name.eq_ignore_ascii_case(&reg.name)) {
