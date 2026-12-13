@@ -44,12 +44,666 @@ struct AiIndex {
     spotted_active_radar: Vec<usize>,
     spotted_enemy_sead: Vec<usize>,
     spotted_cb_arty: Vec<usize>,
+    spotted_enemy_logistics: Vec<usize>, // Enemy Supply, Overseer, Indirect Arty, isolated CVs!
     friendly_sup: Vec<usize>,
     friendly_expendables: Vec<usize>,
     needy_allies: Vec<(usize, i32)>, // (unit_idx, raw_need_score)
     threatened_hvts: Vec<usize>,     // friendly Heavy Armor/CVs needing smoke cover
     spotted_enemy_bldgs: Vec<usize>,
     open_bldgs: Vec<usize>,          // healthy unoccupied or friendly-owned non-full buildings
+}
+
+// ============================================================================
+// Studio-Grade Modular Tactical Influence Maps (30x30 Integer Grid, <20 us!)
+// Derived strictly from Fog-of-War-honest spotted intel + known map geometry.
+// ============================================================================
+
+const INF_W: usize = 30;
+const INF_H: usize = 30;
+const INF_CELLS: usize = INF_W * INF_H; // 900 cells (8 tiles = 128px per cell)
+const INF_CELL_PX: i32 = 128;
+
+#[derive(Clone, Copy)]
+struct ChokePoint {
+    x_px: i32,
+    y_px: i32,
+    strategic_score: i32,
+    friendly_defenders: i32,
+    spotted_threats: i32,
+}
+
+struct InfluenceGrid {
+    ally_power: [i32; INF_CELLS],
+    enemy_ground: [i32; INF_CELLS],
+    enemy_aa: [i32; INF_CELLS],
+    vision_cov: [i32; INF_CELLS],
+    logistics_val: [i32; INF_CELLS],
+    strategic_val: [i32; INF_CELLS],
+}
+
+impl InfluenceGrid {
+    fn new() -> Self {
+        Self {
+            ally_power: [0; INF_CELLS],
+            enemy_ground: [0; INF_CELLS],
+            enemy_aa: [0; INF_CELLS],
+            vision_cov: [0; INF_CELLS],
+            logistics_val: [0; INF_CELLS],
+            strategic_val: [0; INF_CELLS],
+        }
+    }
+
+    #[inline]
+    fn cell_of(wx: i32, wy: i32) -> (usize, usize) {
+        let cx = (wx / INF_CELL_PX).clamp(0, (INF_W - 1) as i32) as usize;
+        let cy = (wy / INF_CELL_PX).clamp(0, (INF_H - 1) as i32) as usize;
+        (cx, cy)
+    }
+
+    #[inline]
+    fn cell_center_px(cx: usize, cy: usize) -> (i32, i32) {
+        ((cx as i32) * INF_CELL_PX + INF_CELL_PX / 2, (cy as i32) * INF_CELL_PX + INF_CELL_PX / 2)
+    }
+
+    #[inline]
+    fn splat(arr: &mut [i32; INF_CELLS], wx: i32, wy: i32, val: i32) {
+        let (cx, cy) = Self::cell_of(wx, wy);
+        let idx = cy * INF_W + cx;
+        arr[idx] = arr[idx].saturating_add(val);
+        let half = val / 2;
+        if half != 0 {
+            if cx > 0 { arr[idx - 1] = arr[idx - 1].saturating_add(half); }
+            if cx + 1 < INF_W { arr[idx + 1] = arr[idx + 1].saturating_add(half); }
+            if cy > 0 { arr[idx - INF_W] = arr[idx - INF_W].saturating_add(half); }
+            if cy + 1 < INF_H { arr[idx + INF_W] = arr[idx + INF_W].saturating_add(half); }
+        }
+    }
+
+    /// Higher-Order Tactical Tension: where opposing forces actively clash!
+    #[inline]
+    fn tension(&self, cx: usize, cy: usize) -> i32 {
+        let i = cy * INF_W + cx;
+        self.ally_power[i].min(self.enemy_ground[i])
+    }
+
+    /// Higher-Order Vulnerability: high strategic/logistics value with LOW local enemy defense!
+    #[inline]
+    fn vulnerability(&self, cx: usize, cy: usize) -> i32 {
+        let i = cy * INF_W + cx;
+        let reward = self.strategic_val[i] * 14 + self.logistics_val[i] * 26;
+        if reward <= 0 {
+            return 0;
+        }
+        (reward * 10) / (10 + self.enemy_ground[i] / 12)
+    }
+
+    /// Higher-Order Scout Interest: high strategic/flank value sitting inside dark fog!
+    #[inline]
+    fn scout_interest(&self, cx: usize, cy: usize) -> i32 {
+        let i = cy * INF_W + cx;
+        let base = self.strategic_val[i] * 12 + 35;
+        (base * 12) / (4 + self.vision_cov[i] / 8)
+    }
+
+    #[inline]
+    fn enemy_threat_at_px(&self, wx: i32, wy: i32) -> i32 {
+        let (cx, cy) = Self::cell_of(wx, wy);
+        self.enemy_ground[cy * INF_W + cx]
+    }
+
+    #[inline]
+    fn enemy_aa_at_px(&self, wx: i32, wy: i32) -> i32 {
+        let (cx, cy) = Self::cell_of(wx, wy);
+        self.enemy_aa[cy * INF_W + cx]
+    }
+}
+
+/// Shared per-cycle Art-of-War Tactical Blackboard (zero heap bloat, 100% deterministic!).
+struct TacticalBlackboard {
+    lane_enemy_threat: [i32; 3], // 0=North, 1=Center, 2=South
+    lane_ally_power: [i32; 3],
+    pinning_lane: usize,         // Lane carrying primary frontline clash/sector pressure
+    flank_lane: usize,           // Weakest outer flank (0=North or 2=South) for pincer maneuver!
+    scout_targets: [(i32, i32); 3],
+    chokes: [ChokePoint; 12],
+    primary_choke: Option<usize>,
+    raid_target: Option<(usize, i32, i32, i32)>, // (unit_idx, x_px, y_px, priority)
+    enemy_arty_active: bool,
+}
+
+#[derive(Clone, Copy)]
+struct AiDifficultyProfile {
+    cycle_ticks: i32,
+    cycle_phase: i32,
+    max_cmds: i32,
+    off_focus: i32,
+    focus_r: i32,
+    allow_squad_form: bool,
+    allow_choke_anchors: bool,
+    allow_flanking: bool,
+    allow_raiding: bool,
+    allow_smoke_breach: bool,
+    allow_radar_micro: bool,
+    allow_reverse_retreat: bool,
+    max_squad_size: usize,
+}
+
+#[inline]
+pub fn ai_difficulty_profile_caps(diff: u8) -> (i32, i32) {
+    match diff {
+        AI_DIFF_EASY => (60, 2),
+        AI_DIFF_MEDIUM => (40, 3),
+        AI_DIFF_HARD => (28, 4),
+        _ => (20, 6),
+    }
+}
+
+#[inline]
+fn diff_profile(diff_i32: i32) -> AiDifficultyProfile {
+    match diff_i32.clamp(0, (NUM_AI_DIFFS - 1) as i32) as u8 {
+        AI_DIFF_EASY => AiDifficultyProfile {
+            cycle_ticks: 60,
+            cycle_phase: 20,
+            max_cmds: 2,
+            off_focus: 0,
+            focus_r: 560,
+            allow_squad_form: false,
+            allow_choke_anchors: false,
+            allow_flanking: false,
+            allow_raiding: false,
+            allow_smoke_breach: false,
+            allow_radar_micro: false,
+            allow_reverse_retreat: false,
+            max_squad_size: 3,
+        },
+        AI_DIFF_MEDIUM => AiDifficultyProfile {
+            cycle_ticks: 40,
+            cycle_phase: 20,
+            max_cmds: 3,
+            off_focus: 1,
+            focus_r: 680,
+            allow_squad_form: true,
+            allow_choke_anchors: true,
+            allow_flanking: true,
+            allow_raiding: false,
+            allow_smoke_breach: false,
+            allow_radar_micro: true,
+            allow_reverse_retreat: true,
+            max_squad_size: 5,
+        },
+        AI_DIFF_HARD => AiDifficultyProfile {
+            cycle_ticks: 28,
+            cycle_phase: 14,
+            max_cmds: 4,
+            off_focus: 2,
+            focus_r: 860,
+            allow_squad_form: true,
+            allow_choke_anchors: true,
+            allow_flanking: true,
+            allow_raiding: true,
+            allow_smoke_breach: true,
+            allow_radar_micro: true,
+            allow_reverse_retreat: true,
+            max_squad_size: 6,
+        },
+        _ => AiDifficultyProfile {
+            cycle_ticks: 20,
+            cycle_phase: 10,
+            max_cmds: 6,
+            off_focus: 3,
+            focus_r: 1200,
+            allow_squad_form: true,
+            allow_choke_anchors: true,
+            allow_flanking: true,
+            allow_raiding: true,
+            allow_smoke_breach: true,
+            allow_radar_micro: true,
+            allow_reverse_retreat: true,
+            max_squad_size: 7,
+        },
+    }
+}
+
+/// Deterministic fast scan of live map tiles to discover Bridges, Fords & Sector Choke Gateways (<12 us!).
+fn scan_map_choke_points(
+    s: &SimState,
+    team: u8,
+    inf: &InfluenceGrid,
+    out: &mut [ChokePoint; 12],
+) -> usize {
+    let mut cnt = 0usize;
+    let sectors = s.map_spec().sectors;
+    let push_dir: i32 = if team == 0 { 1 } else { -1 };
+
+    // 1. Cluster bridges & fords across the 240x240 theater on a 4-tile stride (60x60 = 3600 checks)
+    let mut ty = 8usize;
+    while ty < MAP_H - 8 {
+        let mut tx = 16usize;
+        while tx < MAP_W - 16 {
+            let tt = s.tile_type[ty * MAP_W + tx];
+            let is_bridge = tt == TERRAIN_ROAD
+                && (s.tile_type[(ty.saturating_sub(3)) * MAP_W + tx] == TERRAIN_WATER
+                    || s.tile_type[(ty + 3).min(MAP_H - 1) * MAP_W + tx] == TERRAIN_WATER
+                    || s.tile_type[ty * MAP_W + tx.saturating_sub(3)] == TERRAIN_WATER
+                    || s.tile_type[ty * MAP_W + (tx + 3).min(MAP_W - 1)] == TERRAIN_WATER);
+            if is_bridge || tt == TERRAIN_FORD {
+                let wx = (tx as i32) * TILE_PX + 8;
+                let wy = (ty as i32) * TILE_PX + 8;
+                let mut merged = false;
+                for c in out.iter_mut().take(cnt) {
+                    if dist_sq_px(c.x_px, c.y_px, wx, wy) <= (18 * TILE_PX as i64) * (18 * TILE_PX as i64) {
+                        merged = true;
+                        break;
+                    }
+                }
+                if !merged && cnt < 9 {
+                    // Score by proximity to the 3 contested mid-sectors + bridge priority!
+                    let mut best_sec_d = i32::MAX;
+                    for &k in &[1usize, 2, 3] {
+                        let d = isqrt(dist_sq_px(wx, wy, sectors[k].x_tiles * TILE_PX, sectors[k].y_tiles * TILE_PX));
+                        if d < best_sec_d {
+                            best_sec_d = d;
+                        }
+                    }
+                    let base = if is_bridge { 950 } else { 780 };
+                    let (cx, cy) = InfluenceGrid::cell_of(wx, wy);
+                    let score = base - best_sec_d / 3 + inf.tension(cx, cy) / 4;
+                    out[cnt] = ChokePoint {
+                        x_px: wx,
+                        y_px: wy,
+                        strategic_score: score,
+                        friendly_defenders: 0,
+                        spotted_threats: 0,
+                    };
+                    cnt += 1;
+                }
+            }
+            tx += 4;
+        }
+        ty += 4;
+    }
+
+    // 2. Add forward approach gateways to the 3 mid-sectors (so maps with fewer rivers like Black Forest still have tactical choke anchors!)
+    for &k in &[2usize, 1, 3] {
+        if cnt >= 12 { break; }
+        let sec = &sectors[k];
+        let gx = ((sec.x_tiles - push_dir * 12).clamp(12, MAP_W as i32 - 13)) * TILE_PX + 8;
+        let gy = (sec.y_tiles.clamp(12, MAP_H as i32 - 13)) * TILE_PX + 8;
+        let dup = out.iter().take(cnt).any(|c| dist_sq_px(c.x_px, c.y_px, gx, gy) <= (16 * TILE_PX as i64) * (16 * TILE_PX as i64));
+        if !dup {
+            let (cx, cy) = InfluenceGrid::cell_of(gx, gy);
+            let unowned_bonus = if s.sec_owner[k] != team as i32 { 220 } else { 80 };
+            out[cnt] = ChokePoint {
+                x_px: gx,
+                y_px: gy,
+                strategic_score: 640 + sec.vp_weight * 90 + unowned_bonus + inf.tension(cx, cy) / 4,
+                friendly_defenders: 0,
+                spotted_threats: 0,
+            };
+            cnt += 1;
+        }
+    }
+    cnt
+}
+
+/// Build the Modular Tactical Influence Grid & Shared Blackboard from FOW-honest census data!
+fn build_influence_and_blackboard(
+    s: &SimState,
+    idx: &AiIndex,
+    team: u8,
+    home_sec: usize,
+    enemy_home: usize,
+) -> (InfluenceGrid, TacticalBlackboard) {
+    let mut inf = InfluenceGrid::new();
+    let sectors = s.map_spec().sectors;
+    let team_i = team as i32;
+    let push_dir: i32 = if team == 0 { 1 } else { -1 };
+
+    // 1. Seed Strategic Value on sectors (unowned & contested mid-sectors highest) + outer flank corridors
+    for (k, sec) in sectors.iter().enumerate() {
+        let sx = sec.x_tiles * TILE_PX + 8;
+        let sy = sec.y_tiles * TILE_PX + 8;
+        let mut w = 60 + sec.vp_weight * 35;
+        if s.sec_owner[k] != team_i { w += 75; }
+        if s.sec_contested[k] != 0 { w += 65; }
+        if k == home_sec && s.sec_owner[k] != team_i { w += 120; }
+        if k == enemy_home && s.sec_owner[1] == team_i && s.sec_owner[2] == team_i && s.sec_owner[3] == team_i {
+            w += 140;
+        }
+        InfluenceGrid::splat(&mut inf.strategic_val, sx, sy, w);
+    }
+
+    // 2. Splat Friendly Power & Vision Coverage
+    for i in 0..MAX_UNITS {
+        if s.u_active[i] == 0 || s.u_team[i] != team || s.u_state[i] == STATE_EMBARKED {
+            continue;
+        }
+        let def = &UNIT_DEFS[s.u_type[i] as usize];
+        let ux = s.u_x[i] >> FP_SHIFT;
+        let uy = s.u_y[i] >> FP_SHIFT;
+        let pwr = if def.is_supply || is_apc_carrier(def) {
+            10
+        } else if def.tab == TAB_ARM {
+            110
+        } else if def.tab == TAB_INF || is_combat_ifv(def) {
+            65
+        } else {
+            45
+        };
+        InfluenceGrid::splat(&mut inf.ally_power, ux, uy, pwr);
+        let vis = (def.optics / 4).max(20);
+        InfluenceGrid::splat(&mut inf.vision_cov, ux, uy, vis);
+    }
+
+    // 3. Splat Spotted Enemy Threat, AA Umbrella & Soft Logistics/Arty Value (100% FOW-Honest!)
+    for &j in &idx.spotted_enemies {
+        if s.u_active[j] == 0 { continue; }
+        let def = &UNIT_DEFS[s.u_type[j] as usize];
+        let ex = s.u_x[j] >> FP_SHIFT;
+        let ey = s.u_y[j] >> FP_SHIFT;
+        let threat = if def.tab == TAB_ARM {
+            130
+        } else if is_combat_ifv(def) || def.pen >= 10 {
+            85
+        } else if def.is_supply || is_indirect_arty(def) {
+            15
+        } else {
+            55
+        };
+        InfluenceGrid::splat(&mut inf.enemy_ground, ex, ey, threat);
+        if def.target_domain == TARGET_AIR || def.dmg_family == DMG_AA_FLAK || def.alt_dmg_family == DMG_AA_FLAK {
+            if (def.traits & TRAIT_RADAR_AA) == 0 || s.u_radar_off[j] == 0 {
+                InfluenceGrid::splat(&mut inf.enemy_aa, ex, ey, 110);
+            }
+        }
+        if def.is_supply {
+            InfluenceGrid::splat(&mut inf.logistics_val, ex, ey, 140);
+        } else if is_indirect_arty(def) {
+            InfluenceGrid::splat(&mut inf.logistics_val, ex, ey, 130);
+        } else if (def.traits & TRAIT_OVERSEER) != 0 {
+            InfluenceGrid::splat(&mut inf.logistics_val, ex, ey, 110);
+        } else if def.is_command {
+            InfluenceGrid::splat(&mut inf.logistics_val, ex, ey, 100);
+        }
+    }
+    // Counter-battery radar pings also mark enemy artillery backline on logistics_val (fair radar detection!)
+    for &j in &idx.spotted_cb_arty {
+        if s.u_active[j] == 0 { continue; }
+        InfluenceGrid::splat(&mut inf.logistics_val, s.u_x[j] >> FP_SHIFT, s.u_y[j] >> FP_SHIFT, 135);
+    }
+
+    // 4. Scan Map Choke Points & Count Friendly Defenders vs Spotted Threats on each Choke!
+    let mut chokes = [ChokePoint {
+        x_px: 0, y_px: 0,
+        strategic_score: 0, friendly_defenders: 0, spotted_threats: 0,
+    }; 12];
+    let choke_cnt = scan_map_choke_points(s, team, &inf, &mut chokes);
+    for c in chokes.iter_mut().take(choke_cnt) {
+        InfluenceGrid::splat(&mut inf.strategic_val, c.x_px, c.y_px, 45);
+        for i in 0..MAX_UNITS {
+            if s.u_active[i] == 0 || s.u_team[i] != team || s.u_state[i] == STATE_EMBARKED { continue; }
+            let def = &UNIT_DEFS[s.u_type[i] as usize];
+            if def.is_supply || def.is_air { continue; }
+            if dist_sq_px(s.u_x[i] >> FP_SHIFT, s.u_y[i] >> FP_SHIFT, c.x_px, c.y_px) <= 230 * 230 {
+                c.friendly_defenders += 1;
+            }
+        }
+        for &j in &idx.spotted_enemies {
+            if s.u_active[j] == 0 { continue; }
+            if dist_sq_px(s.u_x[j] >> FP_SHIFT, s.u_y[j] >> FP_SHIFT, c.x_px, c.y_px) <= 320 * 320 {
+                c.spotted_threats += 1;
+            }
+        }
+    }
+
+    // 5. Aggregate 3 Lateral Lanes (North y<10, Center 10..20, South y>=20 in 30x30 grid)
+    let mut lane_enemy_threat = [0i32; 3];
+    let mut lane_ally_power = [0i32; 3];
+    let mut lane_tension = [0i32; 3];
+    let mut lane_vuln = [0i32; 3];
+    for cy in 0..INF_H {
+        let lane = if cy < 10 { 0 } else if cy < 20 { 1 } else { 2 };
+        for cx in 0..INF_W {
+            let i = cy * INF_W + cx;
+            lane_enemy_threat[lane] += inf.enemy_ground[i];
+            lane_ally_power[lane] += inf.ally_power[i];
+            lane_tension[lane] += inf.tension(cx, cy);
+            lane_vuln[lane] += inf.vulnerability(cx, cy);
+        }
+    }
+
+    // Pinning lane = highest frontline tension (or Center Bravo if early game with no contact)
+    let pinning_lane = if lane_tension[0] + lane_tension[1] + lane_tension[2] > 0 {
+        if lane_tension[1] >= lane_tension[0] && lane_tension[1] >= lane_tension[2] {
+            1
+        } else if lane_tension[0] >= lane_tension[2] {
+            0
+        } else {
+            2
+        }
+    } else {
+        1
+    };
+
+    // Flank lane = outer lane (0=North or 2=South) with HIGHEST Vulnerability & LOWEST Enemy Threat!
+    let north_flank_score = lane_vuln[0] * 3 - lane_enemy_threat[0] * 2
+        + if s.sec_owner[1] != team_i { 900 } else { 0 }
+        + if pinning_lane == 0 { -1200 } else { 0 };
+    let south_flank_score = lane_vuln[2] * 3 - lane_enemy_threat[2] * 2
+        + if s.sec_owner[3] != team_i { 900 } else { 0 }
+        + if pinning_lane == 2 { -1200 } else { 0 };
+    let flank_lane = if north_flank_score >= south_flank_score { 0 } else { 2 };
+
+    // 6. Pick Top Dark Scout Targets per Lateral Lane from `ScoutMap`!
+    let mut scout_targets = [
+        (sectors[1].x_tiles * TILE_PX + 8, sectors[1].y_tiles * TILE_PX + 8),
+        (sectors[2].x_tiles * TILE_PX + 8, sectors[2].y_tiles * TILE_PX + 8),
+        (sectors[3].x_tiles * TILE_PX + 8, sectors[3].y_tiles * TILE_PX + 8),
+    ];
+    for lane in 0..3usize {
+        let y_lo = lane * 10 + 1;
+        let y_hi = (lane * 10 + 9).min(INF_H - 2);
+        let x_lo = if team == 0 { 8 } else { 4 };
+        let x_hi = if team == 0 { INF_W - 5 } else { INF_W - 9 };
+        let mut best_sc = i32::MIN;
+        for cy in y_lo..=y_hi {
+            for cx in x_lo..=x_hi {
+                let mut sc = inf.scout_interest(cx, cy);
+                // Prefer forward/mid cells over deep rear base
+                let (wx, wy) = InfluenceGrid::cell_center_px(cx, cy);
+                let mid_dist = (wx - WORLD_W_PX / 2).abs();
+                sc -= mid_dist / 18;
+                // Avoid sending frail scouts directly into heavy AA/armor kill-zones
+                sc -= inf.enemy_ground[cy * INF_W + cx] / 2;
+                sc -= inf.enemy_aa[cy * INF_W + cx];
+                if sc > best_sc {
+                    best_sc = sc;
+                    scout_targets[lane] = (wx, wy);
+                }
+            }
+        }
+    }
+
+    // 7. Pick Highest-Priority Choke Point Needing an Anchor Squad (<2 defenders)
+    let mut primary_choke: Option<usize> = None;
+    let mut best_choke_sc = i32::MIN;
+    for (ci, c) in chokes.iter().enumerate().take(choke_cnt) {
+        if c.friendly_defenders >= 2 {
+            continue;
+        }
+        let mut sc = c.strategic_score + c.spotted_threats * 140 - c.friendly_defenders * 240;
+        // Prefer chokes on or forward of friendly midline (not way behind home!)
+        let fwd = if push_dir > 0 { c.x_px } else { WORLD_W_PX - c.x_px };
+        if fwd < 650 {
+            sc -= 500;
+        }
+        if sc > best_choke_sc {
+            best_choke_sc = sc;
+            primary_choke = Some(ci);
+        }
+    }
+
+    // 8. Pick Best Logistics / Backline Harassment Target (Supply > Arty CB > Overseer > Isolated CV)
+    let mut raid_target: Option<(usize, i32, i32, i32)> = None;
+    for &j in &idx.spotted_enemy_logistics {
+        if s.u_active[j] == 0 { continue; }
+        let def = &UNIT_DEFS[s.u_type[j] as usize];
+        let ex = s.u_x[j] >> FP_SHIFT;
+        let ey = s.u_y[j] >> FP_SHIFT;
+        let base_val = if def.is_supply {
+            1350
+        } else if is_indirect_arty(def) {
+            1250
+        } else if (def.traits & TRAIT_OVERSEER) != 0 {
+            1050
+        } else {
+            950 // isolated CV
+        };
+        let local_def = inf.enemy_threat_at_px(ex, ey);
+        let score = base_val - local_def * 2;
+        if score > 250 && raid_target.is_none_or(|(_, _, _, bs)| score > bs) {
+            raid_target = Some((j, ex, ey, score));
+        }
+    }
+    if raid_target.is_none() {
+        for &j in &idx.spotted_cb_arty {
+            if s.u_active[j] == 0 { continue; }
+            let ex = s.u_x[j] >> FP_SHIFT;
+            let ey = s.u_y[j] >> FP_SHIFT;
+            let sc = 1200 - inf.enemy_threat_at_px(ex, ey) * 2;
+            if sc > 200 && raid_target.is_none_or(|(_, _, _, bs)| sc > bs) {
+                raid_target = Some((j, ex, ey, sc));
+            }
+        }
+    }
+
+    let bb = TacticalBlackboard {
+        lane_enemy_threat,
+        lane_ally_power,
+        pinning_lane,
+        flank_lane,
+        scout_targets,
+        chokes,
+        primary_choke,
+        raid_target,
+        enemy_arty_active: !idx.spotted_cb_arty.is_empty(),
+    };
+    (inf, bb)
+}
+
+#[inline]
+fn is_flanker_role(def: &UnitDef) -> bool {
+    if def.is_command || def.is_supply || def.is_air || is_indirect_arty(def) {
+        return false;
+    }
+    def.special == SpecialKind::Jetpack
+        || def.special == SpecialKind::Phase
+        || def.special == SpecialKind::Subterranean
+        || (def.traits & TRAIT_AMPHIBIOUS) != 0
+        || (def.tab == TAB_ARM && def.speed_fp >= 210)
+        || (def.tab == TAB_REC && !def.is_air && def.speed_fp >= 220)
+        || (is_combat_ifv(def) && def.speed_fp >= 215)
+}
+
+#[inline]
+fn is_raider_role(def: &UnitDef) -> bool {
+    if def.is_command || def.is_supply || is_indirect_arty(def) || is_apc_carrier(def) {
+        return false;
+    }
+    def.special == SpecialKind::Phase
+        || def.special == SpecialKind::Jetpack
+        || is_attack_vtol(def)
+        || ((def.traits & TRAIT_SNIPER) != 0 && def.deploy_tier >= DEPLOY_RECON)
+        || (def.tab == TAB_REC && !def.is_air && def.speed_fp >= 240)
+        || (def.tab == TAB_INF && (def.traits & TRAIT_SPECIAL_FORCES) != 0)
+}
+
+#[inline]
+fn is_choke_anchor_role(def: &UnitDef) -> bool {
+    if def.is_command || def.is_supply || def.is_air || is_indirect_arty(def) || is_apc_carrier(def) {
+        return false;
+    }
+    (def.tab == TAB_INF && def.can_garrison && (def.pen >= 10 || def.range_px >= 200 || (def.traits & (TRAIT_SECURITY | TRAIT_RESOLUTE)) != 0))
+        || (def.tab == TAB_AA && !is_sead_unit(def))
+        || (def.tab == TAB_ARM && def.chassis_kind == CHASSIS_VEH_TD)
+}
+
+/// Find the best defensive cover tile on the friendly side of a Choke Point (`TERRAIN_DENSE_COVER` / `LIGHT_COVER` / `RUIN`, off-road!).
+fn find_choke_cover_anchor(s: &SimState, choke_x: i32, choke_y: i32, push_dir: i32, nav_mc: u8) -> (i32, i32) {
+    let base_tx = ((choke_x / TILE_PX) - push_dir * 6).clamp(6, MAP_W as i32 - 7);
+    let base_ty = (choke_y / TILE_PX).clamp(6, MAP_H as i32 - 7);
+    let mut best = (base_tx * TILE_PX + 8, base_ty * TILE_PX + 8);
+    let mut best_sc = i32::MIN;
+    for dy in [-6i32, -3, 0, 3, 6] {
+        for dx in [-4i32, -2, 0, 2] {
+            let tx = (base_tx + dx * push_dir).clamp(4, MAP_W as i32 - 5);
+            let ty = (base_ty + dy).clamp(4, MAP_H as i32 - 5);
+            let idx = (ty as usize) * MAP_W + (tx as usize);
+            let tt = s.tile_type[idx];
+            if !is_tile_passable(nav_mc, tt) || tt == TERRAIN_WATER { continue; }
+            let mut sc = match tt {
+                TERRAIN_DENSE_COVER => 90,
+                TERRAIN_LIGHT_COVER | TERRAIN_RUIN | TERRAIN_WRECK => 70,
+                TERRAIN_INDUSTRIAL | TERRAIN_PLAZA => 45,
+                TERRAIN_ROAD => -50,
+                _ => 15,
+            };
+            sc += (s.tile_elev[idx] as i32) * 20 - dy.abs() * 4;
+            if sc > best_sc {
+                best_sc = sc;
+                best = (tx * TILE_PX + 8, ty * TILE_PX + 8);
+            }
+        }
+    }
+    best
+}
+
+/// Find a wide flanking maneuver waypoint in `flank_lane` (0=North, 2=South) leveraging outer space,
+/// forest edges, or amphibious river crossings while avoiding high-threat frontal cells!
+fn compute_flank_maneuver_point(
+    s: &SimState,
+    inf: &InfluenceGrid,
+    team: u8,
+    flank_lane: usize,
+    anchor_x: i32,
+    push_dir: i32,
+    nav_mc: u8,
+) -> (i32, i32) {
+    let target_sec = if flank_lane == 0 { 1usize } else { 3usize };
+    let sec = s.map_spec().sectors[target_sec];
+    let outer_y_t = if flank_lane == 0 {
+        (sec.y_tiles - 14).clamp(16, 68)
+    } else {
+        (sec.y_tiles + 14).clamp(172, 224)
+    };
+    let anchor_tx = anchor_x / TILE_PX;
+    let enemy_home_tx = s.map_spec().sectors[if team == 0 { 4 } else { 0 }].x_tiles;
+    // Stage forward toward outer flank first; once abreast of mid-map, hook inward behind enemy flank!
+    let target_tx = if (push_dir > 0 && anchor_tx < sec.x_tiles - 6) || (push_dir < 0 && anchor_tx > sec.x_tiles + 6) {
+        (sec.x_tiles + push_dir * 6).clamp(18, MAP_W as i32 - 19)
+    } else {
+        ((sec.x_tiles + enemy_home_tx) / 2).clamp(18, MAP_W as i32 - 19)
+    };
+    let mut best = (target_tx * TILE_PX + 8, outer_y_t * TILE_PX + 8);
+    let mut best_sc = i32::MIN;
+    for dy in [-10i32, -4, 0, 4, 10] {
+        for dx in [-8i32, 0, 8] {
+            let tx = (target_tx + dx).clamp(8, MAP_W as i32 - 9);
+            let ty = (outer_y_t + dy).clamp(8, MAP_H as i32 - 9);
+            let tt = s.tile_type[(ty as usize) * MAP_W + (tx as usize)];
+            if !is_tile_passable(nav_mc, tt) { continue; }
+            let wx = tx * TILE_PX + 8;
+            let wy = ty * TILE_PX + 8;
+            let mut sc = 100 - inf.enemy_threat_at_px(wx, wy) * 2;
+            if matches!(tt, TERRAIN_DENSE_COVER | TERRAIN_LIGHT_COVER) { sc += 35; }
+            if tt == TERRAIN_ROAD { sc -= 20; }
+            if sc > best_sc {
+                best_sc = sc;
+                best = (wx, wy);
+            }
+        }
+    }
+    best
 }
 
 // ============================================================================
@@ -817,16 +1471,17 @@ struct AiBudget {
 }
 
 impl AiBudget {
-    fn new(human_fair: bool, focus_x: i32, focus_y: i32) -> Self {
+    fn new(human_fair: bool, profile: AiDifficultyProfile, focus_x: i32, focus_y: i32) -> Self {
         if human_fair {
+            let r = profile.focus_r as i64;
             Self {
                 human_fair: true,
-                remaining: 3,
-                off_focus_remaining: 1,
+                remaining: profile.max_cmds,
+                off_focus_remaining: profile.off_focus,
                 issued: 0,
                 focus_x,
                 focus_y,
-                focus_r_sq: 680 * 680,
+                focus_r_sq: r * r,
             }
         } else {
             Self {
@@ -951,12 +1606,13 @@ fn pick_idle_combat_sector(
     }
 }
 
-/// Execute one deterministic tactical decision pass for `team` (0 = Blue, 1 = Red).
+/// Execute one deterministic Art-of-War operational squad decision pass for `team` (0 = Blue, 1 = Red).
 pub fn run_team_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
     let tick = s.tick;
     let human_fair = team == 1 && s.blue_ai == 0;
+    let profile = diff_profile(s.ai_difficulty);
     if human_fair {
-        if tick % 40 != 20 {
+        if tick % profile.cycle_ticks != profile.cycle_phase {
             return;
         }
     } else {
@@ -1009,6 +1665,7 @@ pub fn run_team_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
         spotted_active_radar: Vec::with_capacity(8),
         spotted_enemy_sead: Vec::with_capacity(8),
         spotted_cb_arty: Vec::with_capacity(8),
+        spotted_enemy_logistics: Vec::with_capacity(16),
         friendly_sup: Vec::with_capacity(8),
         friendly_expendables: Vec::with_capacity(16),
         needy_allies: Vec::with_capacity(32),
@@ -1107,6 +1764,9 @@ pub fn run_team_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
             if (def.traits & TRAIT_INDIRECT_ARTY) != 0 && s.u_cb_ping_ttl[i] > 0 {
                 idx.spotted_cb_arty.push(i);
             }
+            if def.is_supply || def.is_command || is_indirect_arty(def) || (def.traits & TRAIT_OVERSEER) != 0 {
+                idx.spotted_enemy_logistics.push(i);
+            }
             let gb = s.u_garrison_bldg[i];
             if gb >= 0 && (gb as usize) < MAX_BUILDINGS {
                 enemy_bldg_seen[gb as usize] = true;
@@ -1137,19 +1797,35 @@ pub fn run_team_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
         || (s.sec_owner[home_sec] != team_i && tick >= 200)
         || enemy_near_home;
 
-    let cycle = (tick / 40).max(0) as usize;
+    let (inf, bb) = build_influence_and_blackboard(s, &idx, team, home_sec, enemy_home);
+
+    let cycle = (tick / profile.cycle_ticks.max(1)).max(0) as usize;
     let (focus_x, focus_y) = if human_fair {
         if home_under_threat && (cycle & 1) == 0 {
             (hm_x, hm_y)
         } else {
-            let mut hotspots = [(0i32, 0i32); 8];
+            let mut hotspots = [(0i32, 0i32); 10];
             let mut hs_cnt = 0usize;
             if front_cnt > 0 {
                 hotspots[hs_cnt] = (front_cx, front_cy);
                 hs_cnt += 1;
             }
+            if profile.allow_choke_anchors
+                && let Some(ci) = bb.primary_choke
+                && hs_cnt < 9
+            {
+                hotspots[hs_cnt] = (bb.chokes[ci].x_px, bb.chokes[ci].y_px);
+                hs_cnt += 1;
+            }
+            if profile.allow_raiding
+                && let Some((_, rx, ry, _)) = bb.raid_target
+                && hs_cnt < 9
+            {
+                hotspots[hs_cnt] = (rx, ry);
+                hs_cnt += 1;
+            }
             for &k in &[2usize, 1, 3, home_sec, enemy_home] {
-                if s.sec_contested[k] != 0 && hs_cnt < 7 {
+                if s.sec_contested[k] != 0 && hs_cnt < 9 {
                     hotspots[hs_cnt] = (sectors[k].x_tiles * TILE_PX + 8, sectors[k].y_tiles * TILE_PX + 8);
                     hs_cnt += 1;
                 }
@@ -1163,7 +1839,7 @@ pub fn run_team_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
         (front_cx, front_cy)
     };
 
-    let mut budget = AiBudget::new(human_fair, focus_x, focus_y);
+    let mut budget = AiBudget::new(human_fair, profile, focus_x, focus_y);
 
     // ------------------------------------------------------------------------
     // 2. Deck-Driven Combined-Arms Reinforcement Purchasing (`CMD_SPAWN_CARD`!)
@@ -1392,8 +2068,8 @@ pub fn run_team_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
                 continue;
             }
 
-            // Urgent Law 3 Radar AA SEAD counterplay!
-            if is_radar_aa(def) && !idx.spotted_enemy_sead.is_empty() {
+            // Urgent Law 3 Radar AA SEAD counterplay (unlocked on MEDIUM+!)
+            if profile.allow_radar_micro && is_radar_aa(def) && !idx.spotted_enemy_sead.is_empty() {
                 let sead_near = nearest_from_list(s, &idx.spotted_enemy_sead, ux, uy, 590).is_some();
                 if sead_near && s.u_radar_off[i] == 0 {
                     let cmd = Command::toggle_radar(team, vec![i as u16]);
@@ -1416,7 +2092,7 @@ pub fn run_team_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
                 if budget.issued > prev {
                     handled[i] = true;
                 }
-            } else if is_heavy_armor(def) {
+            } else if profile.allow_reverse_retreat && is_heavy_armor(def) {
                 let hp_pct = (s.u_hp[i] as i32 * 100) / s.u_max_hp[i].max(1) as i32;
                 if hp_pct <= 45 {
                     let prev = budget.issued;
@@ -1427,9 +2103,213 @@ pub fn run_team_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
                 }
             }
         }
+    }
 
-        // Pass 3P2: Human Box-Select Group-Move Batching (batch up to 4 nearby idle combat squads into ONE move!)
-        for _batch_try in 0..2 {
+    // ------------------------------------------------------------------------
+    // 3S. Art-of-War Operational Squad Managers (Shared Tactical Blackboard!)
+    //     Controls cohesive multi-unit formations with 1 group command each:
+    //       S1: Recon Screen (`ScoutMap` lateral fanning)
+    //       S2: Choke-Point Anchor Squad (Bridges / Fords / Sector Gates)
+    //       S3: Harassment & Logistics Disruption Raiders (Supply / Arty / CV)
+    //       S4: Flank & Out-Maneuver Strike Group (`VulnerabilityMap` outer arc)
+    //       S5: Main Combined-Arms Assault Fist (`CMD_MOVE_FORM` Wedge/Line/Spread)
+    // ------------------------------------------------------------------------
+    let face_enemy: i16 = if team == 0 { 0 } else { 128 };
+
+    // Pass S1: Recon Screen — fan idle Recon Scouts across dark `ScoutMap` corridors!
+    if !budget.exhausted() {
+        let mut scout_dispatched = 0usize;
+        let max_scouts = if human_fair { 1 } else { 3 };
+        for step in 0..MAX_UNITS {
+            if budget.exhausted() || scout_dispatched >= max_scouts { break; }
+            let i = (start_u + step) % MAX_UNITS;
+            if handled[i] || s.u_active[i] == 0 || s.u_team[i] != team { continue; }
+            if s.u_state[i] != STATE_IDLE { continue; }
+            if is_mission_red && (13..=17).contains(&i) && tick < 200 { continue; }
+            let def = &UNIT_DEFS[s.u_type[i] as usize];
+            if def.tab != TAB_REC { continue; }
+            let ux = s.u_x[i] >> FP_SHIFT;
+            let uy = s.u_y[i] >> FP_SHIFT;
+            // Don't pull a recon sniper out of a good overlook if enemies are already spotted nearby!
+            if nearest_from_list(s, &idx.spotted_enemies, ux, uy, 340).is_some() { continue; }
+
+            let lane = (i + cycle) % 3;
+            let (sx, sy) = bb.scout_targets[lane];
+            if dist_sq_px(ux, uy, sx, sy) <= 180 * 180 { continue; }
+            // Keep frail UAVs out of spotted heavy AA umbrellas
+            if def.is_air && inf.enemy_aa_at_px(sx, sy) >= 80 { continue; }
+
+            let issued = if def.can_garrison
+                && let Some(b) = find_best_tactical_building(s, &idx.open_bldgs, sx, sy, 240, true)
+            {
+                let cmd = Command::garrison(team, vec![i as u16], b);
+                budget.try_issue(sim, s, &cmd, ux, uy, false)
+            } else {
+                let cmd = Command::move_units(team, vec![i as u16], sx << FP_SHIFT, sy << FP_SHIFT, 0);
+                budget.try_issue(sim, s, &cmd, ux, uy, false)
+            };
+            if issued {
+                handled[i] = true;
+                scout_dispatched += 1;
+            }
+        }
+    }
+
+    // Pass S2: Choke-Point Anchor Squad — claim strategic bridges/fords/gates in interlocking cover!
+    if profile.allow_choke_anchors
+        && !budget.exhausted()
+        && !home_under_threat
+        && let Some(ci) = bb.primary_choke
+    {
+        let choke = bb.chokes[ci];
+        let mut choke_squad: Vec<u16> = Vec::with_capacity(4);
+        let mut anchor_pos = (choke.x_px, choke.y_px);
+        let mut first_nav_mc = MOVE_INFANTRY;
+        let mut has_gar_inf = false;
+        for step in 0..MAX_UNITS {
+            if choke_squad.len() >= 3 { break; }
+            let i = (start_u + step) % MAX_UNITS;
+            if handled[i] || s.u_active[i] == 0 || s.u_team[i] != team { continue; }
+            if s.u_state[i] != STATE_IDLE { continue; }
+            if is_mission_red && (13..=17).contains(&i) && tick < 200 { continue; }
+            let def = &UNIT_DEFS[s.u_type[i] as usize];
+            if !is_choke_anchor_role(def) { continue; }
+            let ux = s.u_x[i] >> FP_SHIFT;
+            let uy = s.u_y[i] >> FP_SHIFT;
+            if dist_sq_px(ux, uy, choke.x_px, choke.y_px) > 1350 * 1350 { continue; }
+            if choke_squad.is_empty() {
+                anchor_pos = (ux, uy);
+                first_nav_mc = unit_nav_move_class(s.u_type[i]);
+            }
+            if def.can_garrison { has_gar_inf = true; }
+            choke_squad.push(i as u16);
+        }
+        if !choke_squad.is_empty() {
+            // Prefer garrisoning an overlooking building right beside the choke for foot anchors!
+            let issued = if choke_squad.len() == 1
+                && has_gar_inf
+                && let Some(b) = find_best_tactical_building(s, &idx.open_bldgs, choke.x_px, choke.y_px, 240, true)
+            {
+                let cmd = Command::garrison(team, choke_squad.clone(), b);
+                budget.try_issue(sim, s, &cmd, anchor_pos.0, anchor_pos.1, false)
+            } else {
+                let (cx_px, cy_px) = find_choke_cover_anchor(s, choke.x_px, choke.y_px, push_dir, first_nav_mc);
+                let flags = 1u8 | ((FORM_LINE & 7) << 2);
+                let cmd = Command::move_formation(
+                    team,
+                    choke_squad.clone(),
+                    cx_px << FP_SHIFT,
+                    cy_px << FP_SHIFT,
+                    face_enemy,
+                    flags,
+                );
+                budget.try_issue(sim, s, &cmd, anchor_pos.0, anchor_pos.1, false)
+            };
+            if issued {
+                for &uid in &choke_squad {
+                    handled[uid as usize] = true;
+                }
+            }
+        }
+    }
+
+    // Pass S3: Harassment & Logistics Disruption Raider Squad (Supply / CB-Arty / Overseer / Isolated CV!)
+    if profile.allow_raiding
+        && !budget.exhausted()
+        && !home_under_threat
+        && let Some((tgt_id, tx_px, ty_px, _prio)) = bb.raid_target
+    {
+        let mut raiders: Vec<u16> = Vec::with_capacity(3);
+        let mut r_anchor = (tx_px, ty_px);
+        let target_aa = inf.enemy_aa_at_px(tx_px, ty_px);
+        for step in 0..MAX_UNITS {
+            if raiders.len() >= 3 { break; }
+            let i = (start_u + step) % MAX_UNITS;
+            if handled[i] || s.u_active[i] == 0 || s.u_team[i] != team { continue; }
+            if !matches!(s.u_state[i], STATE_IDLE | STATE_MOVE) { continue; }
+            if is_mission_red && (13..=17).contains(&i) && tick < 200 { continue; }
+            let def = &UNIT_DEFS[s.u_type[i] as usize];
+            if !is_raider_role(def) { continue; }
+            // Hit-and-run preservation: injured raiders pull back instead of suiciding!
+            if s.u_hp[i] * 100 < s.u_max_hp[i].max(1) * 55 { continue; }
+            if def.is_air && target_aa >= 90 { continue; }
+            let ux = s.u_x[i] >> FP_SHIFT;
+            let uy = s.u_y[i] >> FP_SHIFT;
+            if dist_sq_px(ux, uy, tx_px, ty_px) > 1500 * 1500 { continue; }
+            if raiders.is_empty() { r_anchor = (ux, uy); }
+            raiders.push(i as u16);
+        }
+        if !raiders.is_empty() {
+            let close_enough = dist_sq_px(r_anchor.0, r_anchor.1, tx_px, ty_px) <= 420 * 420;
+            let cmd = if close_enough {
+                Command::attack_unit(team, raiders.clone(), tgt_id as i16)
+            } else {
+                // Approach via outer low-threat offset rather than straight through enemy midline!
+                let flank_y_off = if bb.flank_lane == 0 { -96 } else { 96 };
+                let wx = tx_px.clamp(6 * TILE_PX, WORLD_W_PX - 6 * TILE_PX);
+                let wy = (ty_px + flank_y_off).clamp(6 * TILE_PX, WORLD_H_PX - 6 * TILE_PX);
+                Command::move_units(team, raiders.clone(), wx << FP_SHIFT, wy << FP_SHIFT, 1)
+            };
+            if budget.try_issue(sim, s, &cmd, r_anchor.0, r_anchor.1, false) {
+                for &uid in &raiders {
+                    handled[uid as usize] = true;
+                }
+            }
+        }
+    }
+
+    // Pass S4: Flank & Out-Maneuver Strike Squad — sweep wide around weakest `VulnerabilityMap` flank!
+    if profile.allow_flanking && !budget.exhausted() && !home_under_threat {
+        let mut flank_squad: Vec<u16> = Vec::with_capacity(4);
+        let mut f_anchor = (front_cx, front_cy);
+        let mut first_nav_mc = MOVE_WHEEL;
+        for step in 0..MAX_UNITS {
+            if flank_squad.len() >= 4 { break; }
+            let i = (start_u + step) % MAX_UNITS;
+            if handled[i] || s.u_active[i] == 0 || s.u_team[i] != team { continue; }
+            if s.u_state[i] != STATE_IDLE { continue; }
+            if is_mission_red && (13..=17).contains(&i) && tick < 200 { continue; }
+            let def = &UNIT_DEFS[s.u_type[i] as usize];
+            if !is_flanker_role(def) { continue; }
+            let ux = s.u_x[i] >> FP_SHIFT;
+            let uy = s.u_y[i] >> FP_SHIFT;
+            if flank_squad.is_empty() {
+                if human_fair && !budget.in_focus(ux, uy) && budget.off_focus_remaining <= 0 {
+                    continue;
+                }
+                f_anchor = (ux, uy);
+                first_nav_mc = unit_nav_move_class(s.u_type[i]);
+                flank_squad.push(i as u16);
+            } else if dist_sq_px(f_anchor.0, f_anchor.1, ux, uy) <= 440 * 440 {
+                flank_squad.push(i as u16);
+            }
+        }
+        if flank_squad.len() >= 2 {
+            let (fx, fy) = compute_flank_maneuver_point(
+                s, &inf, team, bb.flank_lane, f_anchor.0, push_dir, first_nav_mc,
+            );
+            let shape = if bb.enemy_arty_active { FORM_SPREAD } else { FORM_WEDGE };
+            let flags = 1u8 | ((shape & 7) << 2);
+            let cmd = Command::move_formation(
+                team,
+                flank_squad.clone(),
+                fx << FP_SHIFT,
+                fy << FP_SHIFT,
+                face_enemy,
+                flags,
+            );
+            if budget.try_issue(sim, s, &cmd, f_anchor.0, f_anchor.1, false) {
+                for &uid in &flank_squad {
+                    handled[uid as usize] = true;
+                }
+            }
+        }
+    }
+
+    // Pass S5: Main Combined-Arms Assault Fist — cohesive `CMD_MOVE_FORM` squad movement!
+    if profile.allow_squad_form && !budget.exhausted() {
+        let max_batches = if human_fair { 2 } else { 4 };
+        for _batch_try in 0..max_batches {
             if budget.exhausted() { break; }
             let mut anchor_opt: Option<usize> = None;
             let mut fallback_opt: Option<usize> = None;
@@ -1439,12 +2319,12 @@ pub fn run_team_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
                 if s.u_state[i] != STATE_IDLE { continue; }
                 if is_mission_red && (13..=17).contains(&i) && tick < 200 { continue; }
                 let def = &UNIT_DEFS[s.u_type[i] as usize];
-                if def.is_command || def.is_supply || is_apc_carrier(def) || def.is_air || is_indirect_arty(def) || is_radar_aa(def) || is_overseer_role(def) {
+                if def.is_command || def.is_supply || is_apc_carrier(def) || def.is_air || is_indirect_arty(def) || is_radar_aa(def) || is_overseer_role(def) || is_recon_inf(def) {
                     continue;
                 }
                 let ux = s.u_x[i] >> FP_SHIFT;
                 let uy = s.u_y[i] >> FP_SHIFT;
-                if budget.in_focus(ux, uy) {
+                if !human_fair || budget.in_focus(ux, uy) {
                     anchor_opt = Some(i);
                     break;
                 } else if fallback_opt.is_none() && home_under_threat && budget.off_focus_remaining > 0 {
@@ -1454,41 +2334,87 @@ pub fn run_team_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
             let Some(anchor) = anchor_opt.or(fallback_opt) else { break };
             let ax = s.u_x[anchor] >> FP_SHIFT;
             let ay = s.u_y[anchor] >> FP_SHIFT;
-            let mut group_ids: Vec<u16> = Vec::with_capacity(4);
+            let mut group_ids: Vec<u16> = Vec::with_capacity(profile.max_squad_size);
             group_ids.push(anchor as u16);
+            let mut has_armor = UNIT_DEFS[s.u_type[anchor] as usize].tab == TAB_ARM;
+            let mut smoker_u: Option<usize> = if UNIT_DEFS[s.u_type[anchor] as usize].special == SpecialKind::Smoke {
+                Some(anchor)
+            } else {
+                None
+            };
 
             for step in 0..MAX_UNITS {
-                if group_ids.len() >= 4 { break; }
+                if group_ids.len() >= profile.max_squad_size { break; }
                 let j = (start_u + step) % MAX_UNITS;
                 if j == anchor || handled[j] || s.u_active[j] == 0 || s.u_team[j] != team { continue; }
                 if s.u_state[j] != STATE_IDLE { continue; }
                 if is_mission_red && (13..=17).contains(&j) && tick < 200 { continue; }
                 let def = &UNIT_DEFS[s.u_type[j] as usize];
-                if def.is_command || def.is_supply || is_apc_carrier(def) || def.is_air || is_indirect_arty(def) || is_radar_aa(def) || is_overseer_role(def) {
+                if def.is_command || def.is_supply || is_apc_carrier(def) || def.is_air || is_indirect_arty(def) || is_radar_aa(def) || is_overseer_role(def) || is_recon_inf(def) {
                     continue;
                 }
                 let jx = s.u_x[j] >> FP_SHIFT;
                 let jy = s.u_y[j] >> FP_SHIFT;
-                if dist_sq_px(ax, ay, jx, jy) <= 320 * 320 {
+                if dist_sq_px(ax, ay, jx, jy) <= 360 * 360 {
+                    if def.tab == TAB_ARM { has_armor = true; }
+                    if smoker_u.is_none() && def.special == SpecialKind::Smoke { smoker_u = Some(j); }
                     group_ids.push(j as u16);
                 }
             }
 
             if group_ids.len() >= 2 {
-                let sec_idx = pick_idle_combat_sector(
-                    s, anchor, s.u_type[anchor], team_i, home_sec, enemy_home, owned_cnt, mid_all_owned, home_under_threat,
-                );
+                // Choose primary objective balancing `bb.pinning_lane`, `bb.lane_ally_power`, & unowned sectors
+                let sec_idx = if home_under_threat {
+                    home_sec
+                } else if mid_all_owned && s.sec_owner[enemy_home] != team_i {
+                    enemy_home
+                } else {
+                    let pin_sec = [1usize, 2, 3][bb.pinning_lane.min(2)];
+                    if s.sec_owner[pin_sec] != team_i && bb.lane_ally_power[bb.pinning_lane] < bb.lane_enemy_threat[bb.pinning_lane] + 180 {
+                        pin_sec
+                    } else {
+                        pick_idle_combat_sector(
+                            s, anchor, s.u_type[anchor], team_i, home_sec, enemy_home, owned_cnt, mid_all_owned, home_under_threat,
+                        )
+                    }
+                };
                 let (tx_t, ty_t) = pick_frontline_spread_target(s, sec_idx, anchor, s.u_type[anchor], team, push_dir);
-                let cmd = Command::move_units(
+                let shape = if bb.enemy_arty_active {
+                    FORM_SPREAD
+                } else if has_armor || s.map_id == 2 {
+                    FORM_WEDGE
+                } else {
+                    FORM_LINE
+                };
+                let flags = 1u8 | ((shape & 7) << 2);
+                let cmd = Command::move_formation(
                     team,
                     group_ids.clone(),
                     (tx_t * TILE_PX + 8) << FP_SHIFT,
                     (ty_t * TILE_PX + 8) << FP_SHIFT,
-                    1,
+                    face_enemy,
+                    flags,
                 );
                 if budget.try_issue(sim, s, &cmd, ax, ay, home_under_threat) {
                     for &uid in &group_ids {
                         handled[uid as usize] = true;
+                    }
+                    // Smoke-screened assault breach on HARD/BRUTAL when facing heavy armor or garrisons!
+                    if profile.allow_smoke_breach
+                        && !budget.exhausted()
+                        && let Some(su) = smoker_u
+                        && s.u_special_cd[su] == 0
+                        && s.u_energy[su] >= UNIT_DEFS[s.u_type[su] as usize].special_energy
+                        && let Some((eid, _)) = nearest_from_list(s, &idx.spotted_heavy_armor, ax, ay, 360)
+                    {
+                        let sx = s.u_x[su] >> FP_SHIFT;
+                        let sy = s.u_y[su] >> FP_SHIFT;
+                        let ex = s.u_x[eid] >> FP_SHIFT;
+                        let ey = s.u_y[eid] >> FP_SHIFT;
+                        let mx = (sx + ex) / 2;
+                        let my = (sy + ey) / 2;
+                        let smk = Command::special(team, vec![su as u16], mx << FP_SHIFT, my << FP_SHIFT);
+                        budget.try_issue(sim, s, &smk, sx, sy, false);
                     }
                 } else {
                     break;
@@ -1581,7 +2507,9 @@ pub fn run_team_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
             continue;
         }
         if is_radar_aa(def) {
-            ai_step_radar_aa(sim, s, &idx, &mut budget, i, team, push_dir, front_cx, front_cy);
+            if profile.allow_radar_micro {
+                ai_step_radar_aa(sim, s, &idx, &mut budget, i, team, push_dir, front_cx, front_cy);
+            }
             continue;
         }
         if is_apc_carrier(def) {
@@ -1591,7 +2519,7 @@ pub fn run_team_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
         if is_combat_ifv(def) && ai_step_ifv(sim, s, &idx, &mut budget, i, team, push_dir) {
             continue;
         }
-        if is_heavy_armor(def) && ai_step_armor(sim, s, &idx, &mut budget, i, team, push_dir) {
+        if profile.allow_reverse_retreat && is_heavy_armor(def) && ai_step_armor(sim, s, &idx, &mut budget, i, team, push_dir) {
             continue;
         }
         if is_recon_inf(def) && ai_step_sniper(sim, s, &idx, &mut budget, i, team, push_dir) {

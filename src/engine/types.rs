@@ -276,6 +276,20 @@ pub const FLAG_ATTACK_BLDG: u8 = 1 << 5;
 pub const FLAG_UNLOAD_AT_DEST: u8 = 1 << 6;
 pub const FLAG_RADAR_OFF: u8 = 1 << 7;     // Radar AA muted ([R]) to evade incoming SEAD missiles!
 
+// AI Difficulty Tiers (deterministic command-tempo throttling + Art-of-War tactical playbook; zero cheats!)
+pub const AI_DIFF_EASY: u8 = 0;   // RECRUIT   : 60-tick cycle, 2 cmds/cycle (~40 APM)
+pub const AI_DIFF_MEDIUM: u8 = 1; // COMMANDER : 40-tick cycle, 3 cmds/cycle (~90 APM, default)
+pub const AI_DIFF_HARD: u8 = 2;   // COLONEL   : 28-tick cycle, 4 cmds/cycle (~170 APM)
+pub const AI_DIFF_BRUTAL: u8 = 3; // SUN TZU   : 20-tick cycle, 6 cmds/cycle (~360 APM)
+pub const NUM_AI_DIFFS: usize = 4;
+pub const AI_DIFF_NAMES: [&str; NUM_AI_DIFFS] = ["EASY", "MEDIUM", "HARD", "BRUTAL"];
+pub const AI_DIFF_SUBS: [&str; NUM_AI_DIFFS] = [
+    "2 CMD/3.0S",
+    "3 CMD/2.0S",
+    "4 CMD/1.4S",
+    "6 CMD/1.0S",
+];
+
 // Tactical formation shapes (used by CMD_MOVE_FORM & CMD_DEPLOY_PLACE)
 pub const FORM_AUTO: u8 = 0;
 pub const FORM_LINE: u8 = 1;
@@ -452,6 +466,7 @@ pub const CMD_MOVE_FORM: u8 = 16;     // Oriented formation move (facing256 in t
 pub const CMD_TOGGLE_RADAR: u8 = 17;  // Toggle active RADAR_AA emitter on/off ([R]) to evade SEAD!
 pub const CMD_SPAWN_CARD: u8 = 18;    // Deploy unit (+ optional paired transport) from deck card slot `unit_type`!
 pub const CMD_FIRE_POS: u8 = 19;      // Ground/indirect artillery fire-position order (flags bit 0 = smoke shell)!
+pub const CMD_SET_AI_DIFF: u8 = 20;   // Set deterministic AI difficulty tier (0=EASY..3=BRUTAL in `flags`)!
 
 impl Command {
     pub fn move_units(team: u8, unit_ids: Vec<u16>, x_fp: i32, y_fp: i32, flags: u8) -> Self {
@@ -510,6 +525,9 @@ impl Command {
     }
     pub fn fire_pos(team: u8, unit_ids: Vec<u16>, x_fp: i32, y_fp: i32, smoke: bool) -> Self {
         Self { op: CMD_FIRE_POS, team, unit_ids, x_fp, y_fp, flags: if smoke { 1 } else { 0 }, target_id: -1, unit_type: 0, count: 0 }
+    }
+    pub fn set_ai_difficulty(diff: u8) -> Self {
+        Self { op: CMD_SET_AI_DIFF, team: 0, unit_ids: Vec::new(), x_fp: 0, y_fp: 0, flags: diff.min((NUM_AI_DIFFS - 1) as u8), target_id: -1, unit_type: 0, count: 0 }
     }
 }
 

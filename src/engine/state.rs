@@ -47,6 +47,7 @@ pub struct SimState {
     pub phase: i32,         // 0=PHASE_DEPLOY (paused setup), 1=PHASE_BATTLE
     pub obj_flags: i32,
     pub deploy_ai_done: i32, // bitmask: bit 0 = Blue deploy AI done, bit 1 = Red deploy AI done
+    pub ai_difficulty: i32,  // 0=EASY, 1=MEDIUM (default), 2=HARD, 3=BRUTAL
 
     // Active Rogue-AI Factions & WARNO 50-AP Match Battlegroup Pools (zero implicit padding!)
     pub team_faction: [i32; 2],               // 0=AEGIS, 1=FERRUM-9, 2=CHIMERA
@@ -822,6 +823,7 @@ impl SimState {
         self.winner = -1;
         self.terrain_ver = 1;
         self.deploy_ai_done = 0;
+        self.ai_difficulty = AI_DIFF_MEDIUM as i32;
         self.team_faction = [FACTION_AEGIS as i32, FACTION_FERRUM as i32];
         self.deck_card_cnt = [0, 0];
         self.deck_trn[0].fill(NO_TRANSPORT);

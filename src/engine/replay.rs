@@ -43,13 +43,14 @@ impl CommandLog {
         self.by_tick.get(&tick).map(|v| v.as_slice()).unwrap_or(&[])
     }
 
-    /// Pack into compact deterministic binary `.nor` replay bytes (NOR4 includes both ArmyDeck codes!).
+    /// Pack into compact deterministic binary `.nor` replay bytes (NOR4 includes ArmyDecks + AI difficulty!).
     pub fn encode_binary_with_decks(
         &self,
         seed: u32,
         scenario_mode: i32,
         map_id: i32,
         end_tick: i32,
+        ai_difficulty: u8,
         blue_deck: &ArmyDeck,
         red_deck: &ArmyDeck,
     ) -> Vec<u8> {
@@ -61,6 +62,7 @@ impl CommandLog {
         out.extend_from_slice(&scenario_mode.to_le_bytes());
         out.extend_from_slice(&map_id.to_le_bytes());
         out.extend_from_slice(&end_tick.to_le_bytes());
+        out.push(ai_difficulty.min((NUM_AI_DIFFS - 1) as u8));
         out.extend_from_slice(&(b_code.len() as u16).to_le_bytes());
         out.extend_from_slice(b_code.as_bytes());
         out.extend_from_slice(&(r_code.len() as u16).to_le_bytes());
@@ -105,7 +107,7 @@ impl CommandLog {
 
     pub fn decode_binary_with_decks(
         data: &[u8],
-    ) -> Result<(u32, i32, i32, i32, ArmyDeck, ArmyDeck, CommandLog), &'static str> {
+    ) -> Result<(u32, i32, i32, i32, u8, ArmyDeck, ArmyDeck, CommandLog), &'static str> {
         if data.len() < 24 || (&data[0..4] != b"NOR3" && &data[0..4] != b"NOR4") {
             return Err("Invalid NOR3/NOR4 replay header");
         }
@@ -132,7 +134,10 @@ impl CommandLog {
         let map_id = read_i32(data, &mut pos)?;
         let end_tick = read_i32(data, &mut pos)?;
 
-        let (blue_deck, red_deck) = if is_v4 {
+        let (ai_difficulty, blue_deck, red_deck) = if is_v4 {
+            if pos + 1 > data.len() { return Err("Unexpected EOF in ai_difficulty"); }
+            let diff = data[pos].min((NUM_AI_DIFFS - 1) as u8);
+            pos += 1;
             let blen = read_u16(data, &mut pos)? as usize;
             if pos + blen > data.len() { return Err("Unexpected EOF in blue deck"); }
             let bs = std::str::from_utf8(&data[pos..pos + blen]).map_err(|_| "Invalid UTF-8 in blue deck")?;
@@ -143,9 +148,9 @@ impl CommandLog {
             pos += rlen;
             let bd = ArmyDeck::decode_code(bs, "BLUE").unwrap_or_else(|_| ArmyDeck::starter_deck(FACTION_AEGIS));
             let rd = ArmyDeck::decode_code(rs, "RED").unwrap_or_else(|_| ArmyDeck::starter_deck(FACTION_FERRUM));
-            (bd, rd)
+            (diff, bd, rd)
         } else {
-            (ArmyDeck::starter_deck(FACTION_AEGIS), ArmyDeck::starter_deck(FACTION_FERRUM))
+            (AI_DIFF_MEDIUM, ArmyDeck::starter_deck(FACTION_AEGIS), ArmyDeck::starter_deck(FACTION_FERRUM))
         };
 
         let count = read_u32(data, &mut pos)? as usize;
@@ -172,11 +177,11 @@ impl CommandLog {
                 op, team, unit_ids, x_fp, y_fp, flags, target_id, unit_type, count: cnt,
             });
         }
-        Ok((seed, scenario_mode, map_id, end_tick, blue_deck, red_deck, log))
+        Ok((seed, scenario_mode, map_id, end_tick, ai_difficulty, blue_deck, red_deck, log))
     }
 
     pub fn decode_binary(data: &[u8]) -> Result<(u32, i32, i32, i32, CommandLog), &'static str> {
-        let (seed, mode, map_id, end_tick, _bd, _rd, log) = Self::decode_binary_with_decks(data)?;
+        let (seed, mode, map_id, end_tick, _diff, _bd, _rd, log) = Self::decode_binary_with_decks(data)?;
         Ok((seed, mode, map_id, end_tick, log))
     }
 }
@@ -250,6 +255,7 @@ pub struct GameSession {
     pub seed: u32,
     pub scenario_mode: i32,
     pub map_id: i32,
+    pub ai_difficulty: u8,
     pub blue_deck: ArmyDeck,
     pub red_deck: ArmyDeck,
     pub state: Box<SimState>,
@@ -280,6 +286,7 @@ impl GameSession {
             seed,
             scenario_mode,
             map_id,
+            ai_difficulty: AI_DIFF_MEDIUM,
             blue_deck: ArmyDeck::starter_deck(FACTION_AEGIS),
             red_deck: ArmyDeck::starter_deck(FACTION_FERRUM),
             state: SimState::new_boxed(),
@@ -306,6 +313,19 @@ impl GameSession {
         self.init_custom_match(seed, scenario_mode, map_id, b_deck, r_deck);
     }
 
+    pub fn init_custom_match_with_diff(
+        &mut self,
+        seed: u32,
+        scenario_mode: i32,
+        map_id: i32,
+        blue_deck: ArmyDeck,
+        red_deck: ArmyDeck,
+        ai_difficulty: u8,
+    ) {
+        self.ai_difficulty = ai_difficulty.min((NUM_AI_DIFFS - 1) as u8);
+        self.init_custom_match(seed, scenario_mode, map_id, blue_deck, red_deck);
+    }
+
     pub fn init_custom_match(
         &mut self,
         seed: u32,
@@ -320,6 +340,7 @@ impl GameSession {
         self.blue_deck = blue_deck;
         self.red_deck = red_deck;
         self.state.reset(seed, self.map_id);
+        self.state.ai_difficulty = self.ai_difficulty as i32;
         self.state.apply_deck(0, &self.blue_deck);
         self.state.apply_deck(1, &self.red_deck);
         self.state.spawn_scenario(scenario_mode);
@@ -474,6 +495,7 @@ impl GameSession {
             self.scenario_mode,
             self.map_id,
             self.max_recorded_tick,
+            self.ai_difficulty,
             &self.blue_deck,
             &self.red_deck,
         )
@@ -481,13 +503,15 @@ impl GameSession {
 
     pub fn load_binary_replay(&mut self, data: &[u8]) -> Result<(i32, usize, u32, f64), &'static str> {
         let t0 = Instant::now();
-        let (seed, mode, map_id, end_tick, blue_deck, red_deck, log) = CommandLog::decode_binary_with_decks(data)?;
+        let (seed, mode, map_id, end_tick, ai_diff, blue_deck, red_deck, log) = CommandLog::decode_binary_with_decks(data)?;
         self.seed = seed;
         self.scenario_mode = mode;
         self.map_id = map_id.rem_euclid(NUM_MAPS as i32);
+        self.ai_difficulty = ai_diff;
         self.blue_deck = blue_deck;
         self.red_deck = red_deck;
         self.state.reset(seed, self.map_id);
+        self.state.ai_difficulty = self.ai_difficulty as i32;
         self.state.apply_deck(0, &self.blue_deck);
         self.state.apply_deck(1, &self.red_deck);
         self.state.spawn_scenario(mode);
@@ -529,6 +553,7 @@ impl GameSession {
 
         let mut fresh_state = SimState::new_boxed();
         fresh_state.reset(self.seed, self.map_id);
+        fresh_state.ai_difficulty = self.ai_difficulty as i32;
         fresh_state.apply_deck(0, &self.blue_deck);
         fresh_state.apply_deck(1, &self.red_deck);
         fresh_state.spawn_scenario(self.scenario_mode);

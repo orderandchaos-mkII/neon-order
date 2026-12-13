@@ -826,6 +826,9 @@ impl Simulation {
             CMD_SET_BLUE_AI => {
                 s.blue_ai = if cmd.flags != 0 { 1 } else { 0 };
             }
+            CMD_SET_AI_DIFF => {
+                s.ai_difficulty = (cmd.flags as i32).clamp(0, (NUM_AI_DIFFS - 1) as i32);
+            }
             CMD_MOVE => {
                 if cmd.unit_ids.is_empty() { return; }
                 // Cleanly evacuate any garrisoned squads first so they march out of their building!
