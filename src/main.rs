@@ -26,6 +26,10 @@ use winit::window::{Fullscreen, Window, WindowId};
 
 use neon_order::audio::synth::SfxId;
 use neon_order::audio::SoundEngine;
+use neon_order::engine::deck::ArmyDeck;
+use neon_order::engine::factions::{
+    faction_transports, FACTION_AEGIS, FACTION_FERRUM, NUM_UNIT_TYPES,
+};
 use neon_order::engine::maps::MAPS;
 use neon_order::engine::math::{atan2_256, FP_SHIFT};
 use neon_order::engine::replay::{GameSession, SessionMode};
@@ -46,6 +50,11 @@ fn main() {
     if let Some(pos) = args.iter().position(|a| a == "--screenshot") {
         let dir = args.get(pos + 1).map(|s| s.as_str()).unwrap_or(".");
         run_headless_screenshots(dir);
+        return;
+    }
+    if let Some(pos) = args.iter().position(|a| a == "--dump-ui-shots") {
+        let dir = args.get(pos + 1).map(|s| s.as_str()).unwrap_or(".");
+        run_dump_ui_shots(dir);
         return;
     }
 
@@ -203,7 +212,7 @@ fn run_headless_screenshots(dir: &str) {
     // 5. Hi-Res Detailed Units, Human-to-Building Scale & Smooth Cutaway Fade Close-Up (1280x720 @ 1.85x!)
     let mut showcase = GameSession::new_on_map(0x51a7_f00d, 0, 0);
     showcase.sim.enable_red_ai = false;
-    for i in 0..MAX_UNITS { showcase.state.u_active[i] = 0; }
+    showcase.state.u_active.fill(0);
     showcase.state.unit_alive = 0;
     let u_mch = showcase.state.spawn_unit(0, UTYPE_WALKER,   (122 * TILE_PX) << FP_SHIFT, (120 * TILE_PX) << FP_SHIFT, 2) as usize;
     let u_ifv = showcase.state.spawn_unit(0, UTYPE_IFV,      (124 * TILE_PX) << FP_SHIFT, (118 * TILE_PX) << FP_SHIFT, 1) as usize;
@@ -341,7 +350,7 @@ fn run_headless_screenshots(dir: &str) {
     // 11. Close-Up 2x Hi-Res Map Textures + Mech Deep-River Wading + Rocky River Ford Showcase (1920x1080 @ 1.65x!)
     let mut wade_s = GameSession::new_on_map(0x51a7_f00d, 0, 0);
     wade_s.sim.enable_red_ai = false;
-    for i in 0..MAX_UNITS { wade_s.state.u_active[i] = 0; }
+    wade_s.state.u_active.fill(0);
     wade_s.state.unit_alive = 0;
     let mut ford_pt = (110, 100);
     'find_ford: for ty in 60..170 {
@@ -392,7 +401,7 @@ fn run_headless_screenshots(dir: &str) {
     // 13. Close-Up Burning & Blocking Vehicle Wrecks + 12-Frame Volumetric Explosions + Pixel-Art Fire Sprites QA!
     let mut fx_s = GameSession::new_on_map(0xbeef_1700, 0, 0);
     fx_s.sim.enable_red_ai = false;
-    for i in 0..MAX_UNITS { fx_s.state.u_active[i] = 0; }
+    fx_s.state.u_active.fill(0);
     fx_s.state.unit_alive = 0;
     // Clear flat highway plaza around (108..126, 114..130) so wrecks, fires, explosions & live routing units shine clearly!
     for ty in 114..130 {
@@ -466,7 +475,7 @@ fn run_headless_screenshots(dir: &str) {
     renderer.show_objectives = false;
     let mut smk_s = GameSession::new_on_map(0xbeef_1800, 0, 0);
     smk_s.sim.enable_red_ai = false;
-    for i in 0..MAX_UNITS { smk_s.state.u_active[i] = 0; }
+    smk_s.state.u_active.fill(0);
     smk_s.state.unit_alive = 0;
     let qa_apc = smk_s.state.spawn_unit(0, UTYPE_APC, (114 * TILE_PX) << FP_SHIFT, (124 * TILE_PX) << FP_SHIFT, 1) as usize;
     let qa_p1 = smk_s.state.spawn_unit(0, UTYPE_BREACHER, (114 * TILE_PX) << FP_SHIFT, (124 * TILE_PX) << FP_SHIFT, 1) as usize;
@@ -593,6 +602,115 @@ fn run_headless_screenshots(dir: &str) {
     renderer.write_png(&format!("{dir}/junkyard_approach_qa.png")).expect("write junkyard approach qa");
 
     println!("Wrote 22 QA PNGs (urban fighting areas, junkyard, dynamic AoC frontline & terrain zones, conquest victory, in-smoke explosions, deploy belts, keys overlay, maps & unit showcase) to {dir}");
+}
+
+fn run_dump_ui_shots(dir: &str) {
+    let _ = std::fs::create_dir_all(dir);
+    let mut renderer = PixelRenderer::with_size(1280, 720);
+    let disp = DisplaySettings { win_w: 1280, win_h: 720, ..DisplaySettings::default() };
+    let audio_hud = || AudioHudState { muted: false, music_on: true, active_voices: 14 };
+    let empty_sel = BTreeSet::new();
+
+    // 1. launch_menu.png — Launch Menu with Blue/Red Faction & Army Selectors + Armory CTA
+    let mut menu_s = GameSession::new_on_map(0x51a7_c0de, 1, 0);
+    renderer.show_launch_menu = true;
+    renderer.show_armory = false;
+    renderer.fog_of_war = false;
+    renderer.armory.set_launch_faction(0, FACTION_AEGIS);
+    renderer.armory.set_launch_faction(1, FACTION_FERRUM);
+    let fit_z = renderer.fit_overview_zoom();
+    renderer.set_zoom_instant(fit_z);
+    renderer.center_camera_on_world(WORLD_W_PX / 2, WORLD_H_PX / 2);
+    renderer.mouse_fb_x = 0;
+    renderer.mouse_fb_y = 0;
+    renderer.render(&menu_s, &empty_sel, true, 1.0, audio_hud(), &disp);
+    renderer.write_png(&format!("{dir}/launch_menu.png")).expect("write launch_menu.png");
+
+    // 2. armory_main.png — Full-Screen 50-AP 7-Tab Armory Matrix + Right Dossier Turntable
+    renderer.show_launch_menu = false;
+    renderer.show_armory = true;
+    renderer.armory.select_faction(FACTION_AEGIS);
+    renderer.armory.picker_tab = None;
+    renderer.armory.preview_expansion = None;
+    // Select an iconic infantry card paired with a transport so Vet + Transport editor + 32-dir turntable shine!
+    if let Some(idx) = renderer.armory.active_deck.cards.iter().position(|c| {
+        let d = &UNIT_DEFS[(c.unit_type as usize).min(NUM_UNIT_TYPES - 1)];
+        d.can_garrison && c.transport_type != NO_TRANSPORT
+    }) {
+        renderer.armory.selected_card_idx = Some(idx);
+        renderer.armory.inspected_unit = renderer.armory.active_deck.cards[idx].unit_type;
+    }
+    renderer.armory.turntable_frame = 18;
+    renderer.mouse_fb_x = 0;
+    renderer.mouse_fb_y = 0;
+    renderer.render(&menu_s, &empty_sel, true, 1.0, audio_hud(), &disp);
+    renderer.write_png(&format!("{dir}/armory_main.png")).expect("write armory_main.png");
+
+    // 3. armory_picker.png — Armory Unit Picker Modal (Ferrum-9 INF w/ Vet & APC/IFV/Sub-Drill Transport Selectors!)
+    renderer.armory.select_faction(FACTION_FERRUM);
+    renderer.armory.open_picker(TAB_INF);
+    let f_trans = faction_transports(FACTION_FERRUM);
+    // Select Mole Subterranean Drill APC (index 3) so all 4 transport options & combined cost shine!
+    if let Some(&t_drill) = f_trans.get(3).or_else(|| f_trans.get(1)) {
+        renderer.armory.picker_transport = t_drill;
+    }
+    renderer.armory.turntable_frame = 22;
+    renderer.mouse_fb_x = 0;
+    renderer.mouse_fb_y = 0;
+    renderer.render(&menu_s, &empty_sel, true, 1.0, audio_hud(), &disp);
+    renderer.write_png(&format!("{dir}/armory_picker.png")).expect("write armory_picker.png");
+
+    // 4. battle_hud_7tab.png — Live Battle with 7-Tab Call-In Bar, Radar AA & Artillery Controls
+    renderer.show_armory = false;
+    renderer.show_launch_menu = false;
+    renderer.clear_cosmetics();
+    renderer.fog_of_war = true;
+    let blue_deck = ArmyDeck::starter_deck(FACTION_AEGIS);
+    let red_deck = ArmyDeck::starter_deck(FACTION_FERRUM);
+    menu_s.init_custom_match(0x51a7_c0de, 2, 0, blue_deck, red_deck);
+    for _ in 0..85 {
+        menu_s.step_live();
+        renderer.ingest_events(&menu_s.sim, &menu_s.state);
+        renderer.step_fx();
+    }
+    // Spawn a friendly AEGIS Radar AA (id 27) & Indirect SPH (id 24) near bridgehead to verify RDR badge & pills!
+    let aa_id = menu_s.state.spawn_unit(0, 27, (108 * TILE_PX) << FP_SHIFT, (122 * TILE_PX) << FP_SHIFT, 1) as usize;
+    let sph_id = menu_s.state.spawn_unit(0, 24, (103 * TILE_PX) << FP_SHIFT, (126 * TILE_PX) << FP_SHIFT, 1) as usize;
+    menu_s.state.u_heading[aa_id] = 24;
+    menu_s.state.u_heading[sph_id] = 16;
+    menu_s.state.req[0] = 260;
+
+    // Set realistic partial & depleted call-in availability in TAB_INF so live rem/max states show clearly
+    let cnt = (menu_s.state.deck_card_cnt[0].max(0) as usize).min(MAX_DECK_CARDS);
+    let mut inf_seen = 0usize;
+    for slot in 0..cnt {
+        let ut = menu_s.state.deck_unit[0][slot] as usize;
+        if ut < NUM_UNIT_TYPES && UNIT_DEFS[ut].tab == TAB_INF {
+            if inf_seen == 1 && menu_s.state.deck_rem[0][slot] > 2 {
+                menu_s.state.deck_rem[0][slot] = menu_s.state.deck_rem[0][slot].saturating_sub(2);
+            } else if inf_seen == 4 {
+                menu_s.state.deck_rem[0][slot] = 0;
+            }
+            inf_seen += 1;
+        }
+    }
+
+    let mut bsel = BTreeSet::new();
+    bsel.insert(aa_id);
+    bsel.insert(sph_id);
+    renderer.control_groups = std::array::from_fn(|_| Vec::new());
+    renderer.control_groups[0] = vec![aa_id, sph_id];
+    renderer.active_deck_tab = TAB_INF;
+    renderer.show_objectives = false;
+    renderer.set_zoom_instant(0.82);
+    renderer.center_camera_on_world(110 * TILE_PX, 122 * TILE_PX);
+    renderer.update_fog_of_war(&menu_s.state, true);
+    for _ in 0..6 {
+        renderer.render(&menu_s, &bsel, false, 1.0, audio_hud(), &disp);
+    }
+    renderer.write_png(&format!("{dir}/battle_hud_7tab.png")).expect("write battle_hud_7tab.png");
+
+    println!("Wrote 4 UI QA PNGs (launch_menu, armory_main, armory_picker, battle_hud_7tab) to {dir}");
 }
 
 struct App {
@@ -794,6 +912,135 @@ impl App {
         self.renderer.toast(format!("DEPLOY {} ({} REQ){} - CLICK MAP", def.name, def.cost, tier_txt), 140);
     }
 
+    fn prime_spawn_card(&mut self, card_slot: u8) {
+        if self.session.mode != SessionMode::Live || self.session.state.winner != -1 {
+            return;
+        }
+        let s = &*self.session.state;
+        let si = card_slot as usize;
+        if si >= (s.deck_card_cnt[0].max(0) as usize).min(MAX_DECK_CARDS) {
+            return;
+        }
+        let ut = s.deck_unit[0][si];
+        if (ut as usize) >= NUM_UNIT_TYPES {
+            return;
+        }
+        let trn = s.deck_trn[0][si];
+        let rem = s.deck_rem[0][si];
+        let def = &UNIT_DEFS[ut as usize];
+        let mut total_cost = def.cost;
+        if trn != NO_TRANSPORT && (trn as usize) < NUM_UNIT_TYPES {
+            total_cost += UNIT_DEFS[trn as usize].cost;
+        }
+        if rem == 0 {
+            self.audio.play_ui(SfxId::UiAlert);
+            self.renderer.toast(format!("{} CARD DEPLETED (0 LEFT)", def.name), 100);
+            return;
+        }
+        if s.req[0] < total_cost {
+            self.audio.play_ui(SfxId::UiAlert);
+            self.renderer.toast(format!("NEED {} REQ FOR {} (HAVE {})", total_cost, def.name, s.req[0]), 110);
+            return;
+        }
+        self.audio.play_ui(SfxId::UiSelect);
+        self.renderer.ability_mode = AbilityMode::SpawnCard(card_slot);
+        let tier_txt = match def.deploy_tier {
+            DEPLOY_RECON => " [RECON FWD]",
+            DEPLOY_INFILTRATE => " [INFILTRATOR]",
+            _ => "",
+        };
+        self.renderer.toast(
+            format!("CALL-IN {} ({} REQ, {} LEFT){} - CLICK MAP", def.name, total_cost, rem, tier_txt),
+            140,
+        );
+    }
+
+    fn trigger_radar_toggle(&mut self) -> bool {
+        if self.session.mode != SessionMode::Live || self.session.state.winner != -1 {
+            return false;
+        }
+        let s = &*self.session.state;
+        let radar_ids: Vec<u16> = self.selected.iter()
+            .copied()
+            .filter(|&u| {
+                u < MAX_UNITS
+                    && s.u_active[u] != 0
+                    && s.u_team[u] == 0
+                    && (UNIT_DEFS[s.u_type[u] as usize].traits & TRAIT_RADAR_AA) != 0
+            })
+            .map(|u| u as u16)
+            .collect();
+        if radar_ids.is_empty() {
+            return false;
+        }
+        let n = radar_ids.len();
+        self.session.enqueue_command(Command::toggle_radar(0, radar_ids));
+        self.audio.play_ui(SfxId::UiSelect);
+        self.renderer.toast(format!("RADAR EMISSIONS TOGGLED ON {} AA UNIT(S) [R]", n), 110);
+        true
+    }
+
+    fn prime_fire_pos(&mut self, smoke: bool) -> bool {
+        if self.session.mode != SessionMode::Live || self.session.state.winner != -1 {
+            return false;
+        }
+        let s = &*self.session.state;
+        let has_arty = self.selected.iter().any(|&u| {
+            u < MAX_UNITS
+                && s.u_active[u] != 0
+                && s.u_team[u] == 0
+                && (UNIT_DEFS[s.u_type[u] as usize].traits & TRAIT_INDIRECT_ARTY) != 0
+        });
+        if !has_arty {
+            let mut found = None;
+            for i in 0..MAX_UNITS {
+                if s.u_active[i] != 0
+                    && s.u_team[i] == 0
+                    && (UNIT_DEFS[s.u_type[i] as usize].traits & TRAIT_INDIRECT_ARTY) != 0
+                {
+                    found = Some(i);
+                    break;
+                }
+            }
+            if let Some(id) = found {
+                self.selected.clear();
+                self.selected.insert(id);
+            } else {
+                self.audio.play_ui(SfxId::UiAlert);
+                self.renderer.toast("NO INDIRECT ARTILLERY ON FIELD FOR FIRE POS [B]", 110);
+                return false;
+            }
+        }
+        self.audio.play_ui(SfxId::UiSelect);
+        self.renderer.ability_mode = AbilityMode::FirePos { smoke };
+        self.renderer.toast(
+            if smoke {
+                "ARTY SMOKE BARRAGE [SH+B] - LEFT-CLICK TARGET"
+            } else {
+                "ARTY FIRE POSITION [B] - LEFT-CLICK TARGET"
+            },
+            130,
+        );
+        true
+    }
+
+    fn dispatch_armory_action(&mut self, action: ArmoryAction) {
+        if action == ArmoryAction::None {
+            return;
+        }
+        let msg = self.renderer.apply_armory_action(action);
+        match action {
+            ArmoryAction::PickerAddCard | ArmoryAction::LaunchWithDeck => self.audio.play_ui(SfxId::UiSpawn),
+            ArmoryAction::DeleteArmy | ArmoryAction::RemoveDeckCard(_) => self.audio.play_ui(SfxId::UiAlert),
+            _ => self.audio.play_ui(SfxId::UiSelect),
+        }
+        if !self.renderer.show_armory
+            && let Some(m) = msg
+        {
+            self.renderer.toast(m, 140);
+        }
+    }
+
     fn cycle_formation(&mut self) {
         self.active_formation = next_formation(self.active_formation);
         self.renderer.active_formation = self.active_formation;
@@ -879,6 +1126,21 @@ impl App {
             }
         } else if enemy >= 0 {
             self.session.enqueue_command(Command::attack_unit(0, ids, enemy as i16));
+        } else if self.is_alt_held() && !is_deploy {
+            let arty_ids: Vec<u16> = ids.iter()
+                .copied()
+                .filter(|&u| (UNIT_DEFS[self.session.state.u_type[u as usize] as usize].traits & TRAIT_INDIRECT_ARTY) != 0)
+                .collect();
+            if !arty_ids.is_empty() {
+                let smoke = self.is_shift_held();
+                self.session.enqueue_command(Command::fire_pos(0, arty_ids, wx << FP_SHIFT, wy << FP_SHIFT, smoke));
+                self.renderer.toast(if smoke { "ARTY SMOKE BARRAGE ORDERED!" } else { "ARTY FIRE POSITION ORDERED!" }, 100);
+            } else {
+                let mut flags = form_bits;
+                if self.is_shift_held() { flags |= 1; }
+                if reverse { flags |= 2; }
+                self.session.enqueue_command(Command::move_formation(0, ids, wx << FP_SHIFT, wy << FP_SHIFT, -1, flags));
+            }
         } else if is_deploy {
             if self.is_shift_held() || prev.queue_order {
                 let mut flags = form_bits;
@@ -934,7 +1196,15 @@ impl App {
         self.renderer.active_formation = FORM_PRESERVE;
         let map_id = if mode == 0 { 0 } else { self.renderer.selected_map_id };
         let seed = if mode == 0 { 0x51a7_c0de } else { (self.last_frame.elapsed().subsec_nanos() ^ 0x51a7_c0de) | 1 };
-        self.session.init_new_match_on_map(seed, mode, map_id);
+        if mode == 0 {
+            self.session.init_new_match_on_map(seed, mode, map_id);
+        } else {
+            let blue_deck = self.renderer.armory.launch_deck_for(0);
+            let red_deck = self.renderer.armory.launch_deck_for(1);
+            self.session.init_custom_match(seed, mode, map_id, blue_deck, red_deck);
+        }
+        self.renderer.show_armory = false;
+        self.renderer.active_deck_tab = TAB_INF;
         self.speed = 1.0;
 
         if mode == 3 {
@@ -990,7 +1260,7 @@ impl App {
             }
             self.control_groups[0] = g1;
             self.control_groups[1] = g2;
-            self.renderer.toast(format!("{mname} // DEPLOY PHASE: RMB-DRAG FORM, SHIFT+RMB QUEUE, Y:DROP@, SPACE:GO!"), 260);
+            self.renderer.toast(format!("{mname} // DEPLOY PHASE: RMB-DRAG FORM, SHIFT+RMB QUEUE, Y:DROP-AT, SPACE:GO!"), 260);
         }
         self.sync_renderer_groups();
     }
@@ -1001,8 +1271,10 @@ impl App {
         let mut best_d = ((22.0 * self.renderer.zoom).max(15.0) as i32).pow(2);
         for i in 0..MAX_UNITS {
             if s.u_active[i] == 0 || s.u_state[i] == STATE_EMBARKED { continue; }
-            if let Some(tf) = team_filter {
-                if s.u_team[i] != tf { continue; }
+            if let Some(tf) = team_filter
+                && s.u_team[i] != tf
+            {
+                continue;
             }
             let def = &UNIT_DEFS[s.u_type[i] as usize];
             let wx = s.u_x[i] >> FP_SHIFT;
@@ -1124,8 +1396,23 @@ impl App {
             return true;
         }
 
+        // 1c. Full-Screen 50-AP Battlegroup Armory
+        if self.renderer.show_armory {
+            let act = self.renderer.armory_hit_test(fx, fy, false);
+            self.dispatch_armory_action(act);
+            return true;
+        }
+
         // 2. Launch Overlay
         if self.renderer.show_launch_menu {
+            if lay.launch_btn_armory.contains(fx, fy) {
+                self.renderer.armory.refresh_from_disk();
+                self.renderer.armory.select_faction(self.renderer.armory.blue_faction);
+                self.renderer.show_armory = true;
+                self.renderer.show_launch_menu = false;
+                self.audio.play_ui(SfxId::UiSelect);
+                return true;
+            }
             if lay.launch_btn_keys.contains(fx, fy) {
                 self.renderer.show_keys_overlay = true;
                 self.audio.play_ui(SfxId::UiSelect);
@@ -1141,6 +1428,49 @@ impl App {
                     self.select_preview_map(idx as i32);
                     return true;
                 }
+            }
+            // Blue & Red Faction + Saved Army Selectors
+            for (fi, r) in lay.launch_blue_fac_btns.iter().enumerate() {
+                if r.contains(fx, fy) {
+                    self.renderer.armory.set_launch_faction(0, fi as u8);
+                    self.audio.play_ui(SfxId::UiSelect);
+                    return true;
+                }
+            }
+            if lay.launch_blue_army_prev.contains(fx, fy) {
+                self.renderer.armory.cycle_launch_army(0, -1);
+                self.audio.play_ui(SfxId::UiSelect);
+                return true;
+            }
+            if lay.launch_blue_army_next.contains(fx, fy) {
+                self.renderer.armory.cycle_launch_army(0, 1);
+                self.audio.play_ui(SfxId::UiSelect);
+                return true;
+            }
+            if lay.launch_blue_army_box.contains(fx, fy) {
+                self.renderer.armory.refresh_from_disk();
+                self.renderer.armory.select_faction(self.renderer.armory.blue_faction);
+                self.renderer.show_armory = true;
+                self.renderer.show_launch_menu = false;
+                self.audio.play_ui(SfxId::UiSelect);
+                return true;
+            }
+            for (fi, r) in lay.launch_red_fac_btns.iter().enumerate() {
+                if r.contains(fx, fy) {
+                    self.renderer.armory.set_launch_faction(1, fi as u8);
+                    self.audio.play_ui(SfxId::UiSelect);
+                    return true;
+                }
+            }
+            if lay.launch_red_army_prev.contains(fx, fy) {
+                self.renderer.armory.cycle_launch_army(1, -1);
+                self.audio.play_ui(SfxId::UiSelect);
+                return true;
+            }
+            if lay.launch_red_army_next.contains(fx, fy) {
+                self.renderer.armory.cycle_launch_army(1, 1);
+                self.audio.play_ui(SfxId::UiSelect);
+                return true;
             }
             let modes = [0, 2, 1, 3];
             for (i, r) in lay.launch_modes.iter().enumerate() {
@@ -1305,14 +1635,25 @@ impl App {
             self.pan_minimap(fx, fy, true);
             return true;
         }
-        for idx in 0..UNIT_DEFS.len() {
-            if idx < lay.deck_btns.len() && lay.deck_btns[idx].contains(fx, fy) {
-                self.prime_spawn_unit(idx as u8);
+        if lay.btn_formation.contains(fx, fy) {
+            self.cycle_formation();
+            return true;
+        }
+        // WARNO 7-Tab Call-In Category Tabs & Active Deck Unit Cards
+        for (t, tab_btn) in lay.tab_btns.iter().enumerate() {
+            if tab_btn.contains(fx, fy) {
+                self.renderer.active_deck_tab = t as u8;
+                self.audio.play_ui(SfxId::UiSelect);
                 return true;
             }
         }
-        if lay.btn_formation.contains(fx, fy) {
-            self.cycle_formation();
+        for &(r, slot) in lay.callin_card_rects.iter().take(lay.callin_card_cnt.min(8)) {
+            if r.contains(fx, fy) {
+                self.prime_spawn_card(slot);
+                return true;
+            }
+        }
+        if lay.deck_rect.contains(fx, fy) {
             return true;
         }
         if lay.controls_rect.contains(fx, fy) {
@@ -1321,9 +1662,22 @@ impl App {
             self.audio.play_ui(SfxId::UiSelect);
             return true;
         }
+        // Context-Aware Radar AA & Indirect Artillery Action Pills
+        if lay.btn_radar_toggle.w > 0 && lay.btn_radar_toggle.contains(fx, fy) {
+            self.trigger_radar_toggle();
+            return true;
+        }
+        if lay.btn_fire_pos.w > 0 && lay.btn_fire_pos.contains(fx, fy) {
+            self.prime_fire_pos(false);
+            return true;
+        }
+        if lay.btn_fire_smoke.w > 0 && lay.btn_fire_smoke.contains(fx, fy) {
+            self.prime_fire_pos(true);
+            return true;
+        }
         // Clickable Squad Control Group Pills along bottom-left of viewport!
-        for slot in 0..10 {
-            if lay.group_pills[slot].contains(fx, fy) {
+        for (slot, pill) in lay.group_pills.iter().enumerate() {
+            if pill.contains(fx, fy) {
                 if self.is_ctrl_held() {
                     self.assign_control_group(slot, false);
                 } else if self.is_shift_held() {
@@ -1346,6 +1700,7 @@ impl App {
         let mut pan_x = 0.0f32;
         let mut pan_y = 0.0f32;
         if !self.renderer.show_launch_menu
+            && !self.renderer.show_armory
             && !self.renderer.show_video_menu
             && !self.renderer.show_keys_overlay
             && !self.is_endgame_overlay_open()
@@ -1569,6 +1924,7 @@ impl ApplicationHandler for App {
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 if self.renderer.show_launch_menu
+                    || self.renderer.show_armory
                     || self.renderer.show_video_menu
                     || self.renderer.show_keys_overlay
                     || self.is_endgame_overlay_open()
@@ -1603,6 +1959,30 @@ impl ApplicationHandler for App {
                                 AbilityMode::Spawn(ut) => {
                                     self.session.enqueue_command(Command::spawn(0, ut, x_fp, y_fp));
                                     self.audio.play_ui(SfxId::UiSpawn);
+                                }
+                                AbilityMode::SpawnCard(card_slot) => {
+                                    self.session.enqueue_command(Command::spawn_card(0, card_slot, x_fp, y_fp));
+                                    self.audio.play_ui(SfxId::UiSpawn);
+                                }
+                                AbilityMode::FirePos { smoke } => {
+                                    let arty_ids: Vec<u16> = self.selected.iter()
+                                        .copied()
+                                        .filter(|&u| {
+                                            u < MAX_UNITS
+                                                && self.session.state.u_active[u] != 0
+                                                && self.session.state.u_team[u] == 0
+                                                && (UNIT_DEFS[self.session.state.u_type[u] as usize].traits & TRAIT_INDIRECT_ARTY) != 0
+                                        })
+                                        .map(|u| u as u16)
+                                        .collect();
+                                    if !arty_ids.is_empty() {
+                                        self.session.enqueue_command(Command::fire_pos(0, arty_ids, x_fp, y_fp, smoke));
+                                        self.audio.play_ui(SfxId::UiOrder);
+                                        self.renderer.toast(
+                                            if smoke { "ARTY SMOKE BARRAGE FIRED!" } else { "ARTY FIRE POSITION ORDERED!" },
+                                            100,
+                                        );
+                                    }
                                 }
                                 AbilityMode::AttackMove => if !ids.is_empty() {
                                     let flags = 1 | ((self.active_formation & 7) << 2);
@@ -1761,6 +2141,11 @@ impl ApplicationHandler for App {
                     }
                 } else if button == MouseButton::Right {
                     if state == ElementState::Pressed {
+                        if self.renderer.show_armory {
+                            let act = self.renderer.armory_hit_test(fx, fy, true);
+                            self.dispatch_armory_action(act);
+                            return;
+                        }
                         if self.renderer.ability_mode != AbilityMode::None {
                             self.renderer.ability_mode = AbilityMode::None;
                             return;
@@ -1831,8 +2216,31 @@ impl ApplicationHandler for App {
                             if code == KeyCode::Escape { self.renderer.show_video_menu = false; }
                             return;
                         }
+                        if self.renderer.show_armory {
+                            match code {
+                                KeyCode::Escape => {
+                                    if self.renderer.armory.picker_tab.is_some() {
+                                        self.dispatch_armory_action(ArmoryAction::ClosePicker);
+                                    } else {
+                                        self.dispatch_armory_action(ArmoryAction::BackToMenu);
+                                    }
+                                }
+                                KeyCode::KeyA => {
+                                    self.dispatch_armory_action(ArmoryAction::BackToMenu);
+                                }
+                                _ => {}
+                            }
+                            return;
+                        }
                         if self.renderer.show_launch_menu {
                             match code {
+                                KeyCode::KeyA => {
+                                    self.renderer.armory.refresh_from_disk();
+                                    self.renderer.armory.select_faction(self.renderer.armory.blue_faction);
+                                    self.renderer.show_armory = true;
+                                    self.renderer.show_launch_menu = false;
+                                    self.audio.play_ui(SfxId::UiSelect);
+                                }
                                 KeyCode::Digit1 => self.start_mode(0),
                                 KeyCode::Digit2 => self.start_mode(2),
                                 KeyCode::Digit3 => self.start_mode(1),
@@ -1870,7 +2278,12 @@ impl ApplicationHandler for App {
                         };
                         if let Some(slot) = digit_slot {
                             if self.is_alt_held() {
-                                self.prime_spawn_unit(slot as u8);
+                                let lay = self.renderer.layout;
+                                if slot < lay.callin_card_cnt {
+                                    self.prime_spawn_card(lay.callin_card_rects[slot].1);
+                                } else if self.session.state.deck_card_cnt[0] == 0 {
+                                    self.prime_spawn_unit(slot as u8);
+                                }
                             } else if self.is_ctrl_held() {
                                 self.assign_control_group(slot, false);
                             } else if self.is_shift_held() {
@@ -1884,22 +2297,19 @@ impl ApplicationHandler for App {
                             self.prime_spawn_unit(UTYPE_APC);
                             return;
                         }
-                        let fn_spawn = match code {
-                            KeyCode::F1  => Some(0u8),
-                            KeyCode::F2  => Some(1),
-                            KeyCode::F3  => Some(2),
-                            KeyCode::F4  => Some(3),
-                            KeyCode::F5  => Some(4),
-                            KeyCode::F6  => Some(5),
-                            KeyCode::F7  => Some(6),
-                            KeyCode::F8  => Some(7),
-                            KeyCode::F9  => Some(8),
-                            KeyCode::F10 => Some(9),
-                            KeyCode::F12 => Some(UTYPE_APC),
+                        let fn_tab = match code {
+                            KeyCode::F1 => Some(TAB_LOG),
+                            KeyCode::F2 => Some(TAB_INF),
+                            KeyCode::F3 => Some(TAB_REC),
+                            KeyCode::F4 => Some(TAB_ARM),
+                            KeyCode::F5 => Some(TAB_ART),
+                            KeyCode::F6 => Some(TAB_AA),
+                            KeyCode::F7 => Some(TAB_VTL),
                             _ => None,
                         };
-                        if let Some(ut) = fn_spawn {
-                            self.prime_spawn_unit(ut);
+                        if let Some(tab) = fn_tab {
+                            self.renderer.active_deck_tab = tab;
+                            self.audio.play_ui(SfxId::UiSelect);
                             return;
                         }
                         match code {
@@ -1916,8 +2326,15 @@ impl ApplicationHandler for App {
                             KeyCode::KeyC => self.renderer.show_los_tool = true,
                             KeyCode::KeyF => self.renderer.fog_of_war = !self.renderer.fog_of_war,
                             KeyCode::KeyR => {
-                                self.renderer.rain_fx = !self.renderer.rain_fx;
-                                self.renderer.toast(if self.renderer.rain_fx { "ACID RAIN: ON" } else { "ACID RAIN: OFF" }, 90);
+                                if !self.is_shift_held() && self.trigger_radar_toggle() {
+                                    // Handled: toggled selected Radar AA units!
+                                } else {
+                                    self.renderer.rain_fx = !self.renderer.rain_fx;
+                                    self.renderer.toast(if self.renderer.rain_fx { "ACID RAIN: ON" } else { "ACID RAIN: OFF" }, 90);
+                                }
+                            }
+                            KeyCode::KeyB => {
+                                self.prime_fire_pos(self.is_shift_held());
                             }
                             KeyCode::KeyM => {
                                 if self.is_shift_held() {
@@ -2038,6 +2455,7 @@ impl ApplicationHandler for App {
         // Eliminates 100-125 FPS unbounded software blitting CPU burn (~50%+ CPU savings on laptops/desktops!).
         let modal_idle = self.paused
             || self.renderer.show_launch_menu
+            || self.renderer.show_armory
             || self.renderer.show_video_menu
             || self.renderer.show_keys_overlay
             || self.is_endgame_overlay_open();
