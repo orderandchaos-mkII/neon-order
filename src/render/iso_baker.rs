@@ -25,6 +25,46 @@ const FAC_AEGIS: u8 = 0;
 const FAC_FERRUM: u8 = 1;
 const FAC_CHIMERA: u8 = 2;
 
+// Bespoke per-unit IDs for all 15 previously-shared (faction, chassis_kind) groups
+// so every single one of the 92 units (`0..92`) renders its own unmistakable silhouette!
+#[allow(dead_code)] const UID_AEG_BRC: u8  = 0;   // Enforcer Breachers (INF_SHIELD)
+#[allow(dead_code)] const UID_AEG_MCH: u8  = 7;   // Vanguard Strider (MECH_STRIDER)
+const UID_AEG_CMDH: u8 = 11;  // Warden CMD Mech (MECH_STRIDER)
+#[allow(dead_code)] const UID_AEG_PKP: u8  = 13;  // Peacekeeper Line (INF_LINE)
+const UID_AEG_PAC: u8  = 16;  // Pacifier Arc-Eng (INF_SHIELD)
+const UID_AEG_REC: u8  = 18;  // Specter Commandos (INF_LINE)
+const UID_AEG_SGM: u8  = 21;  // Bastion Siege-Mech (MECH_STRIDER)
+const UID_AEG_MRT: u8  = 23;  // Whisper 81mm Mortar (ART_MORTAR)
+#[allow(dead_code)] const UID_AEG_SPH: u8  = 24;  // Verdict 155mm SPH (ART_SPH)
+const UID_AEG_SMK: u8  = 25;  // Shroud Smoke-Rig (ART_MORTAR)
+const UID_AEG_CBR: u8  = 26;  // Lance Counter-Batt (ART_SPH)
+
+const UID_FER_TCMD: u8 = 32;  // Foundry CMD Tank (VEH_MBT)
+const UID_FER_HSK: u8  = 35;  // Rivet-Husk Swarm (INF_LINE)
+const UID_FER_FRN: u8  = 38;  // Furnace Thermobaric (INF_ATGM)
+const UID_FER_HMR: u8  = 39;  // Hammer AT-Crew (INF_ATGM)
+const UID_FER_SAP: u8  = 41;  // Gantry Sappers (INF_LINE)
+const UID_FER_HND: u8  = 48;  // Hound Seismic GSR (VEH_EW)
+const UID_FER_T72: u8  = 49;  // Crusher-72 MBT (VEH_MBT)
+const UID_FER_T80: u8  = 50;  // Moloch-80U ERA (VEH_MBT)
+const UID_FER_MLRS: u8 = 56;  // Brimstone 220 MLRS (ART_MLRS)
+const UID_FER_TOS: u8  = 57;  // Smelter TOS-Rocket (ART_MLRS)
+const UID_FER_JAM: u8  = 60;  // Static-Mill Jammer (VEH_EW)
+
+const UID_CHM_SCMD: u8 = 63;  // Sovereign Spider CV (MECH_SPIDER)
+const UID_CHM_PDR: u8  = 65;  // Parasite Drop-Drone (AIR_RECON)
+#[allow(dead_code)] const UID_CHM_MNT: u8  = 68;  // Mantis Stalkers (INF_PHASE)
+const UID_CHM_MRG: u8  = 72;  // Mirage Holo-EW (INF_PHASE)
+const UID_CHM_SHD: u8  = 74;  // Shade Hover-IFV (VEH_HOVER)
+const UID_CHM_OWL: u8  = 75;  // Owl Whisper-Drone (AIR_RECON)
+const UID_CHM_TACH: u8 = 77;  // Spider-Eye GSR (MECH_SPIDER)
+const UID_CHM_PHT: u8  = 78;  // Phantom Saboteurs (INF_PHASE)
+const UID_CHM_STK: u8  = 79;  // Stalker Tri-Leg TD (MECH_SPIDER)
+const UID_CHM_SCR: u8  = 81;  // Scorpion Hover-Tank (VEH_HOVER)
+const UID_CHM_FLY: u8  = 82;  // Flayer Sonic Walker (MECH_SPIDER)
+const UID_CHM_VNM: u8  = 84;  // Venom Toxin Arty (ART_MLRS)
+const UID_CHM_SHK: u8  = 85;  // Shriek Panic-MLRS (ART_MLRS)
+
 #[inline(always)]
 fn fast_floor(x: f32) -> i32 {
     let i = x as i32;
@@ -77,8 +117,10 @@ enum Mat {
     FactionGlow = 21,
     GlowHeadlight = 22,
     GlowOrange = 24,
+    GlowCyan = 25,
     GlowGold = 26,
     GlowMagenta = 27,
+    GlowBioGreen = 28,
 }
 
 impl Mat {
@@ -301,19 +343,19 @@ impl FramePose {
 }
 
 #[inline(always)]
-fn eval_model(p: V3, kind: ModelKind, faction: u8, anim: u8, pose: &FramePose) -> Hit {
+fn eval_model(p: V3, kind: ModelKind, faction: u8, unit_id: u8, anim: u8, pose: &FramePose) -> Hit {
     match kind {
-        ModelKind::InfLine          => sdf_infantry(p, 0, faction, anim),
-        ModelKind::InfShield        => sdf_infantry(p, 1, faction, anim),
-        ModelKind::InfAtgm          => sdf_infantry(p, 2, faction, anim),
-        ModelKind::InfMg            => sdf_infantry(p, 3, faction, anim),
-        ModelKind::InfJetpack       => sdf_infantry(p, 4, faction, anim),
-        ModelKind::InfPhase         => sdf_infantry(p, 5, faction, anim),
-        ModelKind::InfSniper        => sdf_infantry(p, 6, faction, anim),
-        ModelKind::InfExosuit       => sdf_infantry(p, 7, faction, anim),
-        ModelKind::InfOverseer      => sdf_infantry(p, 8, faction, anim),
-        ModelKind::InfCommand       => sdf_infantry(p, 9, faction, anim),
-        ModelKind::InfJammer        => sdf_infantry(p, 10, faction, anim),
+        ModelKind::InfLine          => sdf_infantry(p, 0, faction, unit_id, anim),
+        ModelKind::InfShield        => sdf_infantry(p, 1, faction, unit_id, anim),
+        ModelKind::InfAtgm          => sdf_infantry(p, 2, faction, unit_id, anim),
+        ModelKind::InfMg            => sdf_infantry(p, 3, faction, unit_id, anim),
+        ModelKind::InfJetpack       => sdf_infantry(p, 4, faction, unit_id, anim),
+        ModelKind::InfPhase         => sdf_infantry(p, 5, faction, unit_id, anim),
+        ModelKind::InfSniper        => sdf_infantry(p, 6, faction, unit_id, anim),
+        ModelKind::InfExosuit       => sdf_infantry(p, 7, faction, unit_id, anim),
+        ModelKind::InfOverseer      => sdf_infantry(p, 8, faction, unit_id, anim),
+        ModelKind::InfCommand       => sdf_infantry(p, 9, faction, unit_id, anim),
+        ModelKind::InfJammer        => sdf_infantry(p, 10, faction, unit_id, anim),
         ModelKind::CmdMastVeh       => sdf_cmd_mast_veh(p, faction, anim),
         ModelKind::LogTruck         => sdf_log_truck(p, faction, anim),
         ModelKind::LogCrane         => sdf_log_crane(p, faction, anim),
@@ -321,30 +363,30 @@ fn eval_model(p: V3, kind: ModelKind, faction: u8, anim: u8, pose: &FramePose) -
         ModelKind::VehIfvHull       => sdf_ifv_hull(p, faction, anim),
         ModelKind::VehIfvTurret     => sdf_ifv_turret(p, faction),
         ModelKind::VehScout         => sdf_veh_scout(p, faction),
-        ModelKind::VehHoverHull     => sdf_veh_hover_hull(p, faction, anim),
-        ModelKind::VehHoverTurret   => sdf_veh_hover_turret(p, faction),
-        ModelKind::VehMbtHull       => sdf_veh_mbt_hull(p, faction),
-        ModelKind::VehMbtTurret     => sdf_veh_mbt_turret(p, faction),
+        ModelKind::VehHoverHull     => sdf_veh_hover_hull(p, faction, unit_id, anim),
+        ModelKind::VehHoverTurret   => sdf_veh_hover_turret(p, faction, unit_id),
+        ModelKind::VehMbtHull       => sdf_veh_mbt_hull(p, faction, unit_id),
+        ModelKind::VehMbtTurret     => sdf_veh_mbt_turret(p, faction, unit_id),
         ModelKind::VehTd            => sdf_veh_td(p, faction),
         ModelKind::VehFlameHull     => sdf_veh_flame_hull(p, faction),
         ModelKind::VehFlameTurret   => sdf_veh_flame_turret(p, anim),
         ModelKind::VehDrill         => sdf_veh_drill(p, anim),
-        ModelKind::MechStriderLegs  => sdf_walker_legs(p, faction, pose),
-        ModelKind::MechStriderTorso => sdf_walker_torso(p, faction),
+        ModelKind::MechStriderLegs  => sdf_walker_legs(p, faction, unit_id, pose),
+        ModelKind::MechStriderTorso => sdf_walker_torso(p, faction, unit_id),
         ModelKind::MechQuadLegs     => sdf_mech_quad_legs(p, pose),
         ModelKind::MechQuadTorso    => sdf_mech_quad_torso(p),
-        ModelKind::MechSpiderLegs   => sdf_mech_spider_legs(p, pose),
-        ModelKind::MechSpiderTorso  => sdf_mech_spider_torso(p),
-        ModelKind::ArtMortar        => sdf_art_mortar(p, faction),
-        ModelKind::ArtSphHull       => sdf_art_sph_hull(p, faction),
-        ModelKind::ArtSphTurret     => sdf_art_sph_turret(p, faction),
-        ModelKind::ArtMlrs          => sdf_art_mlrs(p, faction),
+        ModelKind::MechSpiderLegs   => sdf_mech_spider_legs(p, unit_id, pose),
+        ModelKind::MechSpiderTorso  => sdf_mech_spider_torso(p, unit_id),
+        ModelKind::ArtMortar        => sdf_art_mortar(p, faction, unit_id),
+        ModelKind::ArtSphHull       => sdf_art_sph_hull(p, faction, unit_id),
+        ModelKind::ArtSphTurret     => sdf_art_sph_turret(p, faction, unit_id),
+        ModelKind::ArtMlrs          => sdf_art_mlrs(p, faction, unit_id),
         ModelKind::AaRadarHull      => sdf_aa_radar_hull(p, faction),
         ModelKind::AaRadarTurret    => sdf_aa_radar_turret(p, faction, anim),
         ModelKind::AaSamHull        => sdf_aa_sam_hull(p, faction),
         ModelKind::AaSamTurret      => sdf_aa_sam_turret(p, faction),
-        ModelKind::VehEw            => sdf_veh_ew(p, faction, anim),
-        ModelKind::AirRecon         => sdf_air_recon(p, faction, anim, pose),
+        ModelKind::VehEw            => sdf_veh_ew(p, faction, unit_id, anim),
+        ModelKind::AirRecon         => sdf_air_recon(p, faction, unit_id, anim, pose),
         ModelKind::AirGunship       => sdf_air_gunship(p, faction, anim, pose),
         ModelKind::AirSead          => sdf_air_sead(p, faction, anim),
         ModelKind::AirSwarm         => sdf_air_swarm(p, anim),
@@ -419,69 +461,215 @@ fn add_faction_vehicle_trim(mut h: Hit, p: V3, rear_x: f32, flank_y: f32, roof_z
 // 1. MECHS / WALKERS: STRIDER (20), GOLIATH QUAD (21), CHIMERA SPIDER (22)
 // ============================================================================
 
-fn sdf_walker_legs(p: V3, faction: u8, pose: &FramePose) -> Hit {
+fn sdf_walker_legs(p: V3, faction: u8, unit_id: u8, pose: &FramePose) -> Hit {
     let mut h = Hit::far();
     let bob = pose.bob;
     let is_chim = faction == FAC_CHIMERA;
+    let is_cmdh = unit_id == UID_AEG_CMDH;
+    let is_sgm  = unit_id == UID_AEG_SGM;
+
+    let hip_z = if is_cmdh { 0.88 } else if is_sgm { 0.74 } else { 0.78 };
+    let stance_y = if is_sgm { 0.50 } else if is_cmdh { 0.39 } else { 0.41 };
 
     // Armored pelvic gimbal + waist ring gear
-    h = h.u(sd_wedge(p, V3(0.0, 0.0, 0.80 + bob), V3(0.28, if is_chim { 0.21 } else { 0.24 }, 0.12), 0.08, 0.06, 0.03, 0.02), Mat::ArmorTrim);
-    h = h.u(sd_cyl_y(p, V3(0.0, 0.0, 0.78 + bob), 0.100, 0.43), Mat::HullDark);
-    h = h.u(sd_cyl_y(p, V3(0.0, 0.0, 0.78 + bob), 0.058, 0.49), Mat::ChromePiston);
-    h = h.u(sd_cyl_z(p, V3(0.0, 0.0, 0.94 + bob), 0.20, 0.065), Mat::WeaponMetal);
-    h = h.u(sd_wedge(p, V3(0.22, 0.0, 0.74 + bob), V3(0.11, 0.15, 0.12), 0.05, 0.02, 0.04, 0.014), Mat::HullLight);
-    h = h.u(sd_box(p, V3(0.29, 0.0, 0.76 + bob), V3(0.022, 0.08, 0.04), 0.006), if is_chim { Mat::FactionGlow } else { Mat::HazardYellow });
+    h = h.u(sd_wedge(p, V3(0.0, 0.0, hip_z + 0.02 + bob), V3(if is_sgm { 0.34 } else { 0.28 }, if is_chim { 0.21 } else if is_sgm { 0.32 } else { 0.24 }, 0.12), 0.08, 0.06, 0.03, 0.02), Mat::ArmorTrim);
+    h = h.u(sd_cyl_y(p, V3(0.0, 0.0, hip_z + bob), if is_sgm { 0.125 } else { 0.100 }, stance_y + 0.02), Mat::HullDark);
+    h = h.u(sd_cyl_y(p, V3(0.0, 0.0, hip_z + bob), 0.058, stance_y + 0.08), Mat::ChromePiston);
+    h = h.u(sd_cyl_z(p, V3(0.0, 0.0, hip_z + 0.16 + bob), if is_sgm { 0.25 } else { 0.20 }, if is_cmdh { 0.10 } else { 0.065 }), Mat::WeaponMetal);
+    h = h.u(sd_wedge(p, V3(0.24, 0.0, hip_z - 0.04 + bob), V3(if is_sgm { 0.15 } else { 0.11 }, if is_sgm { 0.20 } else { 0.15 }, 0.13), 0.05, 0.02, 0.04, 0.014), Mat::HullLight);
+    h = h.u(sd_box(p, V3(if is_sgm { 0.34 } else { 0.29 }, 0.0, hip_z - 0.02 + bob), V3(0.024, 0.10, 0.045), 0.006), if is_chim { Mat::FactionGlow } else if is_cmdh { Mat::GlowGold } else { Mat::HazardYellow });
+
+    if is_cmdh {
+        // WARDEN CMDH: Ceremonial armored hip command tassets + trailing gold-tipped data vanes!
+        for s in [-1.0f32, 1.0] {
+            h = h.u(sd_wedge(p, V3(-0.04, s * 0.32, hip_z - 0.14 + bob), V3(0.20, 0.06, 0.24), 0.04, 0.06, 0.02, 0.012), Mat::TitaniumBright);
+            h = h.u(sd_box(p, V3(-0.04, s * 0.36, hip_z - 0.14 + bob), V3(0.14, 0.022, 0.16), 0.005), Mat::GlowGold);
+        }
+    } else if is_sgm {
+        // BASTION SGM: Heavy protruding lower siege glacis apron + thick flank recoil dampers!
+        h = h.u(sd_wedge(p, V3(0.32, 0.0, hip_z - 0.16 + bob), V3(0.14, 0.24, 0.16), 0.06, 0.02, 0.04, 0.016), Mat::ArmorTrim);
+        h = h.u(sd_box(p, V3(0.41, 0.0, hip_z - 0.18 + bob), V3(0.032, 0.19, 0.075), 0.006), Mat::HazardYellow);
+    }
 
     // Wide-stanced crouched reverse-jointed chicken-walker legs
     for (side, swing, lift) in [(-1.0f32, pose.r_swing, pose.r_lift), (1.0f32, pose.l_swing, pose.l_lift)] {
-        if (p.1 - side * 0.45).abs() - 0.27 >= h.d {
+        if (p.1 - side * (stance_y + 0.05)).abs() - 0.34 >= h.d {
             continue;
         }
-        let hip   = V3(0.00, side * 0.41, 0.78 + bob);
-        let knee  = V3(0.26 + swing * 0.65, side * 0.47, 0.48 + lift * 0.5);
-        let ankle = V3(-0.14 + swing, side * 0.46, 0.18 + lift);
-        let foot  = V3(0.04 + swing, side * 0.46, 0.065 + lift);
+        let sw_k = if is_sgm { 0.72 } else { 1.0 };
+        let hip   = V3(0.00, side * stance_y, hip_z + bob);
+        let knee  = V3(0.26 + swing * 0.65 * sw_k, side * (stance_y + 0.06), (if is_cmdh { 0.54 } else { 0.48 }) + lift * 0.5);
+        let ankle = V3(-0.14 + swing * sw_k, side * (stance_y + 0.05), 0.18 + lift);
+        let foot  = V3(0.04 + swing * sw_k, side * (stance_y + 0.05), 0.065 + lift);
 
-        h = h.u(sd_wedge(p, hip.add(V3(0.02, side * 0.03, 0.02)), V3(0.17, 0.09, 0.13), 0.04, 0.04, 0.01, 0.015), Mat::HullLight);
+        h = h.u(sd_wedge(p, hip.add(V3(0.02, side * 0.03, 0.02)), V3(if is_sgm { 0.22 } else { 0.17 }, if is_sgm { 0.12 } else { 0.09 }, 0.14), 0.04, 0.04, 0.01, 0.015), Mat::HullLight);
         h = h.u(sd_cyl_y(p, hip.add(V3(0.0, side * 0.11, 0.0)), 0.065, 0.025), Mat::ArmorTrim);
 
-        h = h.u(sd_capsule(p, hip, knee, if is_chim { 0.078 } else { 0.092 }), Mat::ArmorTrim);
+        h = h.u(sd_capsule(p, hip, knee, if is_chim { 0.078 } else if is_sgm { 0.118 } else { 0.092 }), Mat::ArmorTrim);
         let thigh_mid = hip.add(knee).mul(0.5).add(V3(0.06, side * 0.035, 0.03));
-        h = h.u(sd_wedge(p, thigh_mid, V3(0.15, if is_chim { 0.08 } else { 0.095 }, 0.14), 0.06, 0.04, 0.02, 0.016), Mat::HullMid);
-        h = h.u(sd_box(p, thigh_mid.add(V3(0.09, side * 0.02, 0.02)), V3(0.045, 0.065, 0.09), 0.008), Mat::TeamMain);
+        h = h.u(sd_wedge(p, thigh_mid, V3(if is_sgm { 0.19 } else { 0.15 }, if is_chim { 0.08 } else if is_sgm { 0.135 } else { 0.095 }, 0.15), 0.06, 0.04, 0.02, 0.016), Mat::HullMid);
+        h = h.u(sd_box(p, thigh_mid.add(V3(0.10, side * 0.02, 0.02)), V3(0.048, if is_sgm { 0.09 } else { 0.065 }, 0.095), 0.008), Mat::TeamMain);
         h = h.u(sd_capsule(p, hip.add(V3(-0.10, 0.0, -0.05)), knee.add(V3(-0.10, 0.0, 0.04)), 0.030), Mat::ChromePiston);
 
-        h = h.u(sd_cyl_y(p, knee, 0.100, 0.100), Mat::ArmorTrim);
-        h = h.u(sd_cyl_y(p, knee, 0.052, 0.120), Mat::ChromePiston);
-        h = h.u(sd_wedge(p, knee.add(V3(0.10, 0.0, 0.03)), V3(0.065, 0.09, 0.095), 0.03, 0.01, 0.02, 0.012), Mat::TitaniumBright);
-        if is_chim {
-            // Swept predator knee spur
-            h = h.u(sd_taper_cap(p, knee.add(V3(0.08, side * 0.04, 0.06)), knee.add(V3(0.24, side * 0.06, 0.18)), 0.038, 0.008), Mat::FactionTrim);
+        h = h.u(sd_cyl_y(p, knee, if is_sgm { 0.125 } else { 0.100 }, if is_sgm { 0.13 } else { 0.100 }), Mat::ArmorTrim);
+        h = h.u(sd_cyl_y(p, knee, 0.052, if is_sgm { 0.15 } else { 0.120 }), Mat::ChromePiston);
+        if is_sgm {
+            // Massive vertical boxy siege knee ram-shield!
+            h = h.u(sd_wedge(p, knee.add(V3(0.14, side * 0.02, 0.04)), V3(0.095, 0.145, 0.15), 0.04, 0.02, 0.02, 0.014), Mat::TitaniumBright);
+            h = h.u(sd_box(p, knee.add(V3(0.20, side * 0.02, 0.04)), V3(0.026, 0.11, 0.085), 0.005), Mat::HazardYellow);
         } else {
-            h = h.u(sd_box(p, knee.add(V3(0.14, 0.0, 0.02)), V3(0.020, 0.065, 0.04), 0.005), Mat::HazardYellow);
+            h = h.u(sd_wedge(p, knee.add(V3(0.10, 0.0, 0.03)), V3(0.065, 0.09, 0.095), 0.03, 0.01, 0.02, 0.012), Mat::TitaniumBright);
+            if is_chim {
+                h = h.u(sd_taper_cap(p, knee.add(V3(0.08, side * 0.04, 0.06)), knee.add(V3(0.24, side * 0.06, 0.18)), 0.038, 0.008), Mat::FactionTrim);
+            } else {
+                h = h.u(sd_box(p, knee.add(V3(0.14, 0.0, 0.02)), V3(0.020, 0.065, 0.04), 0.005), if is_cmdh { Mat::GlowGold } else { Mat::HazardYellow });
+            }
         }
 
-        h = h.u(sd_capsule(p, knee, ankle, 0.068), Mat::HullMid);
+        h = h.u(sd_capsule(p, knee, ankle, if is_sgm { 0.092 } else { 0.068 }), Mat::HullMid);
         let shin_mid = knee.add(ankle).mul(0.5);
-        h = h.u(sd_wedge(p, shin_mid.add(V3(0.055, side * 0.025, 0.0)), V3(0.085, 0.082, 0.13), 0.03, 0.02, 0.015, 0.012), Mat::HullLight);
+        h = h.u(sd_wedge(p, shin_mid.add(V3(0.065, side * 0.025, 0.0)), V3(if is_sgm { 0.135 } else { 0.085 }, if is_sgm { 0.125 } else { 0.082 }, 0.15), 0.03, 0.02, 0.015, 0.012), Mat::HullLight);
         h = h.u(sd_capsule(p, knee.add(V3(-0.085, side * 0.032, -0.03)), ankle.add(V3(-0.075, side * 0.032, 0.05)), 0.024), Mat::ChromePiston);
 
-        h = h.u(sd_cyl_y(p, ankle, 0.078, 0.090), Mat::ArmorTrim);
-        h = h.u(sd_box(p, foot, V3(0.22, 0.145, 0.055), 0.015), Mat::HullDark);
+        h = h.u(sd_cyl_y(p, ankle, if is_sgm { 0.100 } else { 0.078 }, if is_sgm { 0.115 } else { 0.090 }), Mat::ArmorTrim);
+        h = h.u(sd_box(p, foot, V3(if is_sgm { 0.27 } else { 0.22 }, if is_sgm { 0.19 } else { 0.145 }, 0.060), 0.015), Mat::HullDark);
         for toe_s in [-1.0f32, 1.0] {
-            let toe_p = foot.add(V3(0.19, toe_s * 0.105, -0.008));
-            h = h.u(sd_wedge(p, toe_p, V3(0.13, 0.058, 0.052), 0.06, 0.01, 0.015, 0.008), Mat::HullMid);
-            h = h.u(sd_box(p, toe_p.add(V3(0.08, 0.0, -0.022)), V3(0.045, 0.050, 0.022), 0.005), if is_chim { Mat::FactionTrim } else { Mat::RustOxide });
+            let toe_p = foot.add(V3(if is_sgm { 0.24 } else { 0.19 }, toe_s * (if is_sgm { 0.135 } else { 0.105 }), -0.008));
+            h = h.u(sd_wedge(p, toe_p, V3(if is_sgm { 0.16 } else { 0.13 }, 0.066, 0.056), 0.06, 0.01, 0.015, 0.008), Mat::HullMid);
+            h = h.u(sd_box(p, toe_p.add(V3(0.09, 0.0, -0.022)), V3(0.048, 0.052, 0.024), 0.005), if is_chim { Mat::FactionTrim } else { Mat::RustOxide });
         }
-        h = h.u(sd_wedge(p, foot.add(V3(-0.20, 0.0, -0.008)), V3(0.12, 0.075, 0.048), 0.01, 0.05, 0.02, 0.008), Mat::HullMid);
+        h = h.u(sd_wedge(p, foot.add(V3(-0.22, 0.0, -0.008)), V3(0.13, 0.085, 0.052), 0.01, 0.05, 0.02, 0.008), Mat::HullMid);
     }
     h
 }
 
-fn sdf_walker_torso(p: V3, faction: u8) -> Hit {
+fn sdf_walker_torso(p: V3, faction: u8, unit_id: u8) -> Hit {
     let mut h = Hit::far();
-    let tz = 1.22;
     let is_chim = faction == FAC_CHIMERA;
+
+    // ---- BESPOKE [11] CMDH (WARDEN CMD MECH): Towering Command Walker w/ Twin Whip-Antennas + Golden Crown Halo! ----
+    if unit_id == UID_AEG_CMDH {
+        let tz = 1.32;
+        // Sleeker, taller stately armored command citadel torso
+        h = h.u(sd_wedge(p, V3(0.06, 0.0, tz), V3(0.48, 0.34, 0.29), 0.18, 0.10, 0.08, 0.026), Mat::HullMid);
+        h = h.u(sd_wedge(p, V3(0.10, 0.0, tz + 0.22), V3(0.36, 0.26, 0.12), 0.14, 0.06, 0.06, 0.018), Mat::TitaniumBright);
+        // Golden command visor + chest aquila crest
+        h = h.u(sd_box(p, V3(0.44, 0.0, tz + 0.08), V3(0.050, 0.22, 0.048), 0.006), Mat::GlowGold);
+        h = h.u(sd_box(p, V3(0.45, 0.0, tz - 0.08), V3(0.045, 0.16, 0.055), 0.006), Mat::TeamBright);
+
+        // Tall angular regal golden-trimmed shoulder pauldrons
+        for s in [-1.0f32, 1.0] {
+            let sh_c = V3(-0.02, s * 0.44, tz + 0.18);
+            h = h.u(sd_wedge(p, sh_c, V3(0.30, 0.18, 0.24), 0.08, 0.08, 0.06, 0.020), Mat::HullLight);
+            h = h.u(sd_box(p, sh_c.add(V3(0.0, s * 0.16, 0.04)), V3(0.22, 0.036, 0.13), 0.008), Mat::TeamMain);
+            h = h.u(sd_box(p, sh_c.add(V3(0.0, 0.0, 0.23)), V3(0.24, 0.14, 0.034), 0.006), Mat::GlowGold);
+        }
+
+        // ICONIC TOWERING DORSAL COMMAND SPIRE + GLOWING GOLDEN HOLOGRAPHIC CROWN HALO + TWIN TALL WHIP-ANTENNAS!
+        if box_bound(p, V3(-0.14, 0.0, tz + 0.68), V3(0.52, 0.56, 0.60)) < h.d {
+            // Central command pylon mast
+            h = h.u(sd_cyl_z(p, V3(-0.08, 0.0, tz + 0.50), 0.068, 0.24), Mat::TitaniumBright);
+            // Large glowing golden holographic crown / beacon halo floating above torso!
+            let halo_c = V3(-0.06, 0.0, tz + 0.78);
+            h = h.u(sd_torus_z(p, halo_c, 0.34, 0.048), Mat::GlowGold);
+            h = h.u(sd_torus_z(p, halo_c.add(V3(0.0, 0.0, 0.14)), 0.20, 0.032), Mat::FactionGlow);
+            h = h.u(sd_sphere(p, halo_c.add(V3(0.0, 0.0, 0.05)), 0.105), Mat::GlowGold);
+            // Crossed holographic crown bars
+            h = h.u(sd_box(p, halo_c, V3(0.32, 0.024, 0.024), 0.004), Mat::TitaniumBright);
+            h = h.u(sd_box(p, halo_c, V3(0.024, 0.32, 0.024), 0.004), Mat::TitaniumBright);
+            // Twin towering dorsal whip-antennas splaying outward & far upward!
+            for s in [-1.0f32, 1.0] {
+                h = h.u(sd_capsule(p, V3(-0.32, s * 0.28, tz + 0.26), V3(-0.46, s * 0.44, tz + 1.12), 0.020), Mat::ChromePiston);
+                h = h.u(sd_sphere(p, V3(-0.46, s * 0.44, tz + 1.15), 0.046), Mat::GlowGold);
+            }
+        }
+
+        // Rear fusion pack
+        h = h.u(sd_wedge(p, V3(-0.42, 0.0, tz + 0.04), V3(0.18, 0.30, 0.24), 0.02, 0.06, 0.04, 0.018), Mat::ArmorTrim);
+        h = h.u(sd_box(p, V3(-0.58, 0.0, tz + 0.02), V3(0.030, 0.18, 0.10), 0.006), Mat::GlowGold);
+
+        // Compact sleek twin arm command rail-carbines (tucked closer so crown & whips dominate silhouette!)
+        for s in [-1.0f32, 1.0] {
+            let elbow = V3(-0.02, s * 0.58, tz - 0.16);
+            let gun_c = V3(0.24, s * 0.58, tz - 0.18);
+            h = h.u(sd_capsule(p, V3(-0.02, s * 0.56, tz + 0.02), elbow, 0.064), Mat::ArmorTrim);
+            h = h.u(sd_wedge(p, gun_c, V3(0.26, 0.10, 0.10), 0.04, 0.04, 0.02, 0.014), Mat::HullMid);
+            h = h.u(sd_cyl_x(p, gun_c.add(V3(0.42, 0.0, 0.0)), 0.040, 0.30), Mat::WeaponMetal);
+            h = h.u(sd_box(p, gun_c.add(V3(0.42, s * 0.032, 0.03)), V3(0.22, 0.022, 0.022), 0.004), Mat::FactionGlow);
+        }
+        return h;
+    }
+
+    // ---- BESPOKE [21] SGM (BASTION SIEGE-MECH): Wider Hunchbacked Juggernaut + Massive Left Tower Shield + Right Heavy Rotary Cannon + Shoulder Mortar Pods! ----
+    if unit_id == UID_AEG_SGM {
+        let tz = 1.16;
+        // Wide, heavy, hunchbacked armored juggernaut fortress hull
+        h = h.u(sd_wedge(p, V3(0.02, 0.0, tz), V3(0.58, 0.50, 0.30), 0.16, 0.12, 0.08, 0.030), Mat::HullMid);
+        // Massive armored hunchback cowl arching over the cockpit!
+        h = h.u(sd_wedge(p, V3(-0.08, 0.0, tz + 0.28), V3(0.50, 0.44, 0.18), 0.18, 0.10, 0.08, 0.024), Mat::HullLight);
+        h = h.u(sd_box(p, V3(-0.06, 0.0, tz + 0.43), V3(0.32, 0.32, 0.045), 0.010), Mat::TitaniumBright);
+        h = h.u(sd_box(p, V3(0.00, 0.0, tz + 0.47), V3(0.20, 0.22, 0.022), 0.006), Mat::TeamBright);
+        // Deep recessed glowing siege visor slit
+        h = h.u(sd_box(p, V3(0.52, 0.0, tz + 0.06), V3(0.048, 0.26, 0.044), 0.006), Mat::FactionGlow);
+        let haz_b = if (fast_floor(p.1 * 16.0) & 1) == 0 { Mat::HazardYellow } else { Mat::ArmorTrim };
+        h = h.u(sd_box(p, V3(0.54, 0.0, tz - 0.10), V3(0.045, 0.32, 0.055), 0.006), haz_b);
+
+        // TWIN BLOCKY SHOULDER MORTAR / BREACH PODS towering symmetrically on hunchback flanks!
+        for s in [-1.0f32, 1.0] {
+            let pod_c = V3(-0.10, s * 0.48, tz + 0.44);
+            h = h.u(sd_wedge(p, pod_c, V3(0.28, 0.20, 0.20), 0.06, 0.06, 0.03, 0.018), Mat::HullLight);
+            h = h.u(sd_box(p, pod_c.add(V3(0.0, s * 0.19, 0.0)), V3(0.20, 0.032, 0.12), 0.006), Mat::TeamMain);
+            // 4 glowing orange siege mortar launch tubes per shoulder!
+            h = h.u(sd_box(p, pod_c.add(V3(0.25, 0.0, 0.0)), V3(0.038, 0.17, 0.16), 0.006), Mat::ArmorTrim);
+            for my in [-0.075f32, 0.075] {
+                for mz in [-0.065f32, 0.065] {
+                    h = h.u(sd_cyl_x(p, pod_c.add(V3(0.28, my, mz)), 0.042, 0.055), Mat::GlowOrange);
+                }
+            }
+        }
+
+        // MASSIVE LEFT-ARM (y = -0.82) TOWER SIEGE SHIELD (huge armored riot-bunker slab!)
+        if box_bound(p, V3(0.42, -0.84, tz - 0.02), V3(0.50, 0.36, 0.72)) < h.d {
+            // Heavy armored left shoulder boom holding the tower shield forward
+            h = h.u(sd_capsule(p, V3(0.02, -0.52, tz - 0.04), V3(0.36, -0.80, tz - 0.06), 0.115), Mat::ArmorTrim);
+            let sh_c = V3(0.50, -0.84, tz - 0.02);
+            // Huge thick angular vertical tower shield slab!
+            h = h.u(sd_wedge(p, sh_c, V3(0.16, 0.30, 0.64), 0.04, 0.04, 0.06, 0.022), Mat::TitaniumBright);
+            // Forward heavy beveled ram-plate + bold Team IFF emblem + glowing cyan shield slit!
+            h = h.u(sd_box(p, sh_c.add(V3(0.13, 0.0, -0.14)), V3(0.060, 0.24, 0.26), 0.010), Mat::TeamBright);
+            h = h.u(sd_box(p, sh_c.add(V3(0.15, 0.0, 0.24)), V3(0.045, 0.22, 0.075), 0.008), Mat::FactionGlow);
+            let sh_haz = if (fast_floor((p.1 + p.2) * 14.0) & 1) == 0 { Mat::HazardYellow } else { Mat::ArmorTrim };
+            h = h.u(sd_box(p, sh_c.add(V3(0.14, 0.0, -0.50)), V3(0.055, 0.26, 0.095), 0.008), sh_haz);
+        }
+
+        // MASSIVE RIGHT-ARM (y = +0.76) OVERSIZED HEAVY MULTI-BARREL ROTARY SIEGE CANNON!
+        if box_bound(p, V3(0.68, 0.76, tz - 0.14), V3(0.92, 0.34, 0.34)) < h.d {
+            let elbow = V3(-0.04, 0.74, tz - 0.14);
+            let gun_c = V3(0.32, 0.76, tz - 0.16);
+            h = h.u(sd_capsule(p, V3(0.0, 0.56, tz - 0.02), elbow, 0.105), Mat::ArmorTrim);
+            h = h.u(sd_wedge(p, gun_c, V3(0.38, 0.20, 0.20), 0.06, 0.06, 0.03, 0.020), Mat::HullMid);
+            // Underslung chunky drum ammo magazine
+            h = h.u(sd_cyl_x(p, gun_c.add(V3(0.04, 0.0, -0.22)), 0.145, 0.18), Mat::HazardYellow);
+            // Thick rotary 4-barrel gatling cluster jutting far forward!
+            for &(dy, dz) in &[(0.065f32, 0.065f32), (-0.065, 0.065), (0.065, -0.065), (-0.065, -0.065)] {
+                h = h.u(sd_cyl_x(p, gun_c.add(V3(0.68, dy, dz)), 0.036, 0.44), Mat::WeaponMetal);
+            }
+            // Heavy barrel clamp rings & glowing heated copper rotary muzzle collar!
+            for rx in [0.54f32, 0.82] {
+                h = h.u(sd_cyl_x(p, gun_c.add(V3(rx, 0.0, 0.0)), 0.125, 0.040), Mat::TitaniumBright);
+            }
+            h = h.u(sd_cyl_x(p, gun_c.add(V3(1.10, 0.0, 0.0)), 0.120, 0.055), Mat::CopperMuzzle);
+            h = h.u(sd_box(p, gun_c.add(V3(0.60, 0.0, 0.125)), V3(0.32, 0.028, 0.024), 0.004), Mat::GlowOrange);
+        }
+
+        // Heavy rear armored bunker reactor block
+        h = h.u(sd_wedge(p, V3(-0.56, 0.0, tz + 0.06), V3(0.24, 0.42, 0.28), 0.04, 0.08, 0.05, 0.020), Mat::ArmorTrim);
+        h = h.u(sd_box(p, V3(-0.78, 0.0, tz + 0.02), V3(0.035, 0.26, 0.14), 0.006), Mat::FactionGlow);
+        return h;
+    }
+
+    // ---- CLASSIC [7] MCH (VANGUARD STRIDER) & [80] CHIMERA MANTIS-PRIME ----
+    let tz = 1.22;
 
     // 1. Hunched, aggressively sloped hexagonal forward-canted armored nose cockpit
     h = h.u(sd_wedge(p, V3(0.08, 0.0, tz), V3(0.56, if is_chim { 0.30 } else { 0.34 }, 0.25), 0.24, 0.12, 0.10, 0.026), Mat::HullMid);
@@ -679,84 +867,278 @@ fn sdf_mech_quad_torso(p: V3) -> Hit {
     h
 }
 
-/// CHASSIS_MECH_SPIDER (22): Agile Chimera Tri-Leg Insectoid Stealth Hunter-Walker Legs!
-fn sdf_mech_spider_legs(p: V3, pose: &FramePose) -> Hit {
+/// CHASSIS_MECH_SPIDER (22): 4 Bespoke Chimera Spider-Walker Archetypes!
+///   - [63] SCMD: Tall imperial command spider (elevated high-arched regal legs!)
+///   - [77] TACH: Agile 4-legged Tachikoma recon spider w/ bulbous rear pod!
+///   - [79] STK : Low, predatory crouched tri-leg tank-destroyer!
+///   - [82] FLY : Heavy armored shock-braced terror walker legs!
+fn sdf_mech_spider_legs(p: V3, unit_id: u8, pose: &FramePose) -> Hit {
     let mut h = Hit::far();
     let bob = pose.bob * 0.7;
 
-    // Sleek organic triangular insectoid pelvis hub
-    h = h.u(sd_cyl_z(p, V3(0.0, 0.0, 0.74 + bob), 0.32, 0.11), Mat::ArmorTrim);
-    h = h.u(sd_wedge(p, V3(0.06, 0.0, 0.78 + bob), V3(0.36, 0.28, 0.09), 0.16, 0.08, 0.10, 0.020), Mat::HullMid);
-    h = h.u(sd_cyl_z(p, V3(0.0, 0.0, 0.87 + bob), 0.20, 0.055), Mat::WeaponMetal);
+    if unit_id == UID_CHM_TACH {
+        // [77] TACH (SPIDER-EYE GSR): Agile compact 4-legged Tachikoma recon spider w/ wheeled footpads!
+        let pz = 0.62 + bob;
+        h = h.u(sd_cyl_z(p, V3(0.0, 0.0, pz), 0.28, 0.095), Mat::ArmorTrim);
+        h = h.u(sd_sphere(p, V3(-0.34, 0.0, pz + 0.04), 0.22), Mat::HullMid); // Bulbous Tachikoma rear abdomen pod!
+        h = h.u(sd_cyl_z(p, V3(0.0, 0.0, pz + 0.11), 0.18, 0.050), Mat::WeaponMetal);
 
-    // 3 dramatic razor-angled spider legs in 120-degree predatory Y-stance (2 wide front + 1 long rear tail-leg!)
+        let quad_legs: [(f32, f32, f32, f32); 4] = [
+            ( 0.72,  0.70, pose.l_swing * 0.75, pose.l_lift),
+            ( 0.72, -0.70, pose.r_swing * 0.75, pose.r_lift),
+            (-0.72,  0.70, pose.r_swing * 0.75, pose.r_lift),
+            (-0.72, -0.70, pose.l_swing * 0.75, pose.l_lift),
+        ];
+        for (dx, dy, sw, lift) in quad_legs {
+            let hip  = V3(dx * 0.28, dy * 0.28, pz);
+            let knee = V3(dx * 0.72 + sw * 0.25, dy * 0.72, pz + 0.24 + lift * 0.4);
+            let foot = V3(dx * 0.96 + sw * 0.55, dy * 0.96, 0.09 + lift);
+            if box_bound(p, knee.add(foot).mul(0.5), V3(0.50, 0.50, 0.54)) >= h.d {
+                continue;
+            }
+            h = h.u(sd_capsule(p, hip, knee, 0.062), Mat::HullLight);
+            h = h.u(sd_sphere(p, knee, 0.088), Mat::FactionTrim);
+            h = h.u(sd_capsule(p, knee, foot, 0.056), Mat::HullMid);
+            h = h.u(sd_capsule(p, knee.add(foot).mul(0.5), foot.add(V3(0.0, 0.0, 0.08)), 0.062), Mat::TeamMain);
+            // Iconic rounded Tachikoma wheeled recon foot-rollers!
+            h = h.u(sd_sphere(p, foot, 0.095), Mat::RubberDark);
+            h = h.u(sd_sphere(p, foot.add(V3(dx * 0.05, dy * 0.05, 0.0)), 0.045), Mat::FactionGlow);
+        }
+        return h;
+    }
+
+    if unit_id == UID_CHM_FLY {
+        // [82] FLY (FLAYER SONIC WALKER): Heavy muscular braced terror-walker legs w/ ventral acoustic diffusers!
+        let pz = 0.74 + bob;
+        h = h.u(sd_cyl_z(p, V3(0.0, 0.0, pz), 0.40, 0.14), Mat::HullDark);
+        h = h.u(sd_wedge(p, V3(0.04, 0.0, pz + 0.06), V3(0.46, 0.38, 0.12), 0.14, 0.10, 0.08, 0.024), Mat::ArmorTrim);
+        h = h.u(sd_cyl_z(p, V3(0.0, 0.0, pz - 0.14), 0.24, 0.055), Mat::FactionGlow);
+
+        let heavy_legs: [(f32, f32, f32, f32); 3] = [
+            ( 0.62,  0.80, pose.l_swing * 0.65, pose.l_lift),
+            ( 0.62, -0.80, pose.r_swing * 0.65, pose.r_lift),
+            (-0.98,  0.00, -pose.l_swing * 0.50, pose.r_lift * 0.7),
+        ];
+        for (dx, dy, sw, lift) in heavy_legs {
+            let hip  = V3(dx * 0.34, dy * 0.34, pz);
+            let knee = V3(dx * 0.84 + sw * 0.20, dy * 0.84, 0.96 + lift * 0.4);
+            let mid  = V3(dx * 1.06 + sw * 0.35, dy * 1.06, 0.44 + lift * 0.5);
+            let claw = V3(dx * 1.00 + sw * 0.50, dy * 1.00, 0.07 + lift);
+            if box_bound(p, knee.add(claw).mul(0.5), V3(0.64, 0.64, 0.68)) >= h.d {
+                continue;
+            }
+            h = h.u(sd_capsule(p, hip, knee, 0.108), Mat::HullDark);
+            h = h.u(sd_capsule(p, hip.add(V3(0.0, 0.0, 0.08)), knee.add(V3(0.0, 0.0, 0.09)), 0.056), Mat::FactionTrim);
+            h = h.u(sd_sphere(p, knee, 0.135), Mat::ArmorTrim);
+            h = h.u(sd_taper_cap(p, knee, knee.add(V3(dx * 0.24, dy * 0.24, 0.26)), 0.068, 0.014), Mat::FactionTrim);
+            h = h.u(sd_capsule(p, knee, mid, 0.100), Mat::HullMid);
+            h = h.u(sd_capsule(p, mid, claw, 0.082), Mat::ArmorTrim);
+            h = h.u(sd_capsule(p, knee.add(mid).mul(0.5), mid, 0.106), Mat::TeamMain);
+            h = h.u(sd_cyl_z(p, claw, 0.165, 0.062), Mat::HullDark);
+        }
+        return h;
+    }
+
+    // [63] SCMD (tall stately imperial legs) vs [79] STK (low wide crouched ambush TD legs)
+    let is_scmd = unit_id == UID_CHM_SCMD;
+    let pz = if is_scmd { 0.88 + bob } else { 0.62 + bob };
+    let knee_z = if is_scmd { 1.24 } else { 0.90 };
+    let reach = if is_scmd { 0.90 } else { 1.12 };
+
+    // Sleek organic triangular insectoid pelvis hub
+    h = h.u(sd_cyl_z(p, V3(0.0, 0.0, pz), 0.32, 0.11), Mat::ArmorTrim);
+    h = h.u(sd_wedge(p, V3(0.06, 0.0, pz + 0.04), V3(0.36, 0.28, 0.09), 0.16, 0.08, 0.10, 0.020), Mat::HullMid);
+    h = h.u(sd_cyl_z(p, V3(0.0, 0.0, pz + 0.13), 0.20, 0.055), Mat::WeaponMetal);
+    if is_scmd {
+        // Golden imperial pelvic halo ring!
+        h = h.u(sd_torus_z(p, V3(0.0, 0.0, pz - 0.06), 0.34, 0.032), Mat::GlowGold);
+    }
+
+    // 3 dramatic razor-angled spider legs in 120-degree predatory Y-stance
     let tri_legs: [(f32, f32, f32, f32); 3] = [
         ( 0.56,  0.83, pose.l_swing * 0.85, pose.l_lift * 1.2),  // Front-Left
         ( 0.56, -0.83, pose.r_swing * 0.85, pose.r_lift * 1.2),  // Front-Right
         (-1.00,  0.00, -pose.l_swing * 0.65, pose.r_lift * 0.8), // Rear Stabilizer
     ];
     for (dx, dy, sw, lift) in tri_legs {
-        let hip   = V3(dx * 0.26, dy * 0.26, 0.76 + bob);
-        let knee  = V3(dx * 0.74 + sw * 0.25, dy * 0.74, 1.06 + lift * 0.5); // High insectoid arch!
-        let mid_l = V3(dx * 1.02 + sw * 0.45, dy * 1.02, 0.54 + lift * 0.6);
-        let claw  = V3(dx * 0.96 + sw * 0.65, dy * 0.96, 0.05 + lift);
+        let hip   = V3(dx * 0.26, dy * 0.26, pz + 0.02);
+        let knee  = V3(dx * (0.72 * reach) + sw * 0.25, dy * (0.72 * reach), knee_z + lift * 0.5);
+        let mid_l = V3(dx * (1.00 * reach) + sw * 0.45, dy * (1.00 * reach), 0.50 + lift * 0.6);
+        let claw  = V3(dx * (0.96 * reach) + sw * 0.65, dy * (0.96 * reach), 0.05 + lift);
 
-        if box_bound(p, knee.add(claw).mul(0.5), V3(0.60, 0.60, 0.65)) >= h.d {
+        if box_bound(p, knee.add(claw).mul(0.5), V3(0.68, 0.68, 0.74)) >= h.d {
             continue;
         }
-        // High-arched insectoid femur + bone rib fin
         h = h.u(sd_taper_cap(p, hip, knee, 0.072, 0.055), Mat::HullDark);
         h = h.u(sd_taper_cap(p, hip.add(V3(0.0, 0.0, 0.05)), knee.add(V3(0.0, 0.0, 0.06)), 0.036, 0.020), Mat::FactionTrim);
-        // Spiked predator knee joint
         h = h.u(sd_sphere(p, knee, 0.088), Mat::ArmorTrim);
-        h = h.u(sd_taper_cap(p, knee, knee.add(V3(dx * 0.16, dy * 0.16, 0.22)), 0.042, 0.008), Mat::FactionTrim);
-        h = h.u(sd_sphere(p, knee.add(V3(dx * 0.07, dy * 0.07, 0.02)), 0.032), Mat::FactionGlow);
-        // Long sleek tapering razor-tibia needle leg down to ground!
+        let spur_h = if is_scmd { 0.34 } else { 0.18 };
+        h = h.u(sd_taper_cap(p, knee, knee.add(V3(dx * 0.16, dy * 0.16, spur_h)), 0.044, 0.008), if is_scmd { Mat::GlowGold } else { Mat::FactionTrim });
+        h = h.u(sd_sphere(p, knee.add(V3(dx * 0.07, dy * 0.07, 0.02)), 0.034), Mat::FactionGlow);
         h = h.u(sd_taper_cap(p, knee, mid_l, 0.068, 0.050), Mat::HullMid);
         h = h.u(sd_taper_cap(p, mid_l, claw, 0.052, 0.022), Mat::HullDark);
-        // Team IFF armor cuff on upper tibia
         h = h.u(sd_taper_cap(p, knee.add(mid_l).mul(0.5), mid_l, 0.058, 0.046), Mat::TeamMain);
-        // Split claw toe anchor
-        h = h.u(sd_cyl_z(p, claw, 0.095, 0.038), Mat::ArmorTrim);
+        h = h.u(sd_cyl_z(p, claw, if is_scmd { 0.095 } else { 0.125 }, 0.038), Mat::ArmorTrim);
     }
     h
 }
 
-/// CHASSIS_MECH_SPIDER (22): Sleek Chimera Stealth Crescent Carapace + Long Rail-Lance!
-fn sdf_mech_spider_torso(p: V3) -> Hit {
+/// CHASSIS_MECH_SPIDER (22): 4 Bespoke Chimera Spider-Walker Torsos!
+fn sdf_mech_spider_torso(p: V3, unit_id: u8) -> Hit {
     let mut h = Hit::far();
-    let tz = 1.04;
 
-    // Sleek organic forward-swept obsidian chitin carapace (low, menacing arachnid profile!)
-    h = h.u(sd_wedge(p, V3(0.04, 0.0, tz), V3(0.62, 0.42, 0.19), 0.28, 0.22, 0.16, 0.030), Mat::HullMid);
-    h = h.u(sd_wedge(p, V3(0.02, 0.0, tz + 0.13), V3(0.42, 0.28, 0.08), 0.18, 0.14, 0.10, 0.020), Mat::TitaniumBright);
-    h = h.u(sd_box(p, V3(-0.04, 0.0, tz + 0.19), V3(0.22, 0.14, 0.022), 0.008), Mat::TeamBright);
+    match unit_id {
+        // ---- [63] SCMD (SOVEREIGN SPIDER CV): Elevated Dorsal Spire-Crown + Orbiting Magenta Command Halo! ----
+        UID_CHM_SCMD => {
+            let tz = 1.18;
+            // Tall imperial throne carapace
+            h = h.u(sd_wedge(p, V3(0.0, 0.0, tz), V3(0.50, 0.38, 0.22), 0.18, 0.16, 0.10, 0.028), Mat::HullMid);
+            h = h.u(sd_wedge(p, V3(0.0, 0.0, tz + 0.16), V3(0.36, 0.26, 0.09), 0.12, 0.10, 0.08, 0.018), Mat::TitaniumBright);
+            h = h.u(sd_box(p, V3(0.0, 0.0, tz + 0.24), V3(0.22, 0.18, 0.024), 0.008), Mat::TeamBright);
+            // Twin flank autocannon mandibles (compact so imperial crown dominates!)
+            for s in [-1.0f32, 1.0] {
+                h = h.u(sd_box(p, V3(0.04, s * 0.40, tz + 0.02), V3(0.32, 0.075, 0.095), 0.012), Mat::TeamMain);
+                h = h.u(sd_cyl_x(p, V3(0.50, s * 0.40, tz + 0.02), 0.034, 0.28), Mat::WeaponMetal);
+                h = h.u(sd_taper_cap(p, V3(-0.14, s * 0.32, tz + 0.14), V3(-0.44, s * 0.46, tz + 0.48), 0.056, 0.012), Mat::FactionTrim);
+            }
+            // Triple imperial gold-magenta eyes
+            h = h.u(sd_sphere(p, V3(0.46, 0.0, tz + 0.02), 0.062), Mat::GlowGold);
+            for s in [-1.0f32, 1.0] {
+                h = h.u(sd_sphere(p, V3(0.38, s * 0.14, tz + 0.00), 0.042), Mat::FactionGlow);
+            }
+            // ICONIC ELEVATED DORSAL IMPERIAL SPIRE-CROWN + ORBITING MAGENTA COMMAND HALO!
+            if box_bound(p, V3(-0.06, 0.0, tz + 0.62), V3(0.54, 0.54, 0.56)) < h.d {
+                // Towering obsidian spire obelisk rising straight up!
+                h = h.u(sd_taper_cap(p, V3(-0.06, 0.0, tz + 0.24), V3(-0.06, 0.0, tz + 1.06), 0.14, 0.024), Mat::HullDark);
+                // Crowned with glowing imperial beacon gem
+                h = h.u(sd_sphere(p, V3(-0.06, 0.0, tz + 1.08), 0.072), Mat::GlowGold);
+                // Wide glowing orbiting magenta command halo ring around the spire!
+                let halo_p = p.sub(V3(-0.06, 0.0, tz + 0.68)).rot_y(0.96, -0.28);
+                h = h.u(sd_torus_z(halo_p, V3(0.0, 0.0, 0.0), 0.42, 0.048), Mat::FactionGlow);
+                h = h.u(sd_torus_z(p, V3(-0.06, 0.0, tz + 0.84), 0.24, 0.032), Mat::GlowGold);
+                // 4 radial bone crown prongs framing the spire
+                for s in [-1.0f32, 1.0] {
+                    h = h.u(sd_taper_cap(p, V3(-0.06, s * 0.16, tz + 0.28), V3(-0.06, s * 0.34, tz + 0.62), 0.042, 0.010), Mat::FactionTrim);
+                    h = h.u(sd_taper_cap(p, V3(-0.06 + s * 0.16, 0.0, tz + 0.28), V3(-0.06 + s * 0.34, 0.0, tz + 0.62), 0.042, 0.010), Mat::FactionTrim);
+                }
+            }
+        }
 
-    // Swept chrome-bone flank mandibles + bold Team IFF shoulder wing stripes!
-    for s in [-1.0f32, 1.0] {
-        h = h.u(sd_taper_cap(p, V3(-0.18, s * 0.34, tz + 0.04), V3(0.58, s * 0.26, tz - 0.04), 0.075, 0.018), Mat::HullLight);
-        h = h.u(sd_taper_cap(p, V3(-0.22, s * 0.30, tz + 0.12), V3(-0.62, s * 0.46, tz + 0.34), 0.052, 0.010), Mat::FactionTrim);
-        h = h.u(sd_box(p, V3(-0.02, s * 0.37, tz + 0.05), V3(0.34, 0.055, 0.078), 0.010), Mat::TeamBright);
+        // ---- [77] TACH (SPIDER-EYE GSR): Huge Glowing Spherical Omnidirectional Optical Eye-Dome + Tall Sensor Whip! ----
+        UID_CHM_TACH => {
+            let tz = 0.88;
+            // Compact rounded agile recon chassis cradle
+            h = h.u(sd_cyl_z(p, V3(0.0, 0.0, tz), 0.42, 0.12), Mat::HullMid);
+            h = h.u(sd_box(p, V3(0.0, 0.0, tz + 0.04), V3(0.32, 0.44, 0.09), 0.018), Mat::TeamMain);
+            // Compact twin forward chin autocannons (short, non-dominant!)
+            for s in [-1.0f32, 1.0] {
+                h = h.u(sd_cyl_x(p, V3(0.50, s * 0.26, tz - 0.04), 0.032, 0.22), Mat::WeaponMetal);
+                h = h.u(sd_box(p, V3(0.18, s * 0.38, tz + 0.06), V3(0.18, 0.06, 0.07), 0.010), Mat::TeamBright);
+            }
+            // ICONIC HUGE GLOWING SPHERICAL OMNIDIRECTIONAL OPTICAL EYE-DOME!
+            let eye_c = V3(0.04, 0.0, tz + 0.36);
+            h = h.u(sd_sphere(p, eye_c, 0.34), Mat::FactionGlow);
+            // Obsidian armored orbital shutter ribs & brow cradling the giant glowing eye!
+            let shell_o = sd_sphere(p, eye_c, 0.38);
+            let shell_i = sd_sphere(p, eye_c.add(V3(0.14, 0.0, 0.04)), 0.34);
+            h = h.u(shell_o.max(-shell_i), Mat::HullDark);
+            h = h.u(sd_torus_z(p, eye_c.add(V3(0.0, 0.0, -0.10)), 0.36, 0.042), Mat::FactionTrim);
+            // Bright central glowing pupil lens on front of the dome!
+            h = h.u(sd_sphere(p, eye_c.add(V3(0.30, 0.0, 0.02)), 0.135), Mat::GlowHeadlight);
+            h = h.u(sd_torus_z(p, eye_c.add(V3(0.0, 0.0, 0.26)), 0.22, 0.030), Mat::TitaniumBright);
+            // Tall whipping rear GSR sensor antenna mast!
+            h = h.u(sd_capsule(p, V3(-0.34, 0.0, tz + 0.16), V3(-0.56, 0.0, tz + 1.18), 0.024), Mat::ChromePiston);
+            h = h.u(sd_sphere(p, V3(-0.56, 0.0, tz + 1.20), 0.068), Mat::FactionGlow);
+            h = h.u(sd_torus_z(p, V3(-0.48, 0.0, tz + 0.88), 0.16, 0.024), Mat::FactionTrim);
+        }
+
+        // ---- [82] FLY (FLAYER SONIC WALKER): Massive Forward-Facing Glowing Parabolic Sonic-Scream Dish + Ribbed Acoustic Fins! ----
+        UID_CHM_FLY => {
+            let tz = 1.06;
+            // Heavy armored terror torso block behind the sonic dish
+            h = h.u(sd_wedge(p, V3(-0.24, 0.0, tz), V3(0.50, 0.48, 0.26), 0.12, 0.18, 0.10, 0.028), Mat::HullMid);
+            h = h.u(sd_box(p, V3(-0.26, 0.0, tz + 0.24), V3(0.30, 0.32, 0.045), 0.010), Mat::TeamBright);
+            for s in [-1.0f32, 1.0] {
+                h = h.u(sd_box(p, V3(-0.22, s * 0.48, tz + 0.04), V3(0.34, 0.065, 0.13), 0.010), Mat::TeamMain);
+            }
+            // ICONIC MASSIVE FORWARD-FACING GLOWING PARABOLIC SONIC-SCREAM DISH!
+            let dish_c = V3(0.40, 0.0, tz + 0.20);
+            if box_bound(p, dish_c, V3(0.54, 0.68, 0.68)) < h.d {
+                // Thick outer flared parabolic horn casing
+                let outer_d = sd_cyl_x(p, dish_c, 0.50, 0.14);
+                // Carve deep concave glowing acoustic bowl in front!
+                let bowl_cut = sd_sphere(p, dish_c.add(V3(0.38, 0.0, 0.0)), 0.50);
+                h = h.u(outer_d.max(-bowl_cut), Mat::HullDark);
+                // Glowing magenta resonant parabolic dish interior!
+                let glow_d = sd_cyl_x(p, dish_c.add(V3(0.04, 0.0, 0.0)), 0.43, 0.09);
+                h = h.u(glow_d.max(-bowl_cut), Mat::FactionGlow);
+                // Bright pulsing central acoustic emitter needle + concentric wave ring!
+                h = h.u(sd_taper_cap(p, dish_c.add(V3(-0.04, 0.0, 0.0)), dish_c.add(V3(0.46, 0.0, 0.0)), 0.10, 0.036), Mat::GlowGold);
+                h = h.u(sd_sphere(p, dish_c.add(V3(0.48, 0.0, 0.0)), 0.075), Mat::GlowHeadlight);
+                // Flared RIBBED ACOUSTIC CHROME-BONE FINS radiating dramatically around the dish!
+                for &(dy, dz) in &[
+                    ( 0.54f32,  0.26f32), (-0.54,  0.26),
+                    ( 0.54,    -0.26),    (-0.54, -0.26),
+                    ( 0.00,     0.58),    ( 0.00, -0.44),
+                ] {
+                    h = h.u(
+                        sd_taper_cap(
+                            p,
+                            dish_c.add(V3(-0.20, dy * 0.58, dz * 0.58)),
+                            dish_c.add(V3(0.26, dy * 1.12, dz * 1.12)),
+                            0.068,
+                            0.016,
+                        ),
+                        Mat::FactionTrim,
+                    );
+                }
+            }
+            // Rear heavy acoustic capacitor tanks
+            for s in [-1.0f32, 1.0] {
+                h = h.u(sd_cyl_x(p, V3(-0.62, s * 0.24, tz + 0.12), 0.135, 0.24), Mat::ArmorTrim);
+                h = h.u(sd_sphere(p, V3(-0.84, s * 0.24, tz + 0.12), 0.105), Mat::FactionGlow);
+            }
+        }
+
+        // ---- [79] STK (STALKER TRI-LEG TD): Low Predatory Wedge + EXTRA-LONG Oversized Dorsal Needle Railgun! ----
+        _ => {
+            let tz = 0.88;
+            // Ultra-low sleek predatory wedge carapace
+            h = h.u(sd_wedge(p, V3(0.02, 0.0, tz), V3(0.66, 0.40, 0.16), 0.30, 0.24, 0.16, 0.028), Mat::HullMid);
+            h = h.u(sd_wedge(p, V3(0.00, 0.0, tz + 0.11), V3(0.44, 0.26, 0.07), 0.18, 0.14, 0.10, 0.018), Mat::TitaniumBright);
+            h = h.u(sd_box(p, V3(-0.06, 0.0, tz + 0.16), V3(0.24, 0.15, 0.020), 0.006), Mat::TeamBright);
+
+            for s in [-1.0f32, 1.0] {
+                h = h.u(sd_taper_cap(p, V3(-0.20, s * 0.32, tz + 0.02), V3(0.58, s * 0.24, tz - 0.04), 0.070, 0.016), Mat::HullLight);
+                h = h.u(sd_taper_cap(p, V3(-0.24, s * 0.28, tz + 0.10), V3(-0.66, s * 0.44, tz + 0.26), 0.048, 0.010), Mat::FactionTrim);
+                h = h.u(sd_box(p, V3(-0.04, s * 0.35, tz + 0.04), V3(0.36, 0.050, 0.068), 0.008), Mat::TeamBright);
+            }
+            // Triple glowing magenta predator eyes
+            h = h.u(sd_sphere(p, V3(0.62, 0.0, tz + 0.00), 0.052), Mat::FactionGlow);
+            for s in [-1.0f32, 1.0] {
+                h = h.u(sd_sphere(p, V3(0.54, s * 0.12, tz - 0.01), 0.036), Mat::FactionGlow);
+            }
+
+            // ICONIC EXTRA-LONG OVERSIZED DORSAL NEEDLE RAILGUN BARREL!
+            if box_bound(p, V3(0.80, 0.0, tz + 0.18), V3(1.04, 0.22, 0.22)) < h.d {
+                // Heavy armored dorsal breech housing
+                h = h.u(sd_box(p, V3(0.06, 0.0, tz + 0.23), V3(0.44, 0.125, 0.105), 0.014), Mat::ArmorTrim);
+                // Massive extra-long double-rail needle accelerator jutting far past front!
+                h = h.u(sd_cyl_x(p, V3(0.98, 0.0, tz + 0.24), 0.044, 0.72), Mat::WeaponMetal);
+                h = h.u(sd_box(p, V3(1.02, 0.0, tz + 0.300), V3(0.64, 0.026, 0.024), 0.004), Mat::FactionGlow);
+                h = h.u(sd_box(p, V3(1.02, 0.0, tz + 0.180), V3(0.62, 0.026, 0.024), 0.004), Mat::FactionTrim);
+                // Magnetic accelerator fin rings along the needle barrel!
+                for rx in [0.72f32, 1.04, 1.38] {
+                    h = h.u(sd_box(p, V3(rx, 0.0, tz + 0.24), V3(0.046, 0.105, 0.105), 0.008), Mat::TitaniumBright);
+                }
+                h = h.u(sd_taper_cap(p, V3(1.64, 0.0, tz + 0.24), V3(1.80, 0.0, tz + 0.24), 0.050, 0.016), Mat::FactionGlow);
+            }
+
+            // Rear recoil counterweight tail
+            h = h.u(sd_wedge(p, V3(-0.56, 0.0, tz + 0.06), V3(0.28, 0.22, 0.14), 0.04, 0.18, 0.10, 0.020), Mat::HullDark);
+            h = h.u(sd_box(p, V3(-0.76, 0.0, tz + 0.06), V3(0.036, 0.12, 0.055), 0.006), Mat::FactionGlow);
+        }
     }
-    h = h.u(sd_box(p, V3(-0.06, 0.0, tz + 0.21), V3(0.26, 0.18, 0.024), 0.008), Mat::TeamGlow);
-
-    // Iconic TRIPLE glowing toxic-magenta spider eye cluster!
-    h = h.u(sd_sphere(p, V3(0.58, 0.0, tz + 0.02), 0.056), Mat::FactionGlow);
-    for s in [-1.0f32, 1.0] {
-        h = h.u(sd_sphere(p, V3(0.50, s * 0.13, tz + 0.00), 0.040), Mat::FactionGlow);
-    }
-
-    // Extra-long slender forward-raked Chimera stealth rail-lance barrel!
-    if box_bound(p, V3(0.86, 0.0, tz + 0.10), V3(0.76, 0.16, 0.16)) < h.d {
-        h = h.u(sd_box(p, V3(0.32, 0.0, tz + 0.14), V3(0.22, 0.08, 0.068), 0.012), Mat::ArmorTrim);
-        h = h.u(sd_cyl_x(p, V3(0.88, 0.0, tz + 0.14), 0.032, 0.56), Mat::WeaponMetal);
-        h = h.u(sd_box(p, V3(0.92, 0.0, tz + 0.175), V3(0.46, 0.018, 0.016), 0.004), Mat::FactionGlow);
-        h = h.u(sd_box(p, V3(0.92, 0.0, tz + 0.105), V3(0.44, 0.018, 0.016), 0.004), Mat::FactionTrim);
-    }
-
-    // Rear curved abdomen sensor tail + dorsal spine ribs
-    h = h.u(sd_wedge(p, V3(-0.46, 0.0, tz + 0.04), V3(0.24, 0.24, 0.14), 0.04, 0.16, 0.10, 0.022), Mat::HullDark);
-    h = h.u(sd_box(p, V3(-0.62, 0.0, tz + 0.04), V3(0.035, 0.12, 0.055), 0.006), Mat::FactionGlow);
     h
 }
 
@@ -1211,34 +1593,86 @@ fn sdf_veh_scout(p: V3, faction: u8) -> Hit {
 }
 
 /// CHASSIS_VEH_HOVER (15): Wide low skirted amphibious hover-tank / hover-skiff hull (ZERO wheels/tracks!)
-fn sdf_veh_hover_hull(p: V3, faction: u8, anim: u8) -> Hit {
+///   - [74] SHD (Shade Hover-IFV): Longer troop-bay hover-skiff w/ high rear compartment & disembark hatch!
+///   - [81] SCR (Scorpion Hover-Tank): Wide aggressive battle hover-tank w/ dramatic swept pincer front hull mandibles!
+fn sdf_veh_hover_hull(p: V3, faction: u8, unit_id: u8, anim: u8) -> Hit {
     let mut h = Hit::far();
     let is_chim = faction == FAC_CHIMERA;
     let hz = 0.14 + if anim % 2 == 1 { 0.018 } else { 0.0 };
 
-    // Wide flared dark rubber hovercraft plenum cushion skirt + underglow hover ring!
+    if unit_id == UID_CHM_SHD {
+        // ---- [74] SHD (SHADE HOVER-IFV): Longer narrow troop-bay hover-skiff w/ rear disembark hatch! ----
+        h = h.u(sd_wedge(p, V3(0.0, 0.0, hz + 0.05), V3(1.12, 0.48, 0.10), 0.18, 0.10, 0.08, 0.032), Mat::RubberDark);
+        h = h.u(sd_wedge(p, V3(0.0, 0.0, hz - 0.02), V3(1.00, 0.40, 0.030), 0.12, 0.08, 0.06, 0.010), if anim.is_multiple_of(2) { Mat::FactionGlow } else { Mat::TeamGlow });
+        // Sleek tapered bow + raised boxy armored rear infantry troop cabin!
+        h = h.u(sd_wedge(p, V3(0.16, 0.0, hz + 0.19), V3(0.94, 0.42, 0.13), 0.34, 0.06, 0.08, 0.022), Mat::HullMid);
+        h = h.u(sd_wedge(p, V3(-0.34, 0.0, hz + 0.34), V3(0.62, 0.39, 0.18), 0.12, 0.06, 0.06, 0.022), Mat::HullLight);
+        h = h.u(sd_box(p, V3(-0.36, 0.0, hz + 0.51), V3(0.46, 0.28, 0.032), 0.008), Mat::TitaniumBright);
+        // Forward recessed pilot cockpit slit
+        h = h.u(sd_box(p, V3(0.76, 0.0, hz + 0.24), V3(0.065, 0.22, 0.038), 0.006), Mat::FactionGlow);
+        // Rear disembark ramp hatch w/ glowing cyan/magenta drop chevrons + side troop viewports!
+        h = h.u(sd_box(p, V3(-0.96, 0.0, hz + 0.30), V3(0.055, 0.30, 0.18), 0.010), Mat::ArmorTrim);
+        h = h.u(sd_box(p, V3(-1.01, 0.0, hz + 0.24), V3(0.025, 0.22, 0.045), 0.005), Mat::FactionGlow);
+        for s in [-1.0f32, 1.0] {
+            h = h.u(sd_box(p, V3(-0.28, s * 0.40, hz + 0.34), V3(0.50, 0.036, 0.050), 0.006), Mat::TeamMain);
+            for vx in [-0.64f32, -0.34, -0.04] {
+                h = h.u(sd_box(p, V3(vx, s * 0.42, hz + 0.42), V3(0.075, 0.020, 0.026), 0.004), Mat::FactionGlow);
+            }
+            // Compact low rear jet duct pods flanking the disembark hatch
+            h = h.u(sd_cyl_x(p, V3(-0.90, s * 0.36, hz + 0.18), 0.105, 0.14), Mat::HullDark);
+            h = h.u(sd_cyl_x(p, V3(-1.02, s * 0.36, hz + 0.18), 0.075, 0.045), Mat::FactionGlow);
+        }
+        return h;
+    }
+
+    if unit_id == UID_CHM_SCR {
+        // ---- [81] SCR (SCORPION HOVER-TANK): Wide Aggressive Battle Hover-Tank w/ Swept Pincer Front Mandibles! ----
+        h = h.u(sd_wedge(p, V3(-0.04, 0.0, hz + 0.05), V3(0.98, 0.72, 0.10), 0.18, 0.14, 0.10, 0.036), Mat::RubberDark);
+        h = h.u(sd_wedge(p, V3(-0.04, 0.0, hz - 0.02), V3(0.88, 0.62, 0.032), 0.12, 0.10, 0.08, 0.012), if anim.is_multiple_of(2) { Mat::FactionGlow } else { Mat::TeamGlow });
+        // Wide low angular battle-tank hover body (recessed center bow between mandibles!)
+        h = h.u(sd_wedge(p, V3(-0.08, 0.0, hz + 0.19), V3(0.76, 0.62, 0.14), 0.20, 0.12, 0.10, 0.024), Mat::HullMid);
+        h = h.u(sd_wedge(p, V3(-0.10, 0.0, hz + 0.31), V3(0.52, 0.46, 0.045), 0.10, 0.06, 0.06, 0.012), Mat::TitaniumBright);
+        h = h.u(sd_box(p, V3(0.56, 0.0, hz + 0.21), V3(0.055, 0.22, 0.042), 0.006), Mat::FactionGlow);
+
+        // ICONIC DRAMATIC SWEPT SCORPION PINCER FRONT HULL MANDIBLES curving outward then inward at the tips!
+        for s in [-1.0f32, 1.0] {
+            let root = V3(0.32, s * 0.46, hz + 0.16);
+            let elbow = V3(0.88, s * 0.56, hz + 0.15);
+            let tip = V3(1.26, s * 0.28, hz + 0.12);
+            h = h.u(sd_taper_cap(p, root, elbow, 0.145, 0.115), Mat::HullLight);
+            h = h.u(sd_taper_cap(p, elbow, tip, 0.112, 0.032), Mat::HullLight);
+            // Razor chrome-bone upper pincer ridge + glowing magenta inner claw edge!
+            h = h.u(sd_taper_cap(p, root.add(V3(0.04, 0.0, 0.09)), tip.add(V3(-0.04, 0.0, 0.05)), 0.048, 0.012), Mat::FactionTrim);
+            h = h.u(sd_taper_cap(p, elbow.add(V3(0.0, -s * 0.07, 0.0)), tip.add(V3(-0.04, -s * 0.03, 0.0)), 0.034, 0.012), Mat::FactionGlow);
+            // Wide flank Team IFF wing strip
+            h = h.u(sd_box(p, V3(-0.06, s * 0.58, hz + 0.22), V3(0.54, 0.046, 0.044), 0.008), Mat::TeamMain);
+            // Twin huge flared rear ducted turbine nacelles!
+            let fan_c = V3(-0.78, s * 0.44, hz + 0.30);
+            let d_out = sd_cyl_x(p, fan_c, 0.22, 0.16);
+            let d_in = sd_cyl_x(p, fan_c, 0.145, 0.20);
+            h = h.u(d_out.max(-d_in), Mat::HullLight);
+            h = h.u(sd_cyl_x(p, fan_c.add(V3(-0.05, 0.0, 0.0)), 0.13, 0.07), Mat::FactionGlow);
+        }
+        return h;
+    }
+
+    // Standard AEGIS Lancer Hover-Tank hull
     h = h.u(sd_wedge(p, V3(0.0, 0.0, hz + 0.05), V3(1.04, 0.62, 0.10), 0.18, 0.14, 0.10, 0.035), Mat::RubberDark);
     h = h.u(sd_wedge(p, V3(0.0, 0.0, hz - 0.02), V3(0.92, 0.52, 0.032), 0.12, 0.10, 0.08, 0.012), if anim.is_multiple_of(2) { Mat::FactionGlow } else { Mat::TeamGlow });
-
-    // Wide sleek low-profile hover deck superstructure
     h = h.u(sd_wedge(p, V3(0.02, 0.0, hz + 0.20), V3(0.94, 0.52, 0.14), 0.28, 0.12, 0.12, 0.024), Mat::HullMid);
     h = h.u(sd_wedge(p, V3(-0.04, 0.0, hz + 0.32), V3(0.60, 0.38, 0.045), 0.12, 0.06, 0.06, 0.012), Mat::TitaniumBright);
 
     if is_chim {
-        // Split forward-raked Chimera predatory crescent prows!
         for s in [-1.0f32, 1.0] {
             h = h.u(sd_taper_cap(p, V3(0.32, s * 0.36, hz + 0.18), V3(1.12, s * 0.24, hz + 0.14), 0.11, 0.028), Mat::HullLight);
             h = h.u(sd_taper_cap(p, V3(0.36, s * 0.38, hz + 0.25), V3(1.02, s * 0.26, hz + 0.20), 0.042, 0.010), Mat::FactionTrim);
         }
     } else {
-        // AEGIS Lancer wide angular chamfered bow + headlights
         h = h.u(sd_wedge(p, V3(0.84, 0.0, hz + 0.16), V3(0.24, 0.44, 0.10), 0.16, 0.04, 0.08, 0.016), Mat::HullLight);
     }
 
     for s in [-1.0f32, 1.0] {
-        // Bold wide flank Team IFF trim strip
         h = h.u(sd_box(p, V3(0.04, s * 0.47, hz + 0.24), V3(0.56, 0.042, 0.038), 0.008), Mat::TeamMain);
-        // Twin iconic rear ducted hover-propulsion fan nacelles!
         if box_bound(p, V3(-0.78, s * 0.36, hz + 0.30), V3(0.28, 0.22, 0.24)) < h.d {
             let fan_c = V3(-0.78, s * 0.34, hz + 0.30);
             let d_out = sd_cyl_x(p, fan_c, 0.19, 0.14);
@@ -1250,12 +1684,48 @@ fn sdf_veh_hover_hull(p: V3, faction: u8, anim: u8) -> Hit {
     h
 }
 
-/// CHASSIS_VEH_HOVER (15): Sleek low-profile cavalry rail-turret!
-fn sdf_veh_hover_turret(p: V3, faction: u8) -> Hit {
+/// CHASSIS_VEH_HOVER (15): Turret
+///   - [74] SHD: Compact forward-offset autocannon + side toxin canister pod!
+///   - [81] SCR: Wide heavy central battle-tank turret + extra-long central rail-cannon + scorpion tail crest!
+fn sdf_veh_hover_turret(p: V3, faction: u8, unit_id: u8) -> Hit {
     let mut h = Hit::far();
-    let tz = 0.56;
     let is_chim = faction == FAC_CHIMERA;
 
+    if unit_id == UID_CHM_SHD {
+        // [74] SHD: Compact forward-mounted offset IFV autocannon cupola + neuro-toxin pod!
+        let tz = 0.72;
+        h = h.u(sd_wedge(p, V3(0.26, 0.0, tz), V3(0.26, 0.22, 0.10), 0.10, 0.06, 0.06, 0.016), Mat::HullLight);
+        h = h.u(sd_box(p, V3(0.24, 0.0, tz + 0.10), V3(0.14, 0.14, 0.020), 0.005), Mat::TeamBright);
+        // Offset rapid autocannon on right
+        h = h.u(sd_cyl_x(p, V3(0.68, 0.08, tz + 0.01), 0.028, 0.30), Mat::WeaponMetal);
+        h = h.u(sd_cyl_x(p, V3(0.98, 0.08, tz + 0.01), 0.040, 0.040), Mat::FactionTrim);
+        // Side bio-toxin grenade launcher canister on left
+        h = h.u(sd_cyl_x(p, V3(0.26, -0.26, tz + 0.04), 0.068, 0.16), Mat::GlowBioGreen);
+        h = h.u(sd_box(p, V3(0.26, -0.26, tz + 0.04), V3(0.06, 0.078, 0.078), 0.006), Mat::ArmorTrim);
+        return h;
+    }
+
+    if unit_id == UID_CHM_SCR {
+        // [81] SCR: Heavy wide angular central battle-tank turret + EXTRA-LONG heavy central rail-cannon!
+        let tz = 0.56;
+        h = h.u(sd_wedge(p, V3(-0.08, 0.0, tz), V3(0.56, 0.42, 0.15), 0.24, 0.14, 0.12, 0.022), Mat::HullLight);
+        h = h.u(sd_wedge(p, V3(-0.10, 0.0, tz + 0.12), V3(0.36, 0.28, 0.05), 0.10, 0.08, 0.06, 0.012), Mat::TitaniumBright);
+        h = h.u(sd_box(p, V3(-0.12, 0.0, tz + 0.17), V3(0.24, 0.18, 0.022), 0.006), Mat::TeamBright);
+        // Swept scorpion dorsal tail-crest blades!
+        for s in [-1.0f32, 1.0] {
+            h = h.u(sd_taper_cap(p, V3(-0.22, s * 0.30, tz + 0.08), V3(-0.72, s * 0.44, tz + 0.34), 0.054, 0.012), Mat::FactionTrim);
+            h = h.u(sd_box(p, V3(-0.10, s * 0.39, tz + 0.02), V3(0.28, 0.042, 0.062), 0.006), Mat::TeamMain);
+        }
+        // Heavy central extra-long rail-cannon barrel with side accelerator cheeks!
+        h = h.u(sd_box(p, V3(0.46, 0.0, tz + 0.02), V3(0.18, 0.14, 0.10), 0.014), Mat::ArmorTrim);
+        h = h.u(sd_cyl_x(p, V3(0.96, 0.0, tz + 0.02), 0.050, 0.62), Mat::WeaponMetal);
+        h = h.u(sd_box(p, V3(1.06, 0.0, tz + 0.068), V3(0.46, 0.024, 0.020), 0.004), Mat::FactionGlow);
+        h = h.u(sd_box(p, V3(1.06, 0.0, tz - 0.028), V3(0.44, 0.024, 0.020), 0.004), Mat::FactionTrim);
+        h = h.u(sd_box(p, V3(1.54, 0.0, tz + 0.02), V3(0.085, 0.075, 0.068), 0.008), Mat::FactionGlow);
+        return h;
+    }
+
+    let tz = 0.56;
     h = h.u(sd_wedge(p, V3(-0.06, 0.0, tz), V3(0.46, 0.32, 0.12), 0.20, 0.12, 0.10, 0.020), Mat::HullLight);
     h = h.u(sd_wedge(p, V3(-0.08, 0.0, tz + 0.10), V3(0.28, 0.20, 0.04), 0.08, 0.06, 0.05, 0.010), Mat::TitaniumBright);
     h = h.u(sd_box(p, V3(-0.10, 0.0, tz + 0.135), V3(0.18, 0.14, 0.018), 0.006), Mat::TeamBright);
@@ -1275,24 +1745,91 @@ fn sdf_veh_hover_turret(p: V3, faction: u8) -> Hit {
     h
 }
 
-/// CHASSIS_VEH_MBT (16): Broad Heavy Main Battle Tank Hull (wide tracks + side ERA bricks + engine deck!)
-fn sdf_veh_mbt_hull(p: V3, faction: u8) -> Hit {
+/// CHASSIS_VEH_MBT (16): Broad Heavy Main Battle Tank Hull
+///   - [32] TCMD (Foundry CMD Tank): Command MBT hull w/ rear APU comms block, hazard command nose & hull mast!
+///   - [49] T72 (Crusher-72 MBT): Classic low-slung cast-iron hull + smooth clean skirts + iconic rear fuel drums!
+///   - [50] T80 (Moloch-80U ERA): Massive super-heavy brawling hull plastered w/ chunky angled glacis ERA bricks + dual furnace exhaust stacks + heavy front ram-plow!
+fn sdf_veh_mbt_hull(p: V3, faction: u8, unit_id: u8) -> Hit {
     let mut h = Hit::far();
     let hz = 0.20;
 
-    // Massive wide heavy MBT caterpillar tracks
-    h = add_tracks(h, p, 1.04, 0.52, 0.20, faction);
+    if unit_id == UID_FER_T72 {
+        // ---- [49] T72 (CRUSHER-72 MBT): Classic compact low-slung T-72 hull + clean fenders + twin big rear fuel drums! ----
+        h = add_tracks(h, p, 0.96, 0.49, 0.18, faction);
+        h = h.u(sd_wedge(p, V3(0.0, 0.0, hz + 0.14), V3(0.98, 0.44, 0.16), 0.32, 0.08, 0.06, 0.022), Mat::HullMid);
+        // Classic clean V-shaped splash guard on smooth front glacis (NO bulky ERA bricks!)
+        h = h.u(sd_box(p, V3(0.76, 0.0, hz + 0.20), V3(0.04, 0.34, 0.045), 0.006), Mat::ArmorTrim);
+        // Rear engine grate + twin LARGE iconic cylindrical external fuel drums spanning the rear!
+        h = h.u(sd_box(p, V3(-0.54, 0.0, hz + 0.30), V3(0.32, 0.32, 0.028), 0.006), Mat::ArmorTrim);
+        for s in [-1.0f32, 1.0] {
+            h = h.u(sd_box(p, V3(0.02, s * 0.45, hz + 0.27), V3(0.68, 0.036, 0.036), 0.006), Mat::TeamMain);
+            h = h.u(sd_box(p, V3(0.90, s * 0.32, hz + 0.14), V3(0.038, 0.056, 0.034), 0.006), Mat::GlowHeadlight);
+            // Oversized iconic twin external rear fuel drums!
+            h = h.u(sd_cyl_y(p, V3(-1.02, s * 0.22, hz + 0.26), 0.135, 0.20), Mat::RustOxide);
+            h = h.u(sd_cyl_y(p, V3(-1.02, s * 0.22, hz + 0.26), 0.146, 0.030), Mat::ArmorTrim);
+        }
+        return h;
+    }
 
-    // Low broad armored glacis hull + prominent angled frontal armor beak
+    if unit_id == UID_FER_T80 {
+        // ---- [50] T80 (MOLOCH-80U ERA): Massive super-heavy brawling hull w/ chunky angled glacis ERA bricks + dual furnace exhaust stacks + front ram-plow! ----
+        h = add_tracks(h, p, 1.12, 0.57, 0.22, faction);
+        h = h.u(sd_wedge(p, V3(0.02, 0.0, hz + 0.18), V3(1.12, 0.54, 0.20), 0.32, 0.10, 0.06, 0.026), Mat::HullMid);
+        // Heavy jagged front assault ram-plow / mine-teeth bumper!
+        let haz_p = if (fast_floor(p.1 * 14.0) & 1) == 0 { Mat::HazardYellow } else { Mat::ArmorTrim };
+        h = h.u(sd_wedge(p, V3(1.18, 0.0, 0.16), V3(0.14, 0.62, 0.14), 0.08, 0.04, 0.04, 0.012), haz_p);
+        // CHUNKY ANGLED REACTIVE ERA ARMOR BRICKS plastered across entire frontal glacis!
+        for iy in 0..4 {
+            let ey = -0.34 + (iy as f32) * 0.226;
+            for ix in 0..2 {
+                let ex = 0.64 + (ix as f32) * 0.22;
+                let ez = hz + 0.34 - (ix as f32) * 0.06;
+                h = h.u(sd_box(p, V3(ex, ey, ez), V3(0.088, 0.095, 0.056), 0.008), Mat::ArmorTrim);
+                h = h.u(sd_box(p, V3(ex + 0.02, ey, ez + 0.048), V3(0.068, 0.075, 0.018), 0.004), Mat::HazardYellow);
+            }
+        }
+        // Oversized thick heavy side ERA skirt armor blocks!
+        for s in [-1.0f32, 1.0] {
+            for k in 0..6 {
+                let sx = -0.74 + (k as f32) * 0.30;
+                h = h.u(sd_box(p, V3(sx, s * 0.68, hz + 0.16), V3(0.125, 0.065, 0.125), 0.010), Mat::ArmorTrim);
+                h = h.u(sd_box(p, V3(sx, s * 0.72, hz + 0.16), V3(0.095, 0.026, 0.085), 0.006), Mat::HullLight);
+            }
+            h = h.u(sd_box(p, V3(0.02, s * 0.54, hz + 0.34), V3(0.78, 0.048, 0.042), 0.006), Mat::TeamMain);
+            // DUAL TOWERING REAR FURNACE EXHAUST STACKS w/ glowing orange slag vents!
+            h = h.u(sd_cyl_z(p, V3(-1.00, s * 0.38, hz + 0.56), 0.082, 0.36), Mat::RustOxide);
+            h = h.u(sd_cyl_z(p, V3(-1.00, s * 0.38, hz + 0.90), 0.102, 0.036), Mat::CopperMuzzle);
+            h = h.u(sd_sphere(p, V3(-1.00, s * 0.38, hz + 0.94), 0.062), Mat::FactionGlow);
+        }
+        // Rear glowing furnace radiator grate
+        h = h.u(sd_box(p, V3(-1.08, 0.0, hz + 0.24), V3(0.050, 0.30, 0.14), 0.008), Mat::FactionGlow);
+        return h;
+    }
+
+    if unit_id == UID_FER_TCMD {
+        // ---- [32] TCMD (FOUNDRY CMD TANK): Command MBT hull w/ rear armored comms APU deck & hazard command prow! ----
+        h = add_tracks(h, p, 1.04, 0.52, 0.20, faction);
+        h = h.u(sd_wedge(p, V3(0.02, 0.0, hz + 0.17), V3(1.04, 0.48, 0.19), 0.30, 0.08, 0.06, 0.024), Mat::HullMid);
+        // Raised armored rear command comms APU generator deck + golden command bars
+        h = h.u(sd_box(p, V3(-0.74, 0.0, hz + 0.40), V3(0.30, 0.42, 0.14), 0.014), Mat::HullLight);
+        h = h.u(sd_box(p, V3(-0.98, 0.0, hz + 0.40), V3(0.045, 0.32, 0.09), 0.006), Mat::GlowGold);
+        h = h.u(sd_box(p, V3(0.96, 0.0, hz + 0.14), V3(0.08, 0.44, 0.065), 0.010), Mat::HazardYellow);
+        for s in [-1.0f32, 1.0] {
+            h = h.u(sd_box(p, V3(0.04, s * 0.50, hz + 0.31), V3(0.76, 0.048, 0.048), 0.008), Mat::TeamMain);
+            h = h.u(sd_box(p, V3(0.04, s * 0.54, hz + 0.22), V3(0.58, 0.032, 0.040), 0.006), Mat::GlowGold);
+            h = h.u(sd_box(p, V3(0.96, s * 0.34, hz + 0.18), V3(0.042, 0.065, 0.038), 0.006), Mat::GlowHeadlight);
+        }
+        return h;
+    }
+
+    // Standard AEGIS Paladin MBT Hull
+    h = add_tracks(h, p, 1.04, 0.52, 0.20, faction);
     h = h.u(sd_wedge(p, V3(0.02, 0.0, hz + 0.16), V3(1.06, 0.48, 0.18), 0.34, 0.10, 0.06, 0.024), Mat::HullMid);
     h = h.u(sd_wedge(p, V3(0.78, 0.0, hz + 0.18), V3(0.28, 0.44, 0.12), 0.20, 0.04, 0.04, 0.014), Mat::HullLight);
-    // Flat armored rear engine louvers
     h = h.u(sd_box(p, V3(-0.58, 0.0, hz + 0.34), V3(0.36, 0.34, 0.032), 0.008), Mat::ArmorTrim);
     for gx in [-0.78f32, -0.64, -0.50, -0.36] {
         h = h.u(sd_box(p, V3(gx, 0.0, hz + 0.368), V3(0.032, 0.28, 0.016), 0.004), Mat::HullDark);
     }
-
-    // Prominent side ERA reactive armor brick skirts + bold Team IFF stripe!
     for s in [-1.0f32, 1.0] {
         if box_bound(p, V3(0.0, s * 0.58, hz + 0.14), V3(0.96, 0.14, 0.16)) < h.d {
             for k in 0..6 {
@@ -1304,55 +1841,107 @@ fn sdf_veh_mbt_hull(p: V3, faction: u8) -> Hit {
         }
         h = h.u(sd_box(p, V3(0.96, s * 0.34, hz + 0.16), V3(0.042, 0.065, 0.038), 0.006), Mat::GlowHeadlight);
     }
-
-    if faction == FAC_FERRUM {
-        // Iconic PACT T-72/T-80 twin rear external fuel drums!
-        for s in [-1.0f32, 1.0] {
-            h = h.u(sd_cyl_y(p, V3(-1.02, s * 0.22, hz + 0.24), 0.105, 0.18), Mat::RustOxide);
-        }
-    }
     h = add_faction_vehicle_trim(h, p, -1.00, 0.48, hz + 0.34, faction);
     h
 }
 
-/// CHASSIS_VEH_MBT (16): Wide low slab/wedge battle turret + EXTRA-LONG heavy central cannon/railgun!
-fn sdf_veh_mbt_turret(p: V3, faction: u8) -> Hit {
+/// CHASSIS_VEH_MBT (16): Turret
+///   - [32] TCMD: Twin tall dorsal command radio masts + elevated armored cupola & glowing orange/gold command beacon!
+///   - [49] T72 : Classic low-slung smooth rounded cast-iron frying-pan dome turret + clean 125mm gun!
+///   - [50] T80 : Massive wider turret covered in chunky angled chevron ERA bricks + heavier twin-flanged main gun!
+fn sdf_veh_mbt_turret(p: V3, _faction: u8, unit_id: u8) -> Hit {
     let mut h = Hit::far();
     let tz = 0.62;
 
-    if faction == FAC_FERRUM {
-        // FERRUM T-80U / Moloch heavy cast-iron sloped turret + angled chevron ERA cheek bricks!
-        h = h.u(sd_cyl_z(p, V3(-0.04, 0.0, tz), 0.46, 0.16), Mat::HullMid);
-        h = h.u(sd_wedge(p, V3(-0.06, 0.0, tz + 0.04), V3(0.52, 0.44, 0.14), 0.16, 0.12, 0.10, 0.024), Mat::HullLight);
-        for s in [-1.0f32, 1.0] {
-            // Thick bolted cheek ERA wedges
-            h = h.u(sd_box(p, V3(0.32, s * 0.28, tz + 0.02), V3(0.14, 0.12, 0.11), 0.014), Mat::ArmorTrim);
-            h = h.u(sd_box(p, V3(0.38, s * 0.30, tz + 0.02), V3(0.07, 0.08, 0.08), 0.008), Mat::HazardYellow);
-        }
-    } else {
-        // AEGIS Paladin NATO Abrams/Leopard 2A7 long angular composite wedge turret + bustle rack!
-        h = h.u(sd_wedge(p, V3(-0.06, 0.0, tz), V3(0.62, 0.44, 0.16), 0.26, 0.10, 0.10, 0.022), Mat::HullLight);
-        h = h.u(sd_box(p, V3(-0.62, 0.0, tz + 0.04), V3(0.14, 0.36, 0.11), 0.014), Mat::ArmorTrim);
+    if unit_id == UID_FER_T72 {
+        // ---- [49] T72 (CRUSHER-72 MBT): Classic low-slung smooth rounded cast-iron dome turret! ----
+        let t_dom = sd_sphere(p, V3(-0.04, 0.0, tz - 0.08), 0.50);
+        let t_cut_bot = sd_box(p, V3(-0.04, 0.0, tz - 0.42), V3(0.60, 0.60, 0.24), 0.01);
+        let t_cut_top = sd_box(p, V3(-0.04, 0.0, tz + 0.36), V3(0.60, 0.60, 0.20), 0.01);
+        h = h.u(t_dom.max(-t_cut_bot).max(-t_cut_top), Mat::HullMid);
+        h = h.u(sd_cyl_z(p, V3(-0.06, 0.0, tz + 0.14), 0.26, 0.036), Mat::TeamBright);
+        // Classic IR spotlight beside mantlet + commander hatch
+        h = h.u(sd_cyl_x(p, V3(0.40, 0.22, tz + 0.06), 0.068, 0.055), Mat::ArmorTrim);
+        h = h.u(sd_sphere(p, V3(0.45, 0.22, tz + 0.06), 0.045), Mat::GlowHeadlight);
+        h = h.u(sd_cyl_z(p, V3(-0.14, -0.18, tz + 0.18), 0.095, 0.038), Mat::HullLight);
+        // Classic slender smooth 125mm barrel w/ bore evacuator
+        h = h.u(sd_box(p, V3(0.44, 0.0, tz + 0.01), V3(0.14, 0.12, 0.09), 0.012), Mat::ArmorTrim);
+        h = h.u(sd_cyl_x(p, V3(0.92, 0.0, tz + 0.01), 0.042, 0.54), Mat::WeaponMetal);
+        h = h.u(sd_cyl_x(p, V3(0.84, 0.0, tz + 0.01), 0.064, 0.12), Mat::HullMid);
+        return h;
     }
 
-    // Bright top turret roof + crisp Team IFF panel + flank IFF chevrons!
+    if unit_id == UID_FER_TCMD {
+        // ---- [32] TCMD (FOUNDRY CMD TANK): Elevated Armored Command Cupola + Glowing Orange Command Beacon + Twin Tall Radio Masts! ----
+        h = h.u(sd_wedge(p, V3(-0.04, 0.0, tz + 0.02), V3(0.54, 0.44, 0.17), 0.18, 0.10, 0.08, 0.022), Mat::HullLight);
+        h = h.u(sd_box(p, V3(-0.08, 0.0, tz + 0.19), V3(0.32, 0.28, 0.028), 0.008), Mat::TeamBright);
+        for s in [-1.0f32, 1.0] {
+            h = h.u(sd_box(p, V3(-0.10, s * 0.44, tz + 0.04), V3(0.32, 0.046, 0.082), 0.008), Mat::TeamMain);
+        }
+        // ICONIC ELEVATED ARMORED COMMANDER CUPOLA + GLOWING ORANGE/GOLD COMMAND BEACON DOME!
+        h = h.u(sd_cyl_z(p, V3(-0.14, 0.0, tz + 0.30), 0.22, 0.13), Mat::TitaniumBright);
+        h = h.u(sd_torus_z(p, V3(-0.14, 0.0, tz + 0.42), 0.24, 0.036), Mat::GlowGold);
+        h = h.u(sd_sphere(p, V3(-0.14, 0.0, tz + 0.46), 0.125), Mat::FactionGlow);
+        // ICONIC TWIN TALL DORSAL COMMAND RADIO WHIP-MASTS w/ glowing beacons!
+        for s in [-1.0f32, 1.0] {
+            h = h.u(sd_capsule(p, V3(-0.48, s * 0.28, tz + 0.16), V3(-0.62, s * 0.40, tz + 1.08), 0.022), Mat::ChromePiston);
+            h = h.u(sd_sphere(p, V3(-0.62, s * 0.40, tz + 1.10), 0.052), Mat::GlowGold);
+            h = h.u(sd_box(p, V3(-0.55, s * 0.34, tz + 0.68), V3(0.036, 0.095, 0.036), 0.006), Mat::FactionGlow);
+        }
+        // Main cannon
+        h = h.u(sd_box(p, V3(0.46, 0.0, tz + 0.02), V3(0.16, 0.14, 0.10), 0.014), Mat::ArmorTrim);
+        h = h.u(sd_cyl_x(p, V3(0.92, 0.0, tz + 0.02), 0.046, 0.50), Mat::WeaponMetal);
+        h = h.u(sd_cyl_x(p, V3(1.42, 0.0, tz + 0.02), 0.058, 0.052), Mat::CopperMuzzle);
+        return h;
+    }
+
+    if unit_id == UID_FER_T80 {
+        // ---- [50] T80 (MOLOCH-80U ERA): Massive Wide Turret Plastered w/ Chunky Angled Cheek ERA Bricks + Heavier Twin-Flanged Main Gun! ----
+        h = h.u(sd_wedge(p, V3(-0.08, 0.0, tz + 0.02), V3(0.62, 0.52, 0.18), 0.18, 0.10, 0.08, 0.026), Mat::HullMid);
+        // Heavy armored turret bustle box at rear
+        h = h.u(sd_box(p, V3(-0.68, 0.0, tz + 0.08), V3(0.20, 0.42, 0.15), 0.016), Mat::ArmorTrim);
+        h = h.u(sd_box(p, V3(-0.10, 0.0, tz + 0.21), V3(0.36, 0.32, 0.032), 0.008), Mat::TeamBright);
+        // CHUNKY ANGLED CHEVRON REACTIVE ERA ARMOR BRICKS wrapping cheeks & turret flanks!
+        for s in [-1.0f32, 1.0] {
+            for k in 0..3 {
+                let fx = 0.48 - (k as f32) * 0.18;
+                let fy = s * (0.28 + (k as f32) * 0.14);
+                h = h.u(sd_box(p, V3(fx, fy, tz + 0.04), V3(0.115, 0.095, 0.135), 0.012), Mat::ArmorTrim);
+                h = h.u(sd_box(p, V3(fx + 0.05, fy + s * 0.04, tz + 0.05), V3(0.068, 0.058, 0.095), 0.008), if k == 0 { Mat::HazardYellow } else { Mat::HullLight });
+            }
+            h = h.u(sd_box(p, V3(-0.24, s * 0.54, tz + 0.06), V3(0.34, 0.052, 0.090), 0.008), Mat::TeamMain);
+        }
+        // HEAVIER TWIN-FLANGED SHROUDED MAIN CANNON w/ MASSIVE MUZZLE BRAKE!
+        if box_bound(p, V3(1.02, 0.0, tz + 0.02), V3(0.86, 0.22, 0.22)) < h.d {
+            h = h.u(sd_box(p, V3(0.50, 0.0, tz + 0.02), V3(0.20, 0.18, 0.13), 0.016), Mat::ArmorTrim);
+            h = h.u(sd_cyl_x(p, V3(1.06, 0.0, tz + 0.02), 0.068, 0.62), Mat::WeaponMetal);
+            // Twin heavy armored vertical/side barrel heat-shroud flanges!
+            for s in [-1.0f32, 1.0] {
+                h = h.u(sd_box(p, V3(0.98, s * 0.088, tz + 0.02), V3(0.46, 0.032, 0.075), 0.008), Mat::HullLight);
+            }
+            h = h.u(sd_box(p, V3(1.08, 0.0, tz + 0.085), V3(0.42, 0.032, 0.026), 0.004), Mat::FactionGlow);
+            // Huge oversized boxy furnace-heated double-baffle muzzle brake!
+            h = h.u(sd_box(p, V3(1.68, 0.0, tz + 0.02), V3(0.13, 0.115, 0.105), 0.012), Mat::CopperMuzzle);
+        }
+        return h;
+    }
+
+    // Standard AEGIS Paladin NATO Abrams/Leopard 2A7 Turret
+    h = h.u(sd_wedge(p, V3(-0.06, 0.0, tz), V3(0.62, 0.44, 0.16), 0.26, 0.10, 0.10, 0.022), Mat::HullLight);
+    h = h.u(sd_box(p, V3(-0.62, 0.0, tz + 0.04), V3(0.14, 0.36, 0.11), 0.014), Mat::ArmorTrim);
     h = h.u(sd_wedge(p, V3(-0.08, 0.0, tz + 0.14), V3(0.38, 0.30, 0.045), 0.10, 0.06, 0.06, 0.010), Mat::TitaniumBright);
     h = h.u(sd_box(p, V3(-0.10, 0.0, tz + 0.185), V3(0.28, 0.25, 0.026), 0.006), Mat::TeamBright);
     for s in [-1.0f32, 1.0] {
         h = h.u(sd_box(p, V3(-0.14, s * 0.43, tz + 0.05), V3(0.28, 0.045, 0.072), 0.008), Mat::TeamMain);
     }
-    // Commander cupola + glowing optic sight
     h = h.u(sd_cyl_z(p, V3(-0.14, -0.18, tz + 0.20), 0.10, 0.042), Mat::ArmorTrim);
     h = h.u(sd_box(p, V3(0.24, 0.20, tz + 0.16), V3(0.09, 0.075, 0.068), 0.010), Mat::ArmorTrim);
     h = h.u(sd_box(p, V3(0.32, 0.20, tz + 0.16), V3(0.024, 0.050, 0.040), 0.004), Mat::FactionGlow);
-    // Rear radio antenna
     h = h.u(sd_capsule(p, V3(-0.56, -0.26, tz + 0.12), V3(-0.64, -0.30, tz + 0.56), 0.012), Mat::ChromePiston);
 
-    // ICONIC EXTRA-LONG HEAVY CENTRAL TANK RAIL/CANNON BARREL!
     if box_bound(p, V3(0.92, 0.0, tz + 0.02), V3(0.76, 0.14, 0.14)) < h.d {
         h = h.u(sd_box(p, V3(0.46, 0.0, tz + 0.02), V3(0.16, 0.13, 0.10), 0.014), Mat::ArmorTrim);
         h = h.u(sd_cyl_x(p, V3(0.98, 0.0, tz + 0.02), 0.048, 0.58), Mat::WeaponMetal);
-        // Bore evacuator / rail accelerator collar!
         h = h.u(sd_cyl_x(p, V3(0.86, 0.0, tz + 0.02), 0.074, 0.14), Mat::HullMid);
         h = h.u(sd_box(p, V3(1.12, 0.0, tz + 0.056), V3(0.36, 0.022, 0.018), 0.004), Mat::FactionGlow);
         h = h.u(sd_cyl_x(p, V3(1.54, 0.0, tz + 0.02), 0.062, 0.055), Mat::CopperMuzzle);
@@ -1512,11 +2101,61 @@ fn sdf_veh_drill(p: V3, anim: u8) -> Hit {
 //    AA_RADAR (26), AA_SAM (27), VEH_EW (28)
 // ============================================================================
 
-/// CHASSIS_ART_MORTAR (23): Compact armored carrier with OPEN-TOP REAR MORTAR BAY & steeply elevated tube!
-fn sdf_art_mortar(p: V3, faction: u8) -> Hit {
+/// CHASSIS_ART_MORTAR (23):
+///   - [23] MRT (Whisper 81mm Mortar): Open-top armored mortar bay w/ angled central silver mortar tube!
+///   - [25] SMK (Shroud Smoke-Rig): Bank of 6 angled dual-row smoke-canister launcher tubes + rear cyan aerosol tank drums!
+fn sdf_art_mortar(p: V3, faction: u8, unit_id: u8) -> Hit {
     let mut h = Hit::far();
     let hz = 0.20;
 
+    if unit_id == UID_AEG_SMK {
+        // ---- [25] SMK (SHROUD SMOKE-RIG): Bank of 6 angled dual-row smoke launcher tubes + rear cyan aerosol tank drums! ----
+        for s in [-1.0f32, 1.0] {
+            if box_bound(p, V3(0.0, s * 0.44, 0.19), V3(0.86, 0.16, 0.22)) < h.d {
+                for ax in [-0.62f32, -0.04, 0.56] {
+                    h = h.u(sd_cyl_y(p, V3(ax, s * 0.42, 0.17), 0.175, 0.084), Mat::RubberDark);
+                    h = h.u(sd_cyl_y(p, V3(ax, s * 0.45, 0.17), 0.092, 0.060), Mat::HullLight);
+                }
+            }
+        }
+        // Closed armored chemical flatbed carrier + forward cab
+        h = h.u(sd_wedge(p, V3(0.04, 0.0, hz + 0.14), V3(0.94, 0.45, 0.14), 0.24, 0.06, 0.06, 0.022), Mat::HullMid);
+        h = h.u(sd_wedge(p, V3(0.64, 0.0, hz + 0.30), V3(0.28, 0.36, 0.14), 0.14, 0.04, 0.04, 0.018), Mat::HullLight);
+        h = h.u(sd_box(p, V3(0.84, 0.0, hz + 0.32), V3(0.048, 0.24, 0.048), 0.006), Mat::GlowCyan);
+        for s in [-1.0f32, 1.0] {
+            h = h.u(sd_box(p, V3(0.06, s * 0.43, hz + 0.22), V3(0.66, 0.038, 0.040), 0.006), Mat::TeamMain);
+        }
+
+        // ICONIC TWIN LARGE PRESSURIZED CYAN AEROSOL TANK DRUMS mounted prominently on rear deck!
+        if box_bound(p, V3(-0.56, 0.0, hz + 0.50), V3(0.46, 0.54, 0.30)) < h.d {
+            for s in [-1.0f32, 1.0] {
+                h = h.u(sd_cyl_x(p, V3(-0.56, s * 0.24, hz + 0.50), 0.175, 0.30), Mat::GlowCyan);
+                h = h.u(sd_sphere(p, V3(-0.26, s * 0.24, hz + 0.50), 0.165), Mat::TitaniumBright);
+                h = h.u(sd_sphere(p, V3(-0.86, s * 0.24, hz + 0.50), 0.165), Mat::TitaniumBright);
+                for bx in [-0.70f32, -0.56, -0.42] {
+                    h = h.u(sd_cyl_x(p, V3(bx, s * 0.24, hz + 0.50), 0.192, 0.026), Mat::ArmorTrim);
+                }
+            }
+        }
+
+        // ICONIC BANK OF 6 ANGLED DUAL-ROW SMOKE-CANISTER LAUNCHER TUBES rising mid-deck!
+        if box_bound(p, V3(0.14, 0.0, hz + 0.68), V3(0.64, 0.54, 0.52)) < h.d {
+            h = h.u(sd_box(p, V3(0.06, 0.0, hz + 0.36), V3(0.24, 0.38, 0.10), 0.014), Mat::ArmorTrim);
+            // Tilted 38 deg upward dual-row x 3-wide rack of 6 thick flared smoke-canister launcher tubes!
+            let sp = p.sub(V3(0.12, 0.0, hz + 0.62)).rot_y(0.788, -0.616);
+            h = h.u(sd_box(sp, V3(-0.08, 0.0, 0.0), V3(0.16, 0.42, 0.18), 0.012), Mat::HullLight);
+            for iy in [-0.28f32, 0.0, 0.28] {
+                for iz in [-0.11f32, 0.11] {
+                    h = h.u(sd_cyl_x(sp, V3(0.16, iy, iz), 0.078, 0.34), Mat::TitaniumBright);
+                    h = h.u(sd_cyl_x(sp, V3(0.50, iy, iz), 0.092, 0.036), Mat::ArmorTrim);
+                    h = h.u(sd_sphere(sp, V3(0.54, iy, iz), 0.062), Mat::GlowCyan);
+                }
+            }
+        }
+        return h;
+    }
+
+    // Standard [23] MRT (Whisper 81mm Mortar), [54] Sledge, [83] Stinger: Open-top rear mortar bay + angled silver mortar tube!
     if faction == FAC_FERRUM {
         h = add_tracks(h, p, 0.86, 0.45, 0.18, faction);
     } else {
@@ -1530,60 +2169,121 @@ fn sdf_art_mortar(p: V3, faction: u8) -> Hit {
         }
     }
 
-    // Hull with carved recessed OPEN-TOP rear firing pit!
     let mut hull = Hit::far();
     hull = hull.u(sd_wedge(p, V3(0.02, 0.0, hz + 0.19), V3(0.88, 0.44, 0.20), 0.28, 0.06, 0.08, 0.022), Mat::HullMid);
-    // Carve open mortar bay out of the rear roof!
     hull = hull.sub_d(sd_box(p, V3(-0.32, 0.0, hz + 0.34), V3(0.36, 0.27, 0.16), 0.012));
     h = h.u(hull.d, hull.m);
 
-    // Folded open side bay doors flanking the mortar pit!
     for s in [-1.0f32, 1.0] {
         h = h.u(sd_box(p, V3(-0.32, s * 0.37, hz + 0.46), V3(0.36, 0.036, 0.095), 0.008), Mat::TitaniumBright);
         h = h.u(sd_box(p, V3(0.06, s * 0.41, hz + 0.28), V3(0.56, 0.040, 0.042), 0.006), Mat::TeamMain);
     }
-    // Forward driver cab viewport
     h = h.u(sd_box(p, V3(0.62, 0.0, hz + 0.28), V3(0.06, 0.24, 0.044), 0.008), Mat::FactionGlow);
 
-    // ICONIC STEEPLY ELEVATED (~58 deg!) SHORT THICK MORTAR TUBE RISING OUT OF OPEN BAY!
+    // Angled central silver/steel mortar tube rising steeply out of open bay!
     if box_bound(p, V3(-0.18, 0.0, hz + 0.62), V3(0.50, 0.26, 0.54)) < h.d {
         let base_m = V3(-0.46, 0.0, hz + 0.24);
         let tip_m = V3(0.06, 0.0, hz + 1.06);
         h = h.u(sd_cyl_z(p, base_m, 0.18, 0.060), Mat::ArmorTrim);
-        h = h.u(sd_capsule(p, base_m, tip_m, 0.088), Mat::WeaponMetal);
-        h = h.u(sd_capsule(p, base_m.add(V3(0.14, 0.0, 0.08)), tip_m.add(V3(-0.10, 0.0, -0.22)), 0.032), Mat::ChromePiston);
+        h = h.u(sd_capsule(p, base_m, tip_m, 0.088), if unit_id == UID_AEG_MRT { Mat::ChromePiston } else { Mat::WeaponMetal });
+        h = h.u(sd_capsule(p, base_m.add(V3(0.14, 0.0, 0.08)), tip_m.add(V3(-0.10, 0.0, -0.22)), 0.032), Mat::ArmorTrim);
         h = h.u(sd_sphere(p, tip_m, 0.105), Mat::CopperMuzzle);
     }
     h = add_faction_vehicle_trim(h, p, -0.86, 0.40, hz + 0.36, faction);
     h
 }
 
-/// CHASSIS_ART_SPH (24): Long Heavy Self-Propelled Howitzer Hull w/ rear recoil spades!
-fn sdf_art_sph_hull(p: V3, faction: u8) -> Hit {
+/// CHASSIS_ART_SPH (24):
+///   - [24] SPH (Verdict 155mm SPH): Heavy tracked howitzer hull w/ rear recoil spades!
+///   - [26] CBR (Lance Counter-Batt): Sleeker wheeled 8x8 shoot-and-scoot chassis w/ deployed side stabilizer outriggers & forward radar electronics pod!
+fn sdf_art_sph_hull(p: V3, faction: u8, unit_id: u8) -> Hit {
     let mut h = Hit::far();
     let hz = 0.20;
 
+    if unit_id == UID_AEG_CBR {
+        // ---- [26] CBR (LANCE COUNTER-BATT): High-mobility 8x8 wheeled hull w/ wide deployed stabilizer outrigger jacks! ----
+        for s in [-1.0f32, 1.0] {
+            if box_bound(p, V3(0.0, s * 0.46, 0.19), V3(0.96, 0.16, 0.22)) < h.d {
+                for ax in [-0.74f32, -0.24, 0.26, 0.76] {
+                    h = h.u(sd_cyl_y(p, V3(ax, s * 0.44, 0.18), 0.18, 0.084), Mat::RubberDark);
+                    h = h.u(sd_cyl_y(p, V3(ax, s * 0.47, 0.18), 0.092, 0.062), Mat::HullLight);
+                }
+            }
+            // Wide deployed rear-flank hydraulic stabilizer outrigger legs!
+            h = h.u(sd_capsule(p, V3(-0.56, s * 0.40, hz + 0.16), V3(-0.62, s * 0.80, 0.08), 0.056), Mat::ChromePiston);
+            h = h.u(sd_box(p, V3(-0.62, s * 0.82, 0.06), V3(0.14, 0.12, 0.055), 0.010), Mat::HazardYellow);
+            h = h.u(sd_box(p, V3(0.08, s * 0.44, hz + 0.28), V3(0.76, 0.038, 0.042), 0.006), Mat::TeamMain);
+        }
+        // Sleeker armored cab forward + radar signal-processing blister on bow
+        h = h.u(sd_wedge(p, V3(0.04, 0.0, hz + 0.16), V3(1.02, 0.42, 0.16), 0.30, 0.06, 0.06, 0.022), Mat::HullMid);
+        h = h.u(sd_wedge(p, V3(0.68, 0.0, hz + 0.34), V3(0.30, 0.36, 0.14), 0.14, 0.04, 0.05, 0.018), Mat::TitaniumBright);
+        h = h.u(sd_box(p, V3(0.92, 0.0, hz + 0.34), V3(0.055, 0.26, 0.052), 0.006), Mat::FactionGlow);
+        return h;
+    }
+
+    // Standard [24] SPH & [55] Vulcan tracked SPH hull
     h = add_tracks(h, p, 1.06, 0.50, 0.20, faction);
-    // Low forward engine deck + driver cab (turret sits far back!)
     h = h.u(sd_wedge(p, V3(0.04, 0.0, hz + 0.16), V3(1.06, 0.46, 0.17), 0.28, 0.06, 0.06, 0.022), Mat::HullMid);
     h = h.u(sd_box(p, V3(0.56, 0.0, hz + 0.32), V3(0.32, 0.38, 0.04), 0.010), Mat::TitaniumBright);
     h = h.u(sd_box(p, V3(0.84, 0.18, hz + 0.24), V3(0.055, 0.14, 0.044), 0.006), Mat::FactionGlow);
-    // Travel lock clamp strut at bow
     h = h.u(sd_capsule(p, V3(0.92, -0.12, hz + 0.32), V3(0.92, 0.12, hz + 0.32), 0.028), Mat::HazardYellow);
     for s in [-1.0f32, 1.0] {
         h = h.u(sd_box(p, V3(0.06, s * 0.46, hz + 0.28), V3(0.76, 0.040, 0.038), 0.006), Mat::TeamMain);
-        // Heavy rear hydraulic recoil earth-spades!
         h = h.u(sd_wedge(p, V3(-1.08, s * 0.28, 0.16), V3(0.10, 0.15, 0.14), 0.04, 0.04, 0.02, 0.012), Mat::ArmorTrim);
     }
     h
 }
 
-/// CHASSIS_ART_SPH (24): MASSIVE tall rear box turret + SUPER-LONG steeply elevated howitzer barrel!
-fn sdf_art_sph_turret(p: V3, faction: u8) -> Hit {
+/// CHASSIS_ART_SPH (24): Turret
+///   - [24] SPH (Verdict 155mm SPH): Heavy rear box turret + single extra-long steeply elevated 155mm howitzer barrel!
+///   - [26] CBR (Lance Counter-Batt): Sleeker automated turret + TALL DEPLOYED RECTANGULAR FIRE-FINDER RADAR ARRAY on turret rear + TWIN RAPID PRECISION TUBES!
+fn sdf_art_sph_turret(p: V3, faction: u8, unit_id: u8) -> Hit {
     let mut h = Hit::far();
-    let tz = 0.72;
 
-    // Massive tall boxy rear-biased SPH turret (M109 Paladin / 2S3 Akatsiya iconic block!)
+    if unit_id == UID_AEG_CBR {
+        // ---- [26] CBR (LANCE COUNTER-BATT): Sleeker automated turret + tall rectangular fire-finder radar array + twin rapid precision tubes! ----
+        let tz = 0.66;
+        // Sleeker low-profile unmanned automated turret housing
+        h = h.u(sd_wedge(p, V3(-0.24, 0.0, tz), V3(0.46, 0.36, 0.18), 0.16, 0.08, 0.08, 0.020), Mat::HullLight);
+        h = h.u(sd_box(p, V3(-0.24, 0.0, tz + 0.17), V3(0.28, 0.26, 0.030), 0.008), Mat::TeamBright);
+        for s in [-1.0f32, 1.0] {
+            h = h.u(sd_box(p, V3(-0.24, s * 0.36, tz + 0.02), V3(0.32, 0.038, 0.075), 0.006), Mat::TeamMain);
+        }
+
+        // ICONIC TALL DEPLOYED RECTANGULAR FIRE-FINDER COUNTER-BATTERY PHASED-ARRAY RADAR ON TURRET REAR!
+        if box_bound(p, V3(-0.60, 0.0, tz + 0.68), V3(0.46, 0.56, 0.64)) < h.d {
+            // Hydraulic mast struts hoisting the giant rectangular fire-finder radar slab!
+            for s in [-1.0f32, 1.0] {
+                h = h.u(sd_capsule(p, V3(-0.54, s * 0.22, tz + 0.12), V3(-0.62, s * 0.24, tz + 0.68), 0.036), Mat::ChromePiston);
+            }
+            // Angled (~18 deg) tall wide rectangular phased-array fire-finder radar panel!
+            let rp = p.sub(V3(-0.62, 0.0, tz + 0.78)).rot_y(0.95, -0.31);
+            h = h.u(sd_box(rp, V3(-0.04, 0.0, 0.0), V3(0.065, 0.44, 0.32), 0.016), Mat::TitaniumBright);
+            // Glowing cyan active phased-array radar grid face!
+            h = h.u(sd_box(rp, V3(0.035, 0.0, 0.0), V3(0.024, 0.36, 0.24), 0.006), Mat::FactionGlow);
+            // Horizontal & vertical dark phased-array emitter ribs across the glowing face
+            for gy in [-0.22f32, 0.0, 0.22] {
+                h = h.u(sd_box(rp, V3(0.056, gy, 0.0), V3(0.014, 0.018, 0.24), 0.003), Mat::ArmorTrim);
+            }
+            h = h.u(sd_box(rp, V3(0.056, 0.0, 0.0), V3(0.014, 0.36, 0.020), 0.003), Mat::ArmorTrim);
+        }
+
+        // ICONIC TWIN RAPID PRECISION COUNTER-BATTERY ARTILLERY TUBES (side-by-side elevated barrels!)
+        if box_bound(p, V3(0.76, 0.0, tz + 0.34), V3(0.84, 0.34, 0.48)) < h.d {
+            h = h.u(sd_box(p, V3(0.18, 0.0, tz + 0.04), V3(0.18, 0.24, 0.10), 0.012), Mat::ArmorTrim);
+            for s in [-1.0f32, 1.0] {
+                let bs = V3(0.20, s * 0.135, tz + 0.06);
+                let be = V3(1.42, s * 0.135, tz + 0.66);
+                h = h.u(sd_capsule(p, bs, be, 0.040), Mat::WeaponMetal);
+                h = h.u(sd_capsule(p, bs.add(V3(0.32, 0.0, 0.16)), be.sub(V3(0.24, 0.0, 0.12)), 0.026), Mat::FactionGlow);
+                h = h.u(sd_sphere(p, be, 0.058), Mat::CopperMuzzle);
+            }
+        }
+        return h;
+    }
+
+    // Standard [24] SPH (Verdict 155mm SPH) & [55] Vulcan: Massive rear box turret + single extra-long 155mm howitzer barrel!
+    let tz = 0.72;
     h = h.u(sd_wedge(p, V3(-0.34, 0.0, tz), V3(0.54, 0.44, 0.28), 0.12, 0.06, 0.06, 0.024), Mat::HullLight);
     h = h.u(sd_box(p, V3(-0.36, 0.0, tz + 0.26), V3(0.42, 0.34, 0.045), 0.012), Mat::TitaniumBright);
     h = h.u(sd_box(p, V3(-0.38, 0.0, tz + 0.305), V3(0.28, 0.24, 0.022), 0.006), Mat::TeamBright);
@@ -1591,87 +2291,211 @@ fn sdf_art_sph_turret(p: V3, faction: u8) -> Hit {
         h = h.u(sd_box(p, V3(-0.34, s * 0.43, tz + 0.04), V3(0.38, 0.040, 0.095), 0.008), Mat::TeamMain);
     }
     if faction == FAC_AEGIS {
-        // Counter-battery laser/GSR dome on turret top
         h = h.u(sd_cyl_z(p, V3(-0.56, 0.18, tz + 0.36), 0.10, 0.08), Mat::ArmorTrim);
         h = h.u(sd_sphere(p, V3(-0.56, 0.18, tz + 0.45), 0.075), Mat::FactionGlow);
     } else {
-        // Ferrum riveted ammo bustle & orange furnace vent
         h = h.u(sd_box(p, V3(-0.88, 0.0, tz + 0.06), V3(0.10, 0.32, 0.18), 0.012), Mat::RustOxide);
     }
 
-    // ICONIC SUPER-LONG STEEPLY ELEVATED (~26 deg upward!) 155MM HOWITZER BARREL!
     let b_start = V3(0.14, 0.0, tz + 0.02);
     let b_end   = V3(1.56, 0.0, tz + 0.70);
     if box_bound(p, V3(0.84, 0.0, tz + 0.36), V3(0.88, 0.20, 0.48)) < h.d {
-        // Heavy armored gun cradle & recoil recuperator cylinders
         h = h.u(sd_capsule(p, V3(0.06, 0.0, tz - 0.02), V3(0.46, 0.0, tz + 0.16), 0.115), Mat::ArmorTrim);
-        // Main super-long elevated cannon tube
         h = h.u(sd_capsule(p, b_start, b_end, 0.052), Mat::WeaponMetal);
-        // Fume extractor bulge mid-barrel
         let mid_b = b_start.add(b_end).mul(0.5);
         h = h.u(sd_capsule(p, mid_b.sub(V3(0.12, 0.0, 0.06)), mid_b.add(V3(0.12, 0.0, 0.06)), 0.078), Mat::HullMid);
-        // Oversized double-baffle artillery muzzle brake!
         h = h.u(sd_capsule(p, b_end.sub(V3(0.04, 0.0, 0.02)), b_end.add(V3(0.12, 0.0, 0.06)), 0.092), Mat::CopperMuzzle);
         h = h.u(sd_sphere(p, b_start.add(V3(0.32, 0.0, 0.22)), 0.032), Mat::FactionGlow);
     }
     h
 }
 
-/// CHASSIS_ART_MLRS (25): UNMISTAKABLE TILTED (~36 deg!) MULTI-TUBE ROCKET LAUNCHER RACK!
-fn sdf_art_mlrs(p: V3, faction: u8) -> Hit {
+/// CHASSIS_ART_MLRS (25): 4 Distinct MLRS / Siege-Rocket Archetypes!
+///   - [56] MLRS (Brimstone 220 MLRS): 8x8 wheeled armored truck chassis w/ high tilted rectangular 12-tube rocket rack!
+///   - [57] TOS  (Smelter TOS-Rocket): Heavy tracked MBT chassis w/ front dozer blade + armored boxy furnace-orange thermobaric rocket block!
+///   - [84] VNM  (Venom Toxin Arty):   Armored hover/tracked chemical launcher w/ 3 glowing bio-green/toxic-magenta chemical reagent cylinders + hooded dispersal mortar!
+///   - [85] SHK  (Shriek Panic-MLRS):  Agile 6x6 chassis w/ high-angled splayed double-wing acoustic/rocket pods & horned siren baffles!
+fn sdf_art_mlrs(p: V3, faction: u8, unit_id: u8) -> Hit {
     let mut h = Hit::far();
     let hz = 0.20;
-    let is_chim = faction == FAC_CHIMERA;
 
-    // Armored carrier hull (heavy tracked TOS/Uragan for Ferrum, sleek 6x6 launcher for Chimera!)
-    if is_chim {
+    // ---- [56] MLRS (BRIMSTONE 220 MLRS): 8x8 Wheeled Armored Truck Chassis + High Tilted 12-Tube Rocket Rack! ----
+    if unit_id == UID_FER_MLRS {
+        // Heavy 8x8 armored military missile truck (4 huge pairs of wheels, distinct tall forward truck cab!)
+        h = h.u(sd_box(p, V3(0.0, 0.0, hz + 0.06), V3(1.06, 0.36, 0.08), 0.016), Mat::ArmorTrim);
         for s in [-1.0f32, 1.0] {
-            if box_bound(p, V3(0.0, s * 0.44, 0.19), V3(0.84, 0.16, 0.22)) < h.d {
-                for ax in [-0.58f32, -0.04, 0.52] {
-                    h = h.u(sd_cyl_y(p, V3(ax, s * 0.42, 0.18), 0.18, 0.086), Mat::RubberDark);
-                    h = h.u(sd_cyl_y(p, V3(ax, s * 0.45, 0.18), 0.094, 0.060), Mat::HullLight);
+            if box_bound(p, V3(0.0, s * 0.44, 0.20), V3(0.98, 0.16, 0.22)) < h.d {
+                for ax in [-0.74f32, -0.26, 0.24, 0.74] {
+                    h = h.u(sd_cyl_y(p, V3(ax, s * 0.43, 0.19), 0.19, 0.086), Mat::RubberDark);
+                    h = h.u(sd_cyl_y(p, V3(ax, s * 0.46, 0.19), 0.098, 0.062), Mat::HullLight);
+                }
+            }
+            h = h.u(sd_box(p, V3(-0.18, s * 0.42, hz + 0.22), V3(0.76, 0.036, 0.044), 0.006), Mat::TeamMain);
+        }
+        // Tall blocky forward Ural/MAZ armored missile truck cab clearly separated from rear rack!
+        h = h.u(sd_wedge(p, V3(0.76, 0.0, hz + 0.36), V3(0.32, 0.40, 0.24), 0.08, 0.04, 0.04, 0.020), Mat::HullMid);
+        h = h.u(sd_box(p, V3(1.02, 0.0, hz + 0.40), V3(0.048, 0.32, 0.085), 0.008), Mat::FactionGlow);
+        h = h.u(sd_box(p, V3(1.06, 0.0, hz + 0.14), V3(0.065, 0.42, 0.075), 0.008), Mat::HazardYellow);
+
+        // High steeply tilted (~40 deg) long rectangular 12-tube rocket launcher rack!
+        if box_bound(p, V3(-0.34, 0.0, hz + 0.78), V3(0.84, 0.50, 0.60)) < h.d {
+            h = h.u(sd_cyl_z(p, V3(-0.46, 0.0, hz + 0.32), 0.24, 0.14), Mat::ArmorTrim);
+            h = h.u(sd_capsule(p, V3(-0.14, 0.0, hz + 0.28), V3(0.04, 0.0, hz + 0.74), 0.045), Mat::ChromePiston);
+            let rp = p.sub(V3(-0.32, 0.0, hz + 0.76)).rot_y(0.766, -0.643);
+            h = h.u(sd_box(rp, V3(0.0, 0.0, 0.0), V3(0.64, 0.36, 0.22), 0.020), Mat::HullLight);
+            h = h.u(sd_box(rp, V3(0.0, 0.0, 0.23), V3(0.50, 0.28, 0.026), 0.008), Mat::TitaniumBright);
+            h = h.u(sd_box(rp, V3(-0.04, 0.0, 0.26), V3(0.32, 0.20, 0.018), 0.005), Mat::TeamBright);
+            for s in [-1.0f32, 1.0] {
+                h = h.u(sd_box(rp, V3(0.22, s * 0.37, 0.0), V3(0.14, 0.024, 0.20), 0.006), Mat::HazardYellow);
+            }
+            // 4x3 grid of 12 glowing rocket warheads!
+            h = h.u(sd_box(rp, V3(0.62, 0.0, 0.0), V3(0.036, 0.34, 0.20), 0.008), Mat::ArmorTrim);
+            for iy in 0..4 {
+                let ry = -0.225 + (iy as f32) * 0.15;
+                for iz in 0..3 {
+                    let rz = -0.11 + (iz as f32) * 0.11;
+                    h = h.u(sd_cyl_x(rp, V3(0.66, ry, rz), 0.044, 0.055), Mat::FactionGlow);
                 }
             }
         }
-    } else {
-        h = add_tracks(h, p, 0.98, 0.50, 0.20, faction);
+        return h;
     }
 
-    h = h.u(sd_wedge(p, V3(0.02, 0.0, hz + 0.16), V3(0.98, 0.46, 0.17), 0.26, 0.08, 0.06, 0.022), Mat::HullMid);
-    // Low forward armored crew cab clearly separated in front of rocket pod
-    h = h.u(sd_wedge(p, V3(0.68, 0.0, hz + 0.34), V3(0.28, 0.38, 0.14), 0.12, 0.04, 0.05, 0.018), Mat::HullLight);
-    h = h.u(sd_box(p, V3(0.88, 0.0, hz + 0.36), V3(0.048, 0.28, 0.055), 0.006), Mat::FactionGlow);
-    for s in [-1.0f32, 1.0] {
-        h = h.u(sd_box(p, V3(0.04, s * 0.46, hz + 0.26), V3(0.72, 0.040, 0.040), 0.006), Mat::TeamMain);
-    }
-
-    // ICONIC MASSIVE TILTED (~36 deg upward!) MULTI-TUBE ROCKET POD BOX!
-    if box_bound(p, V3(-0.24, 0.0, hz + 0.70), V3(0.78, 0.50, 0.56)) < h.d {
-        // Elevated hydraulic lift cradle under the rocket rack
-        h = h.u(sd_cyl_z(p, V3(-0.36, 0.0, hz + 0.38), 0.26, 0.10), Mat::ArmorTrim);
-        h = h.u(sd_capsule(p, V3(-0.10, 0.0, hz + 0.34), V3(0.06, 0.0, hz + 0.72), 0.042), Mat::ChromePiston);
-
-        // Rotate local coordinates by +36 deg pitch around Y!
-        let rp = p.sub(V3(-0.26, 0.0, hz + 0.74)).rot_y(0.809, -0.588);
-        // Huge heavy multi-tube armored rocket box!
-        h = h.u(sd_box(rp, V3(0.0, 0.0, 0.0), V3(0.56, 0.38, 0.24), 0.022), Mat::HullLight);
-        h = h.u(sd_box(rp, V3(0.0, 0.0, 0.24), V3(0.46, 0.30, 0.028), 0.008), Mat::TitaniumBright);
-        h = h.u(sd_box(rp, V3(-0.02, 0.0, 0.27), V3(0.28, 0.20, 0.018), 0.005), Mat::TeamBright);
-        // Side hazard/faction stripe bands on the rocket box
-        let pod_band = if is_chim { Mat::FactionTrim } else { Mat::HazardYellow };
+    // ---- [57] TOS (SMELTER TOS-ROCKET): Heavy Tracked MBT Chassis + Front Dozer Blade + Armored Boxy Furnace-Orange Thermobaric Block! ----
+    if unit_id == UID_FER_TOS {
+        // Heavy broad tracked MBT chassis (ZERO tall truck cab!)
+        h = add_tracks(h, p, 1.02, 0.54, 0.21, FAC_FERRUM);
+        h = h.u(sd_wedge(p, V3(-0.02, 0.0, hz + 0.17), V3(1.02, 0.50, 0.18), 0.28, 0.08, 0.06, 0.024), Mat::HullMid);
         for s in [-1.0f32, 1.0] {
-            h = h.u(sd_box(rp, V3(0.18, s * 0.39, 0.0), V3(0.14, 0.024, 0.22), 0.006), pod_band);
+            h = h.u(sd_box(p, V3(0.02, s * 0.50, hz + 0.30), V3(0.70, 0.046, 0.042), 0.006), Mat::TeamMain);
+            // Twin rear furnace exhaust stacks
+            h = h.u(sd_cyl_z(p, V3(-0.92, s * 0.36, hz + 0.44), 0.062, 0.24), Mat::RustOxide);
+            h = h.u(sd_cyl_z(p, V3(-0.92, s * 0.36, hz + 0.67), 0.076, 0.028), Mat::CopperMuzzle);
         }
-        // Iconic 4x3 grid of rocket warhead noses gleaming on the front launcher face!
-        h = h.u(sd_box(rp, V3(0.54, 0.0, 0.0), V3(0.036, 0.35, 0.21), 0.008), Mat::ArmorTrim);
-        for iy in 0..4 {
-            let ry = -0.24 + (iy as f32) * 0.16;
-            for iz in 0..3 {
-                let rz = -0.12 + (iz as f32) * 0.12;
-                h = h.u(sd_cyl_x(rp, V3(0.58, ry, rz), 0.048, 0.055), Mat::FactionGlow);
+        // ICONIC MASSIVE CURVED FRONT DOZER BLADE WITH HAZARD STRIPES!
+        let doz_haz = if (fast_floor((p.1 + p.2 * 0.8) * 14.0) & 1) == 0 { Mat::HazardYellow } else { Mat::ArmorTrim };
+        h = h.u(sd_wedge(p, V3(1.24, 0.0, 0.26), V3(0.14, 0.68, 0.24), 0.06, 0.04, 0.04, 0.016), doz_haz);
+        h = h.u(sd_box(p, V3(1.34, 0.0, 0.07), V3(0.072, 0.70, 0.048), 0.008), Mat::ChromePiston);
+        for s in [-1.0f32, 1.0] {
+            h = h.u(sd_capsule(p, V3(0.88, s * 0.38, 0.24), V3(1.20, s * 0.46, 0.20), 0.048), Mat::ArmorTrim);
+        }
+        // ICONIC CENTRAL SQUAT HEAVY-ARMORED BOXY FURNACE-ORANGE THERMOBARIC ROCKET BLOCK (TOS-1 BURATINO)!
+        if box_bound(p, V3(0.02, 0.0, hz + 0.66), V3(0.68, 0.60, 0.48)) < h.d {
+            h = h.u(sd_cyl_z(p, V3(-0.04, 0.0, hz + 0.36), 0.36, 0.10), Mat::ArmorTrim);
+            // Low-angle (~20 deg) squat massive armored thermobaric turret block centered on MBT hull!
+            let tp = p.sub(V3(0.0, 0.0, hz + 0.64)).rot_y(0.940, -0.342);
+            h = h.u(sd_box(tp, V3(0.0, 0.0, 0.0), V3(0.48, 0.48, 0.28), 0.026), Mat::ArmorTrim);
+            h = h.u(sd_box(tp, V3(0.0, 0.0, 0.26), V3(0.40, 0.40, 0.042), 0.010), Mat::HullLight);
+            h = h.u(sd_box(tp, V3(-0.04, 0.0, 0.30), V3(0.26, 0.28, 0.022), 0.006), Mat::TeamBright);
+            // Thick armored cheek ERA plates + furnace-orange glowing side vents!
+            for s in [-1.0f32, 1.0] {
+                h = h.u(sd_box(tp, V3(0.04, s * 0.50, 0.0), V3(0.36, 0.050, 0.22), 0.010), Mat::RustOxide);
+                h = h.u(sd_box(tp, V3(0.04, s * 0.54, 0.0), V3(0.24, 0.024, 0.12), 0.005), Mat::FactionGlow);
+            }
+            // Intense furnace-orange glowing front thermobaric rocket face (4x3 oversized glowing chambers!)
+            h = h.u(sd_box(tp, V3(0.48, 0.0, 0.0), V3(0.040, 0.44, 0.24), 0.008), Mat::GlowOrange);
+            for iy in 0..4 {
+                let ry = -0.30 + (iy as f32) * 0.20;
+                for iz in 0..3 {
+                    let rz = -0.14 + (iz as f32) * 0.14;
+                    h = h.u(sd_cyl_x(tp, V3(0.52, ry, rz), 0.056, 0.050), Mat::GlowHeadlight);
+                }
+            }
+        }
+        return h;
+    }
+
+    // ---- [84] VNM (VENOM TOXIN ARTY): Armored Hover/Tracked Chemical Launcher w/ 3 Glowing Bio-Green/Magenta Cylinders + Hooded Dispersal Mortar! ----
+    if unit_id == UID_CHM_VNM {
+        // Low armored flared Chimera hover-tracked chemical siege chassis
+        h = h.u(sd_wedge(p, V3(0.0, 0.0, hz - 0.02), V3(1.02, 0.56, 0.12), 0.18, 0.14, 0.08, 0.032), Mat::RubberDark);
+        h = h.u(sd_wedge(p, V3(0.0, 0.0, hz + 0.14), V3(0.96, 0.48, 0.14), 0.24, 0.10, 0.08, 0.024), Mat::HullMid);
+        h = h.u(sd_wedge(p, V3(0.72, 0.0, hz + 0.26), V3(0.26, 0.34, 0.12), 0.14, 0.04, 0.06, 0.016), Mat::HullLight);
+        h = h.u(sd_box(p, V3(0.92, 0.0, hz + 0.26), V3(0.048, 0.22, 0.046), 0.006), Mat::GlowBioGreen);
+        for s in [-1.0f32, 1.0] {
+            h = h.u(sd_box(p, V3(0.02, s * 0.49, hz + 0.20), V3(0.68, 0.040, 0.040), 0.006), Mat::TeamMain);
+            h = h.u(sd_taper_cap(p, V3(0.46, s * 0.36, hz + 0.14), V3(1.06, s * 0.24, hz + 0.12), 0.08, 0.022), Mat::FactionTrim);
+        }
+
+        // ICONIC 3 HUGE PRESSURIZED GLOWING BIO-GREEN & TOXIC-MAGENTA CHEMICAL REAGENT CYLINDERS!
+        if box_bound(p, V3(-0.34, 0.0, hz + 0.50), V3(0.62, 0.58, 0.34)) < h.d {
+            let tank_specs: [(f32, f32, Mat); 3] = [
+                (-0.36, -0.30, Mat::GlowBioGreen),
+                (-0.36,  0.30, Mat::GlowBioGreen),
+                (-0.42,  0.00, Mat::FactionGlow), // Center elevated magenta reagent cylinder!
+            ];
+            for (i, &(tx, ty, mat)) in tank_specs.iter().enumerate() {
+                let tz_c = hz + if i == 2 { 0.64 } else { 0.46 };
+                h = h.u(sd_cyl_x(p, V3(tx, ty, tz_c), 0.155, 0.36), mat);
+                h = h.u(sd_sphere(p, V3(tx + 0.36, ty, tz_c), 0.145), Mat::TitaniumBright);
+                h = h.u(sd_sphere(p, V3(tx - 0.36, ty, tz_c), 0.145), Mat::TitaniumBright);
+                for bx in [tx - 0.18, tx, tx + 0.18] {
+                    h = h.u(sd_cyl_x(p, V3(bx, ty, tz_c), 0.172, 0.024), Mat::ArmorTrim);
+                }
+            }
+        }
+
+        // HOODED FORWARD-CANTED CHEMICAL DISPERSAL MORTAR CANNON rising above front-mid deck!
+        if box_bound(p, V3(0.38, 0.0, hz + 0.72), V3(0.60, 0.32, 0.48)) < h.d {
+            let base_v = V3(0.04, 0.0, hz + 0.56);
+            let tip_v  = V3(0.72, 0.0, hz + 1.04);
+            // Swept obsidian organic cowling hood over the dispersal cannon!
+            h = h.u(sd_wedge(p, V3(0.18, 0.0, hz + 0.76), V3(0.30, 0.24, 0.18), 0.10, 0.08, 0.06, 0.018), Mat::HullDark);
+            h = h.u(sd_box(p, V3(0.16, 0.0, hz + 0.94), V3(0.18, 0.16, 0.024), 0.006), Mat::TeamBright);
+            h = h.u(sd_capsule(p, base_v, tip_v, 0.105), Mat::WeaponMetal);
+            // Flared dripping bio-green chemical dispersion nozzle!
+            h = h.u(sd_sphere(p, tip_v, 0.135), Mat::GlowBioGreen);
+            h = h.u(sd_taper_cap(p, V3(0.06, 0.0, hz + 0.88), V3(-0.34, 0.0, hz + 1.12), 0.048, 0.012), Mat::FactionTrim);
+        }
+        return h;
+    }
+
+    // ---- [85] SHK (SHRIEK PANIC-MLRS): Agile 6x6 Carrier w/ SPLAYED DOUBLE-WING ACOUSTIC/ROCKET PODS + HORNED SIREN BAFFLES! ----
+    for s in [-1.0f32, 1.0] {
+        if box_bound(p, V3(0.0, s * 0.44, 0.19), V3(0.84, 0.16, 0.22)) < h.d {
+            for ax in [-0.58f32, -0.04, 0.52] {
+                h = h.u(sd_cyl_y(p, V3(ax, s * 0.42, 0.18), 0.18, 0.086), Mat::RubberDark);
+                h = h.u(sd_cyl_y(p, V3(ax, s * 0.45, 0.18), 0.094, 0.060), Mat::HullLight);
             }
         }
     }
+    h = h.u(sd_wedge(p, V3(0.04, 0.0, hz + 0.16), V3(0.94, 0.42, 0.16), 0.28, 0.10, 0.08, 0.022), Mat::HullMid);
+    h = h.u(sd_wedge(p, V3(0.68, 0.0, hz + 0.30), V3(0.24, 0.32, 0.12), 0.14, 0.04, 0.06, 0.016), Mat::HullLight);
+    h = h.u(sd_box(p, V3(0.86, 0.0, hz + 0.30), V3(0.045, 0.24, 0.046), 0.006), Mat::FactionGlow);
+    for s in [-1.0f32, 1.0] {
+        h = h.u(sd_box(p, V3(0.04, s * 0.42, hz + 0.24), V3(0.64, 0.036, 0.038), 0.006), Mat::TeamMain);
+    }
+
+    // ICONIC HIGH-ANGLED SPLAYED DOUBLE-WING ACOUSTIC/ROCKET LAUNCHER PODS + HORNED SIREN BAFFLES!
+    if box_bound(p, V3(-0.22, 0.0, hz + 0.78), V3(0.78, 0.86, 0.64)) < h.d {
+        // Central elevated hydraulic pedestal + central screaming horned acoustic siren baffle!
+        h = h.u(sd_cyl_z(p, V3(-0.28, 0.0, hz + 0.42), 0.20, 0.16), Mat::ArmorTrim);
+        h = h.u(sd_box(p, V3(-0.26, 0.0, hz + 0.62), V3(0.22, 0.20, 0.18), 0.016), Mat::HullDark);
+        // Central forward-angled parabolic siren horn baffle!
+        let hp = p.sub(V3(-0.10, 0.0, hz + 0.72)).rot_y(0.88, -0.47);
+        let horn_o = sd_taper_cap(hp, V3(-0.14, 0.0, 0.0), V3(0.32, 0.0, 0.0), 0.08, 0.22);
+        let horn_i = sd_sphere(hp, V3(0.42, 0.0, 0.0), 0.22);
+        h = h.u(horn_o.max(-horn_i), Mat::FactionTrim);
+        h = h.u(sd_sphere(hp, V3(0.24, 0.0, 0.0), 0.115), Mat::FactionGlow);
+        // Twin dramatic wide SPLAYED WING ROCKET PODS canted outward in a predatory V-wing!
+        for s in [-1.0f32, 1.0] {
+            // Swept support arm reaching wide outward & upward!
+            h = h.u(sd_capsule(p, V3(-0.28, s * 0.14, hz + 0.56), V3(-0.24, s * 0.56, hz + 0.74), 0.068), Mat::FactionTrim);
+            // Tilted rocket pod wing rotated 38 deg upward & splayed wide on Y!
+            let wp = p.sub(V3(-0.20, s * 0.58, hz + 0.82)).rot_y(0.788, -0.616);
+            h = h.u(sd_box(wp, V3(0.0, 0.0, 0.0), V3(0.48, 0.18, 0.20), 0.018), Mat::HullLight);
+            h = h.u(sd_box(wp, V3(0.0, s * 0.19, 0.0), V3(0.38, 0.028, 0.16), 0.006), Mat::TeamBright);
+            // Horned siren spike fin crowning the outer wingtip!
+            h = h.u(sd_taper_cap(wp, V3(-0.14, s * 0.16, 0.18), V3(-0.46, s * 0.34, 0.44), 0.056, 0.012), Mat::FactionTrim);
+            // 2x3 glowing magenta shriek-rocket warhead noses per wing pod!
+            for iy in [-0.08f32, 0.08] {
+                for iz in [-0.10f32, 0.0, 0.10] {
+                    h = h.u(sd_cyl_x(wp, V3(0.50, iy, iz), 0.044, 0.055), Mat::FactionGlow);
+                }
+            }
+        }
+    }
+    let _ = faction;
     h
 }
 
@@ -1815,46 +2639,109 @@ fn sdf_aa_sam_turret(p: V3, faction: u8) -> Hit {
     h
 }
 
-/// CHASSIS_VEH_EW (28, Vehicle): FERRUM Static-Mill / Hound GSR & CHIMERA Nightmare Cyber-EW!
-/// UNMISTAKABLE TALL VERTICAL GLOWING SPIRAL / OCTAGONAL EW JAMMER MAST!
-fn sdf_veh_ew(p: V3, faction: u8, anim: u8) -> Hit {
+/// CHASSIS_VEH_EW (28, Vehicle):
+///   - [48] HND (Hound Seismic GSR): Rugged tracked survey vehicle w/ REAR HYDRAULIC GROUND-THUMPER SEISMIC PILE + TALL RADAR MAST!
+///   - [60] JAM (Static-Mill Jammer): Heavy armored vehicle topped by GIANT SPINNING INDUSTRIAL FARADAY CAGE / GLOWING ORANGE TESLA JAMMER SPIRE!
+///   - [88] NTM (Chimera Nightmare): 6x6 Cyber-EW van w/ glowing magenta spiral jammer spire!
+fn sdf_veh_ew(p: V3, faction: u8, unit_id: u8, anim: u8) -> Hit {
     let mut h = Hit::far();
     let hz = 0.20;
 
-    if faction == FAC_FERRUM {
-        h = add_tracks(h, p, 0.90, 0.46, 0.19, faction);
-    } else {
+    if unit_id == UID_FER_HND {
+        // ---- [48] HND (HOUND SEISMIC GSR): Rugged tracked survey crawler w/ rear hydraulic ground-thumper seismic pile + tall radar mast! ----
+        h = add_tracks(h, p, 0.86, 0.46, 0.19, FAC_FERRUM);
+        // Forward-biased compact survey cab hull (leaving huge open rear bay for seismic pile-driver!)
+        h = h.u(sd_wedge(p, V3(0.24, 0.0, hz + 0.20), V3(0.68, 0.43, 0.20), 0.24, 0.06, 0.06, 0.022), Mat::HullMid);
+        h = h.u(sd_box(p, V3(0.32, 0.0, hz + 0.40), V3(0.36, 0.32, 0.036), 0.008), Mat::TitaniumBright);
+        h = h.u(sd_box(p, V3(0.84, 0.0, hz + 0.26), V3(0.055, 0.26, 0.052), 0.006), Mat::FactionGlow);
+        h = h.u(sd_box(p, V3(0.92, 0.0, hz + 0.10), V3(0.060, 0.44, 0.065), 0.008), Mat::HazardYellow);
         for s in [-1.0f32, 1.0] {
-            for ax in [-0.56f32, 0.0, 0.56] {
-                h = h.u(sd_cyl_y(p, V3(ax, s * 0.42, 0.18), 0.18, 0.082), Mat::RubberDark);
-                h = h.u(sd_cyl_y(p, V3(ax, s * 0.45, 0.18), 0.092, 0.058), Mat::HullLight);
-            }
+            h = h.u(sd_box(p, V3(0.24, s * 0.43, hz + 0.28), V3(0.52, 0.042, 0.048), 0.008), Mat::TeamMain);
         }
+
+        // ICONIC REAR HYDRAULIC GROUND-THUMPER SEISMIC PILE-DRIVER RIG!
+        if box_bound(p, V3(-0.88, 0.0, 0.56), V3(0.46, 0.46, 0.58)) < h.d {
+            let thump_z = if anim.is_multiple_of(2) { 0.0 } else { 0.16 };
+            // Heavy rear A-frame gantry tower
+            for s in [-1.0f32, 1.0] {
+                h = h.u(sd_capsule(p, V3(-0.46, s * 0.34, hz + 0.30), V3(-0.88, s * 0.22, hz + 0.96), 0.052), Mat::HazardYellow);
+                h = h.u(sd_capsule(p, V3(-0.62, s * 0.38, hz + 0.10), V3(-0.88, s * 0.26, hz + 0.46), 0.044), Mat::ArmorTrim);
+            }
+            h = h.u(sd_box(p, V3(-0.88, 0.0, hz + 0.96), V3(0.14, 0.28, 0.085), 0.012), Mat::ArmorTrim);
+            // Massive vertical hydraulic pile-driver thumper piston pounding the earth!
+            h = h.u(sd_cyl_z(p, V3(-0.88, 0.0, 0.52 + thump_z * 0.5), 0.115, 0.42), Mat::ChromePiston);
+            h = h.u(sd_cyl_z(p, V3(-0.88, 0.0, 0.12 + thump_z), 0.26, 0.095), Mat::HazardYellow);
+            h = h.u(sd_cyl_z(p, V3(-0.88, 0.0, 0.04 + thump_z * 0.5), 0.32, 0.036), Mat::FactionGlow);
+        }
+
+        // ICONIC TALL OFFSET FOLDABLE GSR RADAR MAST rising cleanly over front-right cab!
+        if box_bound(p, V3(0.24, 0.16, hz + 0.92), V3(0.38, 0.42, 0.58)) < h.d {
+            h = h.u(sd_cyl_z(p, V3(0.24, 0.16, hz + 0.72), 0.042, 0.36), Mat::ChromePiston);
+            let dp = p.sub(V3(0.26, 0.16, hz + 1.12)).rot_z(0.94, if anim.is_multiple_of(2) { 0.34 } else { -0.34 });
+            h = h.u(sd_box(dp, V3(-0.04, 0.0, 0.0), V3(0.055, 0.34, 0.14), 0.014), Mat::TitaniumBright);
+            h = h.u(sd_box(dp, V3(0.02, 0.0, 0.0), V3(0.024, 0.26, 0.08), 0.005), Mat::FactionGlow);
+            h = h.u(sd_sphere(p, V3(0.24, 0.16, hz + 1.32), 0.048), Mat::GlowGold);
+        }
+        return h;
     }
 
-    // Compact armored EW electronics van hull (ZERO gun barrel!)
+    if unit_id == UID_FER_JAM {
+        // ---- [60] JAM (STATIC-MILL JAMMER): Heavy Armored Van Topped by GIANT SPINNING INDUSTRIAL FARADAY CAGE / TESLA JAMMER SPIRE! ----
+        h = add_tracks(h, p, 0.94, 0.50, 0.20, FAC_FERRUM);
+        h = h.u(sd_wedge(p, V3(0.0, 0.0, hz + 0.20), V3(0.94, 0.46, 0.20), 0.24, 0.08, 0.08, 0.024), Mat::HullMid);
+        h = h.u(sd_box(p, V3(0.76, 0.0, hz + 0.26), V3(0.055, 0.28, 0.048), 0.008), Mat::FactionGlow);
+        for s in [-1.0f32, 1.0] {
+            h = h.u(sd_box(p, V3(0.0, s * 0.46, hz + 0.28), V3(0.68, 0.046, 0.052), 0.008), Mat::TeamMain);
+            h = h.u(sd_box(p, V3(-0.32, s * 0.50, hz + 0.20), V3(0.32, 0.060, 0.105), 0.008), Mat::RustOxide);
+        }
+
+        // ICONIC GIANT SPINNING INDUSTRIAL FARADAY CAGE + GLOWING FURNACE-ORANGE TESLA JAMMER SPIRE!
+        if box_bound(p, V3(-0.08, 0.0, hz + 0.88), V3(0.62, 0.62, 0.64)) < h.d {
+            let mx = -0.08f32;
+            h = h.u(sd_cyl_z(p, V3(mx, 0.0, hz + 0.42), 0.34, 0.10), Mat::ArmorTrim);
+            // Rotating Faraday cage frame (rotates 45 deg between anim 0 & 1!)
+            let (fc, fs) = if anim.is_multiple_of(2) { (1.0f32, 0.0f32) } else { (0.707, 0.707) };
+            let fp = p.sub(V3(mx, 0.0, hz + 0.86)).rot_z(fc, fs);
+            // Wide horizontal Faraday rings (bottom, mid, top) creating unmistakable cage silhouette!
+            h = h.u(sd_torus_z(fp, V3(0.0, 0.0, -0.28), 0.46, 0.044), Mat::CopperMuzzle);
+            h = h.u(sd_torus_z(fp, V3(0.0, 0.0,  0.00), 0.52, 0.046), Mat::HazardYellow);
+            h = h.u(sd_torus_z(fp, V3(0.0, 0.0,  0.28), 0.40, 0.042), Mat::CopperMuzzle);
+            // 4 bowed industrial Faraday cage rib struts wrapping outside the glowing core!
+            for &(ax, ay) in &[(0.48f32, 0.0f32), (-0.48, 0.0), (0.0, 0.48), (0.0, -0.48)] {
+                h = h.u(sd_capsule(fp, V3(ax * 0.88, ay * 0.88, -0.34), V3(ax, ay, 0.0), 0.036), Mat::TitaniumBright);
+                h = h.u(sd_capsule(fp, V3(ax, ay, 0.0), V3(ax * 0.76, ay * 0.76, 0.34), 0.036), Mat::TitaniumBright);
+            }
+            // Central glowing orange high-voltage Tesla jammer spire + huge top plasma sphere!
+            h = h.u(sd_cyl_z(fp, V3(0.0, 0.0, 0.04), 0.125, 0.44), Mat::FactionGlow);
+            h = h.u(sd_torus_z(fp, V3(0.0, 0.0, 0.48), 0.24, 0.042), Mat::GlowOrange);
+            h = h.u(sd_sphere(fp, V3(0.0, 0.0, 0.56), 0.145), if anim.is_multiple_of(2) { Mat::GlowHeadlight } else { Mat::FactionGlow });
+        }
+        return h;
+    }
+
+    // Standard Chimera [88] Nightmare Cyber-EW 6x6 van
+    for s in [-1.0f32, 1.0] {
+        for ax in [-0.56f32, 0.0, 0.56] {
+            h = h.u(sd_cyl_y(p, V3(ax, s * 0.42, 0.18), 0.18, 0.082), Mat::RubberDark);
+            h = h.u(sd_cyl_y(p, V3(ax, s * 0.45, 0.18), 0.092, 0.058), Mat::HullLight);
+        }
+    }
     h = h.u(sd_wedge(p, V3(0.0, 0.0, hz + 0.19), V3(0.90, 0.44, 0.19), 0.26, 0.08, 0.08, 0.022), Mat::HullMid);
     h = h.u(sd_box(p, V3(0.70, 0.0, hz + 0.26), V3(0.055, 0.26, 0.048), 0.008), Mat::FactionGlow);
     for s in [-1.0f32, 1.0] {
         h = h.u(sd_box(p, V3(0.0, s * 0.44, hz + 0.28), V3(0.62, 0.042, 0.048), 0.008), Mat::TeamMain);
-        // Side radiator cooling fins
         h = h.u(sd_box(p, V3(-0.34, s * 0.47, hz + 0.20), V3(0.28, 0.055, 0.095), 0.008), Mat::ArmorTrim);
     }
-
-    // ICONIC TALL VERTICAL GLOWING SPIRAL / OCTAGONAL EW JAMMER TOWER!
     if box_bound(p, V3(-0.14, 0.0, hz + 0.84), V3(0.42, 0.42, 0.58)) < h.d {
         let mx = -0.14f32;
         h = h.u(sd_cyl_z(p, V3(mx, 0.0, hz + 0.44), 0.24, 0.10), Mat::ArmorTrim);
-        // Central vertical jammer spire column
         h = h.u(sd_cyl_z(p, V3(mx, 0.0, hz + 0.88), 0.078, 0.44), Mat::TitaniumBright);
-        // 3 stacked glowing pulsing electromagnetic jammer rings (alternating phase!)
         for k in 0..3 {
             let rz = hz + 0.62 + (k as f32) * 0.24;
             let rad = 0.28 - (k as f32) * 0.055;
             let active = ((k + anim as usize) & 1) == 0;
             h = h.u(sd_torus_z(p, V3(mx, 0.0, rz), rad, 0.036), if active { Mat::FactionGlow } else { Mat::FactionTrim });
         }
-        // Vertical dipole fins around spire + glowing top emitter orb!
         for s in [-1.0f32, 1.0] {
             h = h.u(sd_box(p, V3(mx, s * 0.18, hz + 0.86), V3(0.032, 0.045, 0.34), 0.006), Mat::ArmorTrim);
             h = h.u(sd_box(p, V3(mx + s * 0.18, 0.0, hz + 0.86), V3(0.045, 0.032, 0.34), 0.006), Mat::ArmorTrim);
@@ -1870,23 +2757,79 @@ fn sdf_veh_ew(p: V3, faction: u8, anim: u8) -> Hit {
 //    AIR_SEAD (31), AIR_SWARM (32)
 // ============================================================================
 
-/// CHASSIS_AIR_RECON (29): Compact twin-duct VTOL scout spinner (AEGIS Kestrel / FERRUM Moth / CHIMERA Owl)
-fn sdf_air_recon(p: V3, faction: u8, anim: u8, pose: &FramePose) -> Hit {
+/// CHASSIS_AIR_RECON (29):
+///   - [4]  UAV (Aegis Kestrel): Twin-duct VTOL recon spinner
+///   - [45] MOTH (Ferrum Moth):  Industrial survey VTOL duct spinner
+///   - [65] PDR (Chimera Parasite Drop-Drone): Bulbous heavy supply/drop VTOL w/ underslung glowing magenta-veined cargo pod + 4 quad-duct lifting rotors!
+///   - [75] OWL (Chimera Owl Whisper-Drone):   Ultra-sleek razor-thin nocturnal forward-swept stealth wing glider drone!
+fn sdf_air_recon(p: V3, faction: u8, unit_id: u8, anim: u8, pose: &FramePose) -> Hit {
     let mut h = Hit::far();
     let z = 0.58;
 
-    if faction == FAC_CHIMERA {
-        // OWL WHISPER-DRONE: Ultra-sleek curved crescent stealth flying-wing recon drone!
-        h = h.u(sd_wedge(p, V3(0.04, 0.0, z), V3(0.46, 0.34, 0.11), 0.24, 0.14, 0.14, 0.022), Mat::HullMid);
-        h = h.u(sd_box(p, V3(0.0, 0.0, z + 0.10), V3(0.22, 0.14, 0.022), 0.006), Mat::TeamBright);
-        for s in [-1.0f32, 1.0] {
-            h = h.u(sd_taper_cap(p, V3(0.18, s * 0.18, z), V3(-0.34, s * 0.72, z + 0.06), 0.12, 0.030), Mat::HullLight);
-            h = h.u(sd_taper_cap(p, V3(-0.18, s * 0.52, z + 0.04), V3(-0.50, s * 0.68, z + 0.14), 0.045, 0.012), Mat::FactionTrim);
-            let pl_h = if anim.is_multiple_of(2) { 0.22 } else { 0.14 };
-            h = h.u(sd_capsule(p, V3(-0.28, s * 0.20, z - 0.04), V3(-0.28 - pl_h, s * 0.22, z - 0.12), 0.048), Mat::FactionGlow);
+    if unit_id == UID_CHM_PDR {
+        // ---- [65] PDR (PARASITE DROP-DRONE): Bulbous heavy supply/drop VTOL w/ underslung magenta-veined cargo pod + 4 quad-duct rotors! ----
+        let hz = 0.72;
+        // Bulbous organic armored carrier spine carapace
+        h = h.u(sd_wedge(p, V3(0.0, 0.0, hz), V3(0.56, 0.36, 0.18), 0.16, 0.16, 0.08, 0.032), Mat::HullMid);
+        h = h.u(sd_box(p, V3(0.0, 0.0, hz + 0.16), V3(0.32, 0.20, 0.036), 0.010), Mat::TeamBright);
+        h = h.u(sd_sphere(p, V3(0.50, 0.0, hz + 0.02), 0.095), Mat::FactionGlow);
+
+        // ICONIC BULBOUS UNDERSLUNG GLOWING MAGENTA-VEINED CARGO / RESUPPLY POD!
+        let pod_c = V3(0.0, 0.0, hz - 0.36);
+        h = h.u(sd_cyl_x(p, pod_c, 0.26, 0.30), Mat::HullDark);
+        h = h.u(sd_sphere(p, pod_c.add(V3(0.30, 0.0, 0.0)), 0.24), Mat::FactionGlow);
+        h = h.u(sd_sphere(p, pod_c.add(V3(-0.30, 0.0, 0.0)), 0.24), Mat::FactionGlow);
+        // Glowing magenta supply veins + bone-chrome cargo claw ribs wrapping the pod!
+        for bx in [-0.22f32, 0.0, 0.22] {
+            h = h.u(sd_cyl_x(p, pod_c.add(V3(bx, 0.0, 0.0)), 0.278, 0.032), Mat::FactionTrim);
         }
-        h = h.u(sd_sphere(p, V3(0.26, 0.0, z - 0.12), 0.115), Mat::ArmorTrim);
-        h = h.u(sd_sphere(p, V3(0.35, 0.0, z - 0.12), 0.056), Mat::FactionGlow);
+        for s in [-1.0f32, 1.0] {
+            h = h.u(sd_box(p, pod_c.add(V3(0.0, s * 0.25, 0.0)), V3(0.32, 0.036, 0.075), 0.008), Mat::FactionGlow);
+            // Organic grapple struts holding the underslung pod
+            h = h.u(sd_capsule(p, V3(0.18, s * 0.26, hz - 0.08), V3(0.18, s * 0.26, hz - 0.34), 0.044), Mat::ArmorTrim);
+            h = h.u(sd_capsule(p, V3(-0.18, s * 0.26, hz - 0.08), V3(-0.18, s * 0.26, hz - 0.34), 0.044), Mat::ArmorTrim);
+        }
+
+        // ICONIC 4 SPLAYED QUAD-DUCT LIFTING ROTORS (FL, FR, RL, RR)!
+        let r_mat = if anim.is_multiple_of(2) { Mat::FactionGlow } else { Mat::ChromePiston };
+        let pl_h = if anim.is_multiple_of(2) { 0.22 } else { 0.14 };
+        for sx in [-1.0f32, 1.0] {
+            for sy in [-1.0f32, 1.0] {
+                let duct = V3(sx * 0.56, sy * 0.64, hz + 0.08);
+                h = h.u(sd_capsule(p, V3(sx * 0.28, sy * 0.24, hz + 0.04), duct, 0.056), Mat::FactionTrim);
+                let d_out = sd_cyl_z(p, duct, 0.25, 0.095);
+                let d_in = sd_cyl_z(p, duct, 0.175, 0.13);
+                h = h.u(d_out.max(-d_in), Mat::HullLight);
+                h = h.u(sd_cyl_z(p, duct, 0.055, 0.085), Mat::ArmorTrim);
+                let lp = p.sub(duct).rot_z(pose.drone_c, pose.drone_s);
+                h = h.u(sd_box(lp, V3(0.0, 0.0, 0.0), V3(0.18, 0.026, 0.014), 0.004), r_mat);
+                h = h.u(sd_box(lp, V3(0.0, 0.0, 0.0), V3(0.026, 0.18, 0.014), 0.004), r_mat);
+                h = h.u(sd_capsule(p, duct.add(V3(0.0, 0.0, -0.08)), duct.add(V3(0.0, 0.0, -0.08 - pl_h)), 0.082), Mat::FactionGlow);
+            }
+        }
+        return h;
+    }
+
+    if unit_id == UID_CHM_OWL || faction == FAC_CHIMERA {
+        // ---- [75] OWL (OWL WHISPER-DRONE): Ultra-sleek razor-thin nocturnal FORWARD-SWEPT stealth wing glider drone! ----
+        let oz = 0.62;
+        // Razor-thin needle stealth center fuselage
+        h = h.u(sd_taper_cap(p, V3(-0.62, 0.0, oz), V3(0.70, 0.0, oz - 0.02), 0.135, 0.028), Mat::HullMid);
+        h = h.u(sd_box(p, V3(-0.08, 0.0, oz + 0.085), V3(0.28, 0.12, 0.022), 0.006), Mat::TeamBright);
+        // Ultra-wide razor-thin nocturnal FORWARD-SWEPT stealth wings (dramatic crescent-bat wingspan!)
+        for s in [-1.0f32, 1.0] {
+            // Swept forward-curving inner & outer razor wings!
+            h = h.u(sd_taper_cap(p, V3(-0.34, s * 0.12, oz), V3(0.18, s * 0.68, oz + 0.02), 0.175, 0.070), Mat::HullDark);
+            h = h.u(sd_taper_cap(p, V3(0.18, s * 0.68, oz + 0.02), V3(0.58, s * 1.02, oz + 0.06), 0.072, 0.022), Mat::HullLight);
+            // Crisp razor chrome-bone forward leading edge!
+            h = h.u(sd_taper_cap(p, V3(-0.16, s * 0.18, oz + 0.035), V3(0.54, s * 1.00, oz + 0.075), 0.040, 0.012), Mat::FactionTrim);
+            // Compact glowing stealth ion slit aft
+            let pl_h = if anim.is_multiple_of(2) { 0.26 } else { 0.16 };
+            h = h.u(sd_capsule(p, V3(-0.42, s * 0.18, oz - 0.02), V3(-0.42 - pl_h, s * 0.20, oz - 0.05), 0.042), Mat::FactionGlow);
+        }
+        // Compact nocturnal owl chin optic lens
+        h = h.u(sd_sphere(p, V3(0.26, 0.0, oz - 0.10), 0.098), Mat::ArmorTrim);
+        h = h.u(sd_sphere(p, V3(0.36, 0.0, oz - 0.10), 0.056), Mat::FactionGlow);
         return h;
     }
 
@@ -2074,7 +3017,7 @@ fn sdf_air_swarm(p: V3, anim: u8) -> Hit {
 //    9=INF_COMMAND, 10=INF_JAMMER
 // ============================================================================
 
-fn sdf_infantry(p: V3, kind_idx: u8, faction: u8, anim: u8) -> Hit {
+fn sdf_infantry(p: V3, kind_idx: u8, faction: u8, unit_id: u8, anim: u8) -> Hit {
     let mut h = Hit::far();
 
     let (stride, bob, fire_kick, jet_boost) = match anim {
@@ -2087,16 +3030,43 @@ fn sdf_infantry(p: V3, kind_idx: u8, faction: u8, anim: u8) -> Hit {
     };
 
     let is_exo = kind_idx == 7;
-    let is_crouch = kind_idx == 5 || kind_idx == 3;
-    let crouch_dz = if is_crouch { -0.10 } else { 0.0 };
+    let is_frn = unit_id == UID_FER_FRN;
+    let is_sap = unit_id == UID_FER_SAP;
+    let is_rec = unit_id == UID_AEG_REC;
+    let is_pac = unit_id == UID_AEG_PAC;
+    let is_mrg = unit_id == UID_CHM_MRG;
+    let is_pht = unit_id == UID_CHM_PHT;
+    let is_hsk = unit_id == UID_FER_HSK;
+
+    let is_crouch = (kind_idx == 5 && !is_mrg) || kind_idx == 3 || is_rec || is_pht;
+    let crouch_dz = if is_rec || is_pht { -0.14 } else if is_crouch { -0.10 } else { 0.0 };
+    let hover_dz = if is_mrg { 0.12 + if anim % 2 == 1 { 0.04 } else { 0.0 } } else { 0.0 };
 
     let (armor_mat, visor_mat, has_coat) = match kind_idx {
-        0 => (Mat::HullMid, Mat::FactionGlow, false),           // INF_LINE
-        1 => (Mat::HullMid, Mat::FactionGlow, false),           // INF_SHIELD
-        2 => (Mat::HullMid, Mat::FactionGlow, false),           // INF_ATGM
+        0 => if is_rec {
+            (Mat::TrenchCloth, Mat::GlowCyan, true)
+        } else if is_sap {
+            (Mat::HazardYellow, Mat::FactionGlow, false)
+        } else {
+            (Mat::HullMid, Mat::FactionGlow, false)
+        },
+        1 => if is_pac {
+            (Mat::HullLight, Mat::GlowCyan, false)
+        } else {
+            (Mat::HullMid, Mat::FactionGlow, false)
+        },
+        2 => if is_frn {
+            (Mat::HazardYellow, Mat::GlowOrange, false)
+        } else {
+            (Mat::HullMid, Mat::FactionGlow, false)
+        },
         3 => (Mat::HullMid, Mat::FactionGlow, false),           // INF_MG
         4 => (Mat::HullMid, Mat::FactionGlow, true),            // INF_JETPACK
-        5 => (Mat::TrenchCloth, Mat::FactionGlow, true),        // INF_PHASE
+        5 => if is_mrg {
+            (Mat::HullLight, Mat::FactionGlow, false)
+        } else {
+            (Mat::TrenchCloth, Mat::FactionGlow, true)
+        },
         6 => (Mat::CamoOlive, Mat::FactionGlow, false),         // INF_SNIPER
         7 => (Mat::HullLight, Mat::FactionGlow, false),         // INF_EXOSUIT
         8 => (Mat::HullDark, Mat::FactionGlow, true),           // INF_OVERSEER
@@ -2104,26 +3074,36 @@ fn sdf_infantry(p: V3, kind_idx: u8, faction: u8, anim: u8) -> Hit {
         _ => (Mat::HullDark, Mat::FactionGlow, false),          // INF_JAMMER
     };
 
-    let w_mul = if is_exo { 1.48 } else { 1.0 };
-    let lift_z = if jet_boost { 0.12 } else { 0.0 };
+    let w_mul = if is_exo {
+        1.48
+    } else if is_frn {
+        1.26
+    } else if is_sap || is_pac {
+        1.16
+    } else if is_hsk {
+        0.90
+    } else {
+        1.0
+    };
+    let lift_z = (if jet_boost { 0.12 } else { 0.0 }) + hover_dz;
     let l_foot = V3(stride, 0.105 * w_mul, 0.055 + lift_z);
     let r_foot = V3(-stride * 0.85, -0.105 * w_mul, 0.055 + lift_z * 0.8);
-    let l_knee = V3(stride * 0.55 + 0.05, 0.11 * w_mul, 0.34 + bob * 0.5 + lift_z * 0.5 + crouch_dz * 0.4);
-    let r_knee = V3(-stride * 0.45 + 0.04, -0.11 * w_mul, 0.34 + bob * 0.5 + lift_z * 0.4 + crouch_dz * 0.4);
-    let l_hip  = V3(0.0, 0.095 * w_mul, 0.60 + bob + crouch_dz);
-    let r_hip  = V3(0.0, -0.095 * w_mul, 0.60 + bob + crouch_dz);
+    let l_knee = V3(stride * 0.55 + 0.05, 0.11 * w_mul, 0.34 + bob * 0.5 + lift_z * 0.7 + crouch_dz * 0.4);
+    let r_knee = V3(-stride * 0.45 + 0.04, -0.11 * w_mul, 0.34 + bob * 0.5 + lift_z * 0.6 + crouch_dz * 0.4);
+    let l_hip  = V3(0.0, 0.095 * w_mul, 0.60 + bob + crouch_dz + hover_dz);
+    let r_hip  = V3(0.0, -0.095 * w_mul, 0.60 + bob + crouch_dz + hover_dz);
 
-    let leg_r = if is_exo { 0.098 } else { 0.068 };
+    let leg_r = if is_exo { 0.098 } else if is_frn { 0.082 } else if is_hsk { 0.058 } else { 0.068 };
     h = h.u(sd_capsule(p, l_hip, l_knee, leg_r), Mat::ClothDark);
     h = h.u(sd_capsule(p, r_hip, r_knee, leg_r), Mat::ClothDark);
     h = h.u(sd_capsule(p, l_knee, l_foot, leg_r * 0.86), Mat::HullDark);
     h = h.u(sd_capsule(p, r_knee, r_foot, leg_r * 0.86), Mat::HullDark);
     h = h.u(sd_box(p, l_knee.add(V3(0.046, 0.0, 0.01)), V3(0.032 * w_mul, 0.044 * w_mul, 0.052), 0.01), Mat::HullLight);
     h = h.u(sd_box(p, r_knee.add(V3(0.046, 0.0, 0.01)), V3(0.032 * w_mul, 0.044 * w_mul, 0.052), 0.01), Mat::HullLight);
-    h = h.u(sd_box(p, l_foot.add(V3(0.045, 0.0, -0.012)), V3(0.092 * w_mul, 0.052 * w_mul, 0.044), 0.012), Mat::RubberDark);
-    h = h.u(sd_box(p, r_foot.add(V3(0.045, 0.0, -0.012)), V3(0.092 * w_mul, 0.052 * w_mul, 0.044), 0.012), Mat::RubberDark);
+    h = h.u(sd_box(p, l_foot.add(V3(0.045, 0.0, -0.012)), V3(0.092 * w_mul, 0.052 * w_mul, 0.044), 0.012), if is_mrg { Mat::FactionGlow } else { Mat::RubberDark });
+    h = h.u(sd_box(p, r_foot.add(V3(0.045, 0.0, -0.012)), V3(0.092 * w_mul, 0.052 * w_mul, 0.044), 0.012), if is_mrg { Mat::FactionGlow } else { Mat::RubberDark });
 
-    let tz = 0.85 + bob + crouch_dz;
+    let tz = 0.85 + bob + crouch_dz + hover_dz;
     h = h.u(sd_box(p, V3(0.0, 0.0, tz - 0.21), V3(0.115 * w_mul, 0.145 * w_mul, 0.046), 0.012), Mat::ArmorTrim);
     h = h.u(sd_box(p, V3(0.115 * w_mul, 0.0, tz - 0.21), V3(0.022, 0.048, 0.032), 0.005), Mat::ChromePiston);
 
@@ -2136,7 +3116,7 @@ fn sdf_infantry(p: V3, kind_idx: u8, faction: u8, anim: u8) -> Hit {
 
     // Torso chest armor + bright top highlight
     h = h.u(sd_wedge(p, V3(0.0, 0.0, tz), V3(0.135 * w_mul, 0.185 * w_mul, 0.21), -0.03, -0.02, -0.04, 0.028), armor_mat);
-    h = h.u(sd_wedge(p, V3(0.095 * w_mul, 0.0, tz + 0.05), V3(0.068 * w_mul, 0.15 * w_mul, 0.13), 0.02, 0.01, 0.02, 0.016), if kind_idx == 6 { Mat::CamoOlive } else { Mat::TitaniumBright });
+    h = h.u(sd_wedge(p, V3(0.095 * w_mul, 0.0, tz + 0.05), V3(0.068 * w_mul, 0.15 * w_mul, 0.13), 0.02, 0.01, 0.02, 0.016), if kind_idx == 6 { Mat::CamoOlive } else if is_sap || is_frn { Mat::HazardYellow } else { Mat::TitaniumBright });
     h = h.u(sd_box(p, V3(0.148 * w_mul, 0.0, tz + 0.06), V3(0.016, 0.058, 0.032), 0.004), Mat::TeamGlow);
     h = h.u(sd_cyl_z(p, V3(0.01, 0.0, tz + 0.22), 0.095 * (if is_exo { 1.2 } else { 1.0 }), 0.032), Mat::ArmorTrim);
 
@@ -2147,83 +3127,193 @@ fn sdf_infantry(p: V3, kind_idx: u8, faction: u8, anim: u8) -> Hit {
         _ => Mat::TeamMain,
     };
     for s in [-1.0f32, 1.0] {
-        h = h.u(sd_wedge(p, V3(0.0, s * 0.225 * w_mul, tz + 0.145), V3(0.105 * w_mul, 0.082 * w_mul, 0.092 * (if is_exo { 1.35 } else { 1.0 })), 0.02, 0.02, 0.02, 0.026), pauldron_mat);
+        h = h.u(sd_wedge(p, V3(0.0, s * 0.225 * w_mul, tz + 0.145), V3(0.105 * w_mul, 0.082 * w_mul, 0.092 * (if is_exo || is_frn { 1.30 } else { 1.0 })), 0.02, 0.02, 0.02, 0.026), pauldron_mat);
         h = h.u(sd_box(p, V3(0.0, s * 0.262 * w_mul, tz + 0.165), V3(0.072 * w_mul, 0.024, 0.038), 0.008), Mat::TeamBright);
     }
 
     // Head + Faction Helmet Grammar
-    let head = V3(if is_exo { 0.09 } else { 0.03 }, 0.0, tz + if is_exo { 0.29 } else { 0.34 });
-    h = h.u(sd_sphere(p, head, if is_exo { 0.135 } else { 0.118 }), if kind_idx == 5 || kind_idx == 6 { armor_mat } else { Mat::HullLight });
-    h = h.u(sd_wedge(p, head.add(V3(0.01, 0.0, 0.065)), V3(0.125, 0.105, 0.048), 0.03, 0.02, 0.02, 0.018), if kind_idx == 6 { Mat::CamoOlive } else { Mat::TitaniumBright });
-    h = h.u(sd_box(p, head.add(V3(0.07, 0.0, -0.058)), V3(0.060, 0.078, 0.038), 0.010), Mat::ArmorTrim);
-    h = h.u(sd_box(p, head.add(V3(0.102, 0.0, 0.012)), V3(0.038, 0.095, 0.038), 0.008), visor_mat);
+    let head = V3(if is_exo || is_frn { 0.09 } else { 0.03 }, 0.0, tz + if is_exo { 0.29 } else { 0.34 });
+    if is_hsk {
+        // [35] HSK (RIVET-HUSK SWARM): Narrow cylindrical industrial automaton bucket-head w/ single glowing cyclops eye!
+        h = h.u(sd_cyl_z(p, head, 0.095, 0.115), Mat::HullDark);
+        h = h.u(sd_cyl_z(p, head.add(V3(0.0, 0.0, 0.10)), 0.105, 0.024), Mat::RustOxide);
+        h = h.u(sd_sphere(p, head.add(V3(0.095, 0.0, 0.01)), 0.044), Mat::FactionGlow);
+    } else {
+        h = h.u(sd_sphere(p, head, if is_exo || is_frn { 0.135 } else { 0.118 }), if kind_idx == 5 || kind_idx == 6 || is_rec { armor_mat } else { Mat::HullLight });
+        h = h.u(sd_wedge(p, head.add(V3(0.01, 0.0, 0.065)), V3(0.125, 0.105, 0.048), 0.03, 0.02, 0.02, 0.018), if kind_idx == 6 { Mat::CamoOlive } else if is_sap || is_frn { Mat::HazardYellow } else { Mat::TitaniumBright });
+        h = h.u(sd_box(p, head.add(V3(0.07, 0.0, -0.058)), V3(0.060, 0.078, 0.038), 0.010), Mat::ArmorTrim);
+        h = h.u(sd_box(p, head.add(V3(0.102, 0.0, 0.012)), V3(0.038, 0.095, 0.038), 0.008), visor_mat);
+    }
     if faction == FAC_CHIMERA && kind_idx != 6 {
-        // Chimera narrow predator crown spine
         h = h.u(sd_taper_cap(p, head.add(V3(-0.02, 0.0, 0.08)), head.add(V3(-0.16, 0.0, 0.20)), 0.036, 0.010), Mat::FactionTrim);
     }
 
     match kind_idx {
-        // 0: CHASSIS_INF_LINE — Slender agile rifle trooper w/ crisp long assault rifle!
+        // 0: CHASSIS_INF_LINE
+        //    - [13] PKP (AEGIS Peacekeeper Line): Crisp upright security rifle trooper
+        //    - [18] REC (AEGIS Specter Commandos): Crouched spec-ops stalker w/ wide optic NVG headset, stealth hooded cape & suppressed long carbine!
+        //    - [35] HSK (FERRUM Rivet-Husk Swarm): Lean mass-produced industrial automaton rifleman
+        //    - [41] SAP (FERRUM Gantry Sappers): Heavy industrial breacher w/ yellow hazard exo-apron + bulky demolition satchel & heavy plasma cutter lance!
         0 => {
-            h = h.u(sd_box(p, V3(-0.14, 0.0, tz + 0.04), V3(0.065, 0.115, 0.14), 0.014), Mat::ArmorTrim);
-            if faction == FAC_FERRUM {
-                h = h.u(sd_box(p, V3(0.14, 0.0, tz - 0.06), V3(0.026, 0.14, 0.040), 0.005), Mat::HazardYellow);
+            if is_rec {
+                // ---- [18] REC (SPECTER COMMANDOS): Wide NVG optic headset + dramatic swept stealth hooded cape + extra-long suppressed carbine! ----
+                // Stealth angular hood + dramatic billowing tactical spec-ops cape flaring backward!
+                h = h.u(sd_wedge(p, head.add(V3(-0.05, 0.0, 0.04)), V3(0.165, 0.165, 0.15), 0.04, 0.04, 0.04, 0.022), Mat::TrenchCloth);
+                h = h.u(sd_wedge(p, V3(-0.28, 0.0, tz - 0.12), V3(0.24, 0.30, 0.42), 0.10, 0.24, 0.06, 0.024), Mat::TrenchCloth);
+                // ICONIC WIDE QUAD-LENS GLOWING CYAN NVG OPTIC HEADSET protruding prominently across brow!
+                h = h.u(sd_box(p, head.add(V3(0.11, 0.0, 0.035)), V3(0.055, 0.175, 0.052), 0.010), Mat::ArmorTrim);
+                for ny in [-0.12f32, -0.04, 0.04, 0.12] {
+                    h = h.u(sd_cyl_x(p, head.add(V3(0.17, ny, 0.035)), 0.030, 0.035), Mat::GlowCyan);
+                }
+                // Extra-long suppressed spec-ops carbine held forward low in crouched stalker stance!
+                h = h.u(sd_capsule(p, V3(0.02,  0.21, tz + 0.04), V3(0.26 - fire_kick, 0.10, tz - 0.02), 0.042), Mat::TrenchCloth);
+                h = h.u(sd_capsule(p, V3(0.02, -0.21, tz + 0.04), V3(0.42 - fire_kick, 0.02, tz - 0.01), 0.040), Mat::TrenchCloth);
+                h = h.u(sd_box(p, V3(0.36 - fire_kick, 0.04, tz + 0.00), V3(0.34, 0.036, 0.052), 0.007), Mat::WeaponMetal);
+                // Oversized thick cylindrical tactical suppressor + laser optic box!
+                h = h.u(sd_cyl_x(p, V3(0.84 - fire_kick, 0.04, tz + 0.01), 0.038, 0.22), Mat::ArmorTrim);
+                h = h.u(sd_box(p, V3(0.34 - fire_kick, 0.04, tz + 0.072), V3(0.10, 0.030, 0.032), 0.005), Mat::GlowCyan);
+            } else if is_sap {
+                // ---- [41] SAP (GANTRY SAPPERS): Yellow/ochre hazard exo-apron + bulky demolition satchel + heavy plasma cutter lance! ----
+                // Iconic thick yellow/ochre industrial blast exo-apron draping over front chest & thighs!
+                h = h.u(sd_wedge(p, V3(0.15, 0.0, tz - 0.14), V3(0.085, 0.23, 0.34), 0.03, 0.02, 0.03, 0.014), Mat::HazardYellow);
+                h = h.u(sd_box(p, V3(0.22, 0.0, tz - 0.06), V3(0.026, 0.19, 0.075), 0.005), Mat::ArmorTrim);
+                // Heavy welding blast-visor faceplate
+                h = h.u(sd_box(p, head.add(V3(0.11, 0.0, -0.01)), V3(0.055, 0.135, 0.095), 0.012), Mat::HazardYellow);
+                h = h.u(sd_box(p, head.add(V3(0.165, 0.0, 0.01)), V3(0.018, 0.105, 0.032), 0.004), Mat::GlowOrange);
+                // BULKY REAR DEMOLITION SATCHEL PACK + twin glowing orange detonator charge cylinders!
+                h = h.u(sd_box(p, V3(-0.24, 0.0, tz + 0.02), V3(0.14, 0.22, 0.24), 0.018), Mat::ArmorTrim);
+                for s in [-1.0f32, 1.0] {
+                    h = h.u(sd_cyl_z(p, V3(-0.28, s * 0.14, tz + 0.24), 0.068, 0.14), Mat::RustOxide);
+                    h = h.u(sd_sphere(p, V3(-0.28, s * 0.14, tz + 0.39), 0.052), Mat::GlowOrange);
+                }
+                // HEAVY TWO-HANDED GLOWING PLASMA-CUTTER DEMOLITION LANCE jutting far forward!
+                h = h.u(sd_capsule(p, V3(0.02,  0.24, tz + 0.04), V3(0.28 - fire_kick, 0.14, tz - 0.04), 0.052), Mat::HullMid);
+                h = h.u(sd_capsule(p, V3(0.02, -0.24, tz + 0.04), V3(0.36 - fire_kick, -0.02, tz - 0.04), 0.050), Mat::HullMid);
+                h = h.u(sd_box(p, V3(0.38 - fire_kick, 0.06, tz - 0.02), V3(0.26, 0.075, 0.088), 0.012), Mat::WeaponMetal);
+                h = h.u(sd_cyl_x(p, V3(0.74 - fire_kick, 0.06, tz - 0.02), 0.044, 0.22), Mat::CopperMuzzle);
+                // Twin glowing furnace-orange plasma cutter arc prongs at tip!
+                for s in [-1.0f32, 1.0] {
+                    h = h.u(sd_taper_cap(p, V3(0.88 - fire_kick, 0.06 + s * 0.05, tz - 0.02), V3(1.10 - fire_kick, 0.06 + s * 0.08, tz - 0.02), 0.032, 0.012), Mat::GlowOrange);
+                }
+                h = h.u(sd_sphere(p, V3(0.98 - fire_kick, 0.06, tz - 0.02), 0.068), Mat::GlowHeadlight);
+            } else {
+                // Standard [13] PKP (AEGIS Peacekeeper), [35] HSK (Ferrum Rivet-Husk), [66] Chimera Replicant
+                h = h.u(sd_box(p, V3(-0.14, 0.0, tz + 0.04), V3(0.065, 0.115, 0.14), 0.014), Mat::ArmorTrim);
+                if faction == FAC_FERRUM {
+                    h = h.u(sd_box(p, V3(0.14, 0.0, tz - 0.06), V3(0.026, 0.14, 0.040), 0.005), Mat::RustOxide);
+                }
+                let rp = p.sub(V3(0.28 - fire_kick, 0.04, tz + 0.01)).rot_z(0.96, 0.26);
+                h = h.u(sd_capsule(p, V3(0.02, 0.21, tz + 0.05), V3(0.22 - fire_kick, 0.12, tz - 0.01), 0.042), armor_mat);
+                h = h.u(sd_capsule(p, V3(0.02, -0.21, tz + 0.04), V3(0.32 - fire_kick, -0.02, tz + 0.00), 0.040), armor_mat);
+                h = h.u(sd_box(rp, V3(0.08, 0.0, 0.0), V3(0.30, 0.030, 0.046), 0.007), Mat::WeaponMetal);
+                h = h.u(sd_cyl_x(rp, V3(0.42, 0.0, 0.01), 0.018, 0.12), Mat::ChromePiston);
+                h = h.u(sd_box(rp, V3(0.14, 0.0, 0.048), V3(0.06, 0.020, 0.022), 0.004), Mat::FactionGlow);
             }
-            let rp = p.sub(V3(0.28 - fire_kick, 0.04, tz + 0.01)).rot_z(0.96, 0.26);
-            h = h.u(sd_capsule(p, V3(0.02, 0.21, tz + 0.05), V3(0.22 - fire_kick, 0.12, tz - 0.01), 0.042), armor_mat);
-            h = h.u(sd_capsule(p, V3(0.02, -0.21, tz + 0.04), V3(0.32 - fire_kick, -0.02, tz + 0.00), 0.040), armor_mat);
-            h = h.u(sd_box(rp, V3(0.08, 0.0, 0.0), V3(0.30, 0.030, 0.046), 0.007), Mat::WeaponMetal);
-            h = h.u(sd_cyl_x(rp, V3(0.42, 0.0, 0.01), 0.018, 0.12), Mat::ChromePiston);
-            h = h.u(sd_box(rp, V3(0.14, 0.0, 0.048), V3(0.06, 0.020, 0.022), 0.004), Mat::FactionGlow);
         }
-        // 1: CHASSIS_INF_SHIELD — Broad vertical riot shield + heavy shotgun/slag-cutter!
+        // 1: CHASSIS_INF_SHIELD
+        //    - [0]  BRC (AEGIS Enforcer Breachers): Classic broad rectangular riot shield + breach shotgun!
+        //    - [16] PAC (AEGIS Pacifier Arc-Eng):   Heavy dorsal Tesla arc-capacitor backpack w/ TWIN GLOWING ELECTRIC-CYAN PRONGS + long arc-lance projector!
         1 => {
-            h = h.u(sd_box(p, V3(-0.15, 0.0, tz + 0.03), V3(0.075, 0.125, 0.15), 0.016), Mat::ArmorTrim);
-            h = h.u(sd_capsule(p, V3(-0.19, -0.14, tz - 0.16), V3(-0.19, 0.18, tz + 0.36), 0.052), if faction == FAC_CHIMERA { Mat::FactionGlow } else { Mat::CamoOlive });
-            h = h.u(sd_sphere(p, V3(-0.19, 0.18, tz + 0.36), 0.064), if faction == FAC_FERRUM { Mat::HazardYellow } else { Mat::FactionTrim });
-            let sh = V3(0.24, -0.24, tz - 0.02);
-            h = h.u(sd_wedge(p, sh, V3(0.055, 0.175, 0.34), 0.015, 0.015, 0.035, 0.014), Mat::TitaniumBright);
-            h = h.u(sd_box(p, sh.add(V3(0.048, 0.0, 0.11)), V3(0.022, 0.12, 0.046), 0.005), Mat::FactionGlow);
-            h = h.u(sd_box(p, sh.add(V3(0.046, 0.0, -0.08)), V3(0.020, 0.13, 0.065), 0.005), if faction == FAC_FERRUM { Mat::HazardYellow } else { Mat::TeamMain });
-            h = h.u(sd_capsule(p, V3(0.02, 0.21, tz + 0.06), V3(0.25 - fire_kick, 0.12, tz + 0.00), 0.045), armor_mat);
-            h = h.u(sd_capsule(p, V3(0.02, -0.21, tz + 0.05), V3(0.19, -0.22, tz - 0.01), 0.044), armor_mat);
-            h = h.u(sd_box(p, V3(0.35 - fire_kick, 0.11, tz + 0.025), V3(0.25, 0.038, 0.054), 0.008), Mat::WeaponMetal);
-            h = h.u(sd_cyl_x(p, V3(0.58 - fire_kick, 0.11, tz + 0.035), 0.024, 0.08), Mat::CopperMuzzle);
-            h = h.u(sd_box(p, V3(0.42 - fire_kick, 0.11, tz + 0.042), V3(0.07, 0.016, 0.016), 0.004), Mat::FactionGlow);
+            if is_pac {
+                // ---- [16] PAC (PACIFIER ARC-ENG): Heavy Dorsal Tesla Capacitor Pack + Twin Tall Cyan Prongs + Arc-Lance (NO flat riot shield!) ----
+                // Heavy armored dorsal Tesla capacitor generator pack!
+                h = h.u(sd_box(p, V3(-0.22, 0.0, tz + 0.06), V3(0.14, 0.22, 0.26), 0.020), Mat::TitaniumBright);
+                h = h.u(sd_box(p, V3(-0.34, 0.0, tz + 0.06), V3(0.035, 0.16, 0.18), 0.006), Mat::GlowCyan);
+                // ICONIC TWIN TALL SPLAYED GLOWING ELECTRIC-CYAN TESLA COIL PRONGS towering behind shoulders!
+                for s in [-1.0f32, 1.0] {
+                    let base_p = V3(-0.22, s * 0.16, tz + 0.26);
+                    let tip_p  = V3(-0.28, s * 0.36, tz + 0.78);
+                    h = h.u(sd_capsule(p, base_p, tip_p, 0.042), Mat::ChromePiston);
+                    // Stacked glowing electric-cyan Tesla coil insulator rings along each prong!
+                    for k in 0..3 {
+                        let f = 0.28 + (k as f32) * 0.26;
+                        let rc = base_p.add(tip_p.sub(base_p).mul(f));
+                        h = h.u(sd_torus_z(p, rc, 0.072, 0.022), Mat::GlowCyan);
+                    }
+                    // Blazing cyan Tesla discharge sphere at each prong tip!
+                    h = h.u(sd_sphere(p, tip_p, 0.068), Mat::GlowCyan);
+                }
+                // Horizontal crackling cyan electric arc bridging the twin prong tips!
+                h = h.u(sd_capsule(p, V3(-0.28, -0.32, tz + 0.78), V3(-0.28, 0.32, tz + 0.78), 0.022), Mat::GlowCyan);
+
+                // Heavy two-handed ARC-LANCE PROJECTOR extending far forward with twin glowing cyan emitter tines!
+                h = h.u(sd_capsule(p, V3(0.02,  0.24, tz + 0.04), V3(0.28 - fire_kick, 0.10, tz + 0.00), 0.048), Mat::HullLight);
+                h = h.u(sd_capsule(p, V3(0.02, -0.24, tz + 0.04), V3(0.40 - fire_kick, 0.00, tz + 0.00), 0.046), Mat::HullLight);
+                h = h.u(sd_cyl_x(p, V3(0.46 - fire_kick, 0.04, tz + 0.01), 0.056, 0.34), Mat::WeaponMetal);
+                h = h.u(sd_cyl_x(p, V3(0.48 - fire_kick, 0.04, tz + 0.01), 0.072, 0.065), Mat::GlowCyan);
+                for s in [-1.0f32, 1.0] {
+                    h = h.u(sd_taper_cap(p, V3(0.76 - fire_kick, 0.04 + s * 0.05, tz + 0.01), V3(1.06 - fire_kick, 0.04 + s * 0.11, tz + 0.03), 0.034, 0.014), Mat::GlowCyan);
+                }
+                h = h.u(sd_sphere(p, V3(0.94 - fire_kick, 0.04, tz + 0.02), 0.064), Mat::GlowHeadlight);
+            } else {
+                // Classic [0] BRC (Enforcer Breachers), [37] Slag-Cutters, [69] Viper: Broad vertical riot shield + shotgun!
+                h = h.u(sd_box(p, V3(-0.15, 0.0, tz + 0.03), V3(0.075, 0.125, 0.15), 0.016), Mat::ArmorTrim);
+                h = h.u(sd_capsule(p, V3(-0.19, -0.14, tz - 0.16), V3(-0.19, 0.18, tz + 0.36), 0.052), if faction == FAC_CHIMERA { Mat::FactionGlow } else { Mat::CamoOlive });
+                h = h.u(sd_sphere(p, V3(-0.19, 0.18, tz + 0.36), 0.064), if faction == FAC_FERRUM { Mat::HazardYellow } else { Mat::FactionTrim });
+                let sh = V3(0.24, -0.24, tz - 0.02);
+                h = h.u(sd_wedge(p, sh, V3(0.055, 0.175, 0.34), 0.015, 0.015, 0.035, 0.014), Mat::TitaniumBright);
+                h = h.u(sd_box(p, sh.add(V3(0.048, 0.0, 0.11)), V3(0.022, 0.12, 0.046), 0.005), Mat::FactionGlow);
+                h = h.u(sd_box(p, sh.add(V3(0.046, 0.0, -0.08)), V3(0.020, 0.13, 0.065), 0.005), if faction == FAC_FERRUM { Mat::HazardYellow } else { Mat::TeamMain });
+                h = h.u(sd_capsule(p, V3(0.02, 0.21, tz + 0.06), V3(0.25 - fire_kick, 0.12, tz + 0.00), 0.045), armor_mat);
+                h = h.u(sd_capsule(p, V3(0.02, -0.21, tz + 0.05), V3(0.19, -0.22, tz - 0.01), 0.044), armor_mat);
+                h = h.u(sd_box(p, V3(0.35 - fire_kick, 0.11, tz + 0.025), V3(0.25, 0.038, 0.054), 0.008), Mat::WeaponMetal);
+                h = h.u(sd_cyl_x(p, V3(0.58 - fire_kick, 0.11, tz + 0.035), 0.024, 0.08), Mat::CopperMuzzle);
+                h = h.u(sd_box(p, V3(0.42 - fire_kick, 0.11, tz + 0.042), V3(0.07, 0.016, 0.016), 0.004), Mat::FactionGlow);
+            }
         }
-        // 2: CHASSIS_INF_ATGM — ICONIC OVERSIZED SHOULDER-MOUNTED ATGM MISSILE LAUNCHER TUBE!
+        // 2: CHASSIS_INF_ATGM
+        //    - [38] FRN (FERRUM Furnace Thermobaric): Heavy bulky hazard-suit trooper w/ DUAL GLOWING ORANGE FUEL TANKS ON BACK + THICK STUBBY FLAMETHROWER TUBE!
+        //    - [39] HMR (FERRUM Hammer AT-Crew) & [14]/[70]: Long-tube shoulder/tripod ATGM missile launcher w/ optical sight!
         2 => {
-            // Spare missile pack on back
-            h = h.u(sd_box(p, V3(-0.18, -0.06, tz + 0.02), V3(0.09, 0.13, 0.20), 0.016), Mat::ArmorTrim);
-            // Bracing arms gripping the huge shoulder tube
-            h = h.u(sd_capsule(p, V3(0.02, 0.21, tz + 0.06), V3(0.22, 0.20, tz + 0.18), 0.044), armor_mat);
-            h = h.u(sd_capsule(p, V3(0.02, -0.21, tz + 0.06), V3(0.34, 0.14, tz + 0.17), 0.042), armor_mat);
-            // HUGE prominent ATGM tube extending far forward AND behind the shoulder!
-            let tube_y = 0.20f32;
-            let tube_z = tz + 0.24;
-            h = h.u(sd_cyl_x(p, V3(0.20 - fire_kick * 0.5, tube_y, tube_z), 0.088, 0.56), if faction == FAC_FERRUM { Mat::CamoOlive } else { Mat::WeaponMetal });
-            // Flared front launch shroud + glowing warhead seeker tip!
-            h = h.u(sd_cyl_x(p, V3(0.76 - fire_kick * 0.5, tube_y, tube_z), 0.106, 0.055), Mat::HazardYellow);
-            h = h.u(sd_sphere(p, V3(0.83 - fire_kick * 0.5, tube_y, tube_z), 0.072), Mat::GlowOrange);
-            // Flared rear backblast exhaust bell!
-            h = h.u(sd_cyl_x(p, V3(-0.38 - fire_kick * 0.5, tube_y, tube_z), 0.108, 0.055), Mat::ArmorTrim);
-            // Side optical targeting sight unit
-            h = h.u(sd_box(p, V3(0.32, tube_y - 0.11, tube_z + 0.04), V3(0.11, 0.055, 0.065), 0.008), Mat::TitaniumBright);
-            h = h.u(sd_sphere(p, V3(0.43, tube_y - 0.11, tube_z + 0.04), 0.036), Mat::FactionGlow);
+            if is_frn {
+                // ---- [38] FRN (FURNACE THERMOBARIC): Bulky Hazard Suit + Dual Huge Glowing Orange Back Fuel Tanks + Thick Stubby Flamethrower! ----
+                // Huge bulky dual vertical glowing orange pressurized fuel cylinders strapped to back!
+                for s in [-1.0f32, 1.0] {
+                    h = h.u(sd_cyl_z(p, V3(-0.28, s * 0.15, tz + 0.06), 0.118, 0.26), Mat::RustOxide);
+                    h = h.u(sd_sphere(p, V3(-0.28, s * 0.15, tz + 0.32), 0.112), Mat::GlowOrange);
+                    h = h.u(sd_sphere(p, V3(-0.28, s * 0.15, tz - 0.20), 0.110), Mat::ArmorTrim);
+                    // Glowing furnace pressure strip down each tank!
+                    h = h.u(sd_box(p, V3(-0.39, s * 0.15, tz + 0.06), V3(0.026, 0.052, 0.18), 0.006), Mat::GlowOrange);
+                }
+                // Thick bulky hazard armored hood/collar around helmet
+                h = h.u(sd_cyl_z(p, V3(0.02, 0.0, tz + 0.28), 0.19, 0.085), Mat::HazardYellow);
+                // Thick two-handed low-slung STUBBY FLAMETHROWER / THERMOBARIC PROJECTOR TUBE (NO high shoulder ATGM tube!)
+                h = h.u(sd_capsule(p, V3(0.02,  0.27, tz + 0.02), V3(0.30 - fire_kick, 0.16, tz - 0.12), 0.056), Mat::HazardYellow);
+                h = h.u(sd_capsule(p, V3(0.02, -0.27, tz + 0.02), V3(0.42 - fire_kick, 0.02, tz - 0.12), 0.054), Mat::HazardYellow);
+                h = h.u(sd_cyl_x(p, V3(0.44 - fire_kick, 0.08, tz - 0.11), 0.092, 0.26), Mat::ArmorTrim);
+                h = h.u(sd_cyl_x(p, V3(0.68 - fire_kick, 0.08, tz - 0.11), 0.075, 0.10), Mat::CopperMuzzle);
+                // Bright roaring furnace-orange igniter flame at stubby nozzle tip!
+                h = h.u(sd_sphere(p, V3(0.84 - fire_kick, 0.08, tz - 0.10), 0.105), Mat::GlowOrange);
+                h = h.u(sd_sphere(p, V3(0.90 - fire_kick, 0.08, tz - 0.08), 0.065), Mat::GlowHeadlight);
+            } else {
+                // [39] HMR (Hammer AT-Crew), [14] Sentinel, [70] Razor: Extra-long shoulder/tripod-braced ATGM launcher tube!
+                h = h.u(sd_box(p, V3(-0.18, -0.06, tz + 0.02), V3(0.09, 0.13, 0.20), 0.016), Mat::ArmorTrim);
+                h = h.u(sd_capsule(p, V3(0.02, 0.21, tz + 0.06), V3(0.22, 0.20, tz + 0.18), 0.044), armor_mat);
+                h = h.u(sd_capsule(p, V3(0.02, -0.21, tz + 0.06), V3(0.34, 0.14, tz + 0.17), 0.042), armor_mat);
+                let tube_y = 0.20f32;
+                let tube_z = tz + 0.24;
+                if unit_id == UID_FER_HMR {
+                    // Forward folding tripod leg bracing Hammer AT launcher!
+                    h = h.u(sd_capsule(p, V3(0.48, tube_y, tube_z - 0.06), V3(0.66, tube_y + 0.18, 0.05), 0.026), Mat::ChromePiston);
+                    h = h.u(sd_capsule(p, V3(0.48, tube_y, tube_z - 0.06), V3(0.66, tube_y - 0.22, 0.05), 0.026), Mat::ChromePiston);
+                }
+                h = h.u(sd_cyl_x(p, V3(0.20 - fire_kick * 0.5, tube_y, tube_z), 0.088, 0.56), if faction == FAC_FERRUM { Mat::CamoOlive } else { Mat::WeaponMetal });
+                h = h.u(sd_cyl_x(p, V3(0.76 - fire_kick * 0.5, tube_y, tube_z), 0.106, 0.055), Mat::HazardYellow);
+                h = h.u(sd_sphere(p, V3(0.83 - fire_kick * 0.5, tube_y, tube_z), 0.072), Mat::GlowOrange);
+                h = h.u(sd_cyl_x(p, V3(-0.38 - fire_kick * 0.5, tube_y, tube_z), 0.108, 0.055), Mat::ArmorTrim);
+                h = h.u(sd_box(p, V3(0.32, tube_y - 0.11, tube_z + 0.04), V3(0.11, 0.055, 0.065), 0.008), Mat::TitaniumBright);
+                h = h.u(sd_sphere(p, V3(0.43, tube_y - 0.11, tube_z + 0.04), 0.036), Mat::FactionGlow);
+            }
         }
         // 3: CHASSIS_INF_MG — HEAVY TRIPOD-MOUNTED ROTARY MG NEST!
         3 => {
-            // Bulky ammo feeder backpack
             h = h.u(sd_box(p, V3(-0.18, 0.0, tz + 0.03), V3(0.095, 0.15, 0.19), 0.016), Mat::ArmorTrim);
             let gun_c = V3(0.42 - fire_kick, 0.0, tz - 0.06);
-            // Wide grounded heavy tripod legs standing prominently in front!
             h = h.u(sd_capsule(p, gun_c.add(V3(0.06, 0.0, -0.06)), V3(0.76,  0.00, 0.04), 0.030), Mat::ChromePiston);
             h = h.u(sd_capsule(p, gun_c.add(V3(0.06, 0.0, -0.06)), V3(0.32,  0.34, 0.04), 0.030), Mat::ChromePiston);
             h = h.u(sd_capsule(p, gun_c.add(V3(0.06, 0.0, -0.06)), V3(0.32, -0.34, 0.04), 0.030), Mat::ChromePiston);
-            // Gunner arms holding rear spade grips
             h = h.u(sd_capsule(p, V3(0.02,  0.21, tz + 0.04), gun_c.add(V3(-0.18,  0.10, 0.02)), 0.042), armor_mat);
             h = h.u(sd_capsule(p, V3(0.02, -0.21, tz + 0.04), gun_c.add(V3(-0.18, -0.10, 0.02)), 0.042), armor_mat);
-            // Bulky rotary MG receiver + wide side ammo drum + multi-barrel cluster!
             h = h.u(sd_box(p, gun_c, V3(0.24, 0.095, 0.105), 0.014), Mat::WeaponMetal);
             h = h.u(sd_box(p, gun_c.add(V3(0.02, -0.16, -0.02)), V3(0.11, 0.085, 0.105), 0.012), Mat::HazardYellow);
             h = h.u(sd_cyl_x(p, gun_c.add(V3(0.38, 0.0, 0.03)), 0.032, 0.24), Mat::WeaponMetal);
@@ -2236,11 +3326,9 @@ fn sdf_infantry(p: V3, kind_idx: u8, faction: u8, anim: u8) -> Hit {
             h = h.u(sd_wedge(p, V3(-0.17, 0.0, tz + 0.06), V3(0.09, 0.15, 0.19), 0.02, 0.03, 0.02, 0.016), Mat::TitaniumBright);
             for s in [-1.0f32, 1.0] {
                 if faction == FAC_CHIMERA {
-                    // Swept Harpy razor-blade jet wings!
                     h = h.u(sd_taper_cap(p, V3(-0.18, s * 0.12, tz + 0.14), V3(-0.34, s * 0.62, tz + 0.50), 0.088, 0.018), Mat::HullLight);
                     h = h.u(sd_taper_cap(p, V3(-0.20, s * 0.16, tz + 0.22), V3(-0.38, s * 0.60, tz + 0.54), 0.034, 0.010), Mat::FactionTrim);
                 } else {
-                    // Dramatic flared NATO V-wing dorsal aero-thrusters unmistakable from ALL angles!
                     h = h.u(sd_taper_cap(p, V3(-0.18, s * 0.16, tz + 0.12), V3(-0.28, s * 0.58, tz + 0.44), 0.092, 0.036), Mat::HullLight);
                     h = h.u(sd_taper_cap(p, V3(-0.18, s * 0.22, tz + 0.22), V3(-0.26, s * 0.56, tz + 0.48), 0.045, 0.020), Mat::TeamBright);
                 }
@@ -2256,19 +3344,60 @@ fn sdf_infantry(p: V3, kind_idx: u8, faction: u8, anim: u8) -> Hit {
             h = h.u(sd_cyl_x(rp, V3(0.36, 0.0, 0.01), 0.018, 0.10), Mat::ChromePiston);
             h = h.u(sd_box(rp, V3(0.14, 0.0, 0.012), V3(0.08, 0.018, 0.014), 0.003), Mat::FactionGlow);
         }
-        // 5: CHASSIS_INF_PHASE — CROUCHED PHASE-BLADE STALKER + GLOWING DORSAL SPINE + TWIN ENERGY BLADES!
+        // 5: CHASSIS_INF_PHASE
+        //    - [68] MNT (Mantis Stalkers) & [2] PHS: Crouched dual-energy-blade mantis assassins!
+        //    - [72] MRG (Mirage Holo-EW): Standing/floating cyber-specialist ringed by BRIGHT SUSPENDED HOLOGRAPHIC PROJECTION HALO + DORSAL ECM EMITTER SPINE!
+        //    - [78] PHT (Phantom Saboteurs): Low-slung hooded stealth infiltrators w/ TWIN SHOULDER MICRO-MISSILE/DEMO PACKS + LONG SILENCED RAIL-CARBINE!
         5 => {
-            h = h.u(sd_box(p, V3(-0.14, 0.0, tz + 0.04), V3(0.060, 0.105, 0.18), 0.014), Mat::ArmorTrim);
-            for k in 0..4 {
-                let zp = tz - 0.09 + (k as f32) * 0.082;
-                h = h.u(sd_box(p, V3(-0.19, 0.0, zp), V3(0.046, 0.075, 0.024), 0.005), Mat::FactionGlow);
-            }
-            h = h.u(sd_wedge(p, head.add(V3(-0.04, 0.0, 0.02)), V3(0.145, 0.145, 0.135), 0.04, 0.04, 0.04, 0.018), Mat::TrenchCloth);
-            // Swept twin forearm phase-blades jutting cleanly forward!
-            for s in [-1.0f32, 1.0] {
-                h = h.u(sd_capsule(p, V3(0.03, s * 0.21, tz + 0.05), V3(0.26, s * 0.22, tz + 0.00), 0.042), Mat::TrenchCloth);
-                h = h.u(sd_box(p, V3(0.36, s * 0.22, tz + 0.010), V3(0.14, 0.030, 0.044), 0.006), Mat::WeaponMetal);
-                h = h.u(sd_taper_cap(p, V3(0.34, s * 0.23, tz + 0.02), V3(0.74, s * 0.26, tz - 0.04), 0.032, 0.008), Mat::FactionGlow);
+            if is_mrg {
+                // ---- [72] MRG (MIRAGE HOLO-EW): Floating cyber-specialist ringed by bright suspended holo-halo + tall arched dorsal ECM emitter spine! ----
+                // Tall dramatic arched dorsal ECM emitter spine crest curving high behind head!
+                h = h.u(sd_taper_cap(p, V3(-0.18, 0.0, tz - 0.06), V3(-0.34, 0.0, tz + 0.72), 0.072, 0.024), Mat::FactionTrim);
+                for k in 0..4 {
+                    let sz = tz + 0.08 + (k as f32) * 0.18;
+                    let sx = -0.22 - (k as f32) * 0.04;
+                    h = h.u(sd_box(p, V3(sx, 0.0, sz), V3(0.068, 0.12 - (k as f32) * 0.015, 0.028), 0.005), Mat::FactionGlow);
+                }
+                h = h.u(sd_sphere(p, V3(-0.34, 0.0, tz + 0.76), 0.066), Mat::GlowCyan);
+                // ICONIC BRIGHT SUSPENDED HOLOGRAPHIC PROJECTION HALO ORBITING AROUND TORSO / SHOULDERS!
+                let hp = p.sub(V3(0.02, 0.0, tz + 0.14)).rot_y(0.95, 0.31);
+                h = h.u(sd_torus_z(hp, V3(0.0, 0.0, 0.0), 0.44, 0.042), Mat::FactionGlow);
+                let hp2 = p.sub(V3(0.02, 0.0, tz + 0.46)).rot_y(0.94, -0.34);
+                h = h.u(sd_torus_z(hp2, V3(0.0, 0.0, 0.0), 0.30, 0.028), Mat::GlowCyan);
+                // Raised holographic projector arms (NO dual mantis blades!)
+                for s in [-1.0f32, 1.0] {
+                    h = h.u(sd_capsule(p, V3(0.02, s * 0.22, tz + 0.08), V3(0.24, s * 0.28, tz + 0.18), 0.040), Mat::HullLight);
+                    h = h.u(sd_sphere(p, V3(0.28, s * 0.30, tz + 0.20), 0.062), Mat::FactionGlow);
+                }
+            } else if is_pht {
+                // ---- [78] PHT (PHANTOM SABOTEURS): Low-slung hooded stealth infiltrators w/ TWIN SHOULDER DEMO/MICRO-MISSILE PACKS + LONG SILENCED RAIL-CARBINE! ----
+                h = h.u(sd_wedge(p, head.add(V3(-0.04, 0.0, 0.04)), V3(0.16, 0.16, 0.15), 0.04, 0.04, 0.04, 0.020), Mat::TrenchCloth);
+                // ICONIC TWIN BULKY SHOULDER MICRO-MISSILE / DEMOLITION PACKS rising prominently above both shoulders!
+                for s in [-1.0f32, 1.0] {
+                    let pk = V3(-0.20, s * 0.30, tz + 0.38);
+                    h = h.u(sd_box(p, pk, V3(0.155, 0.125, 0.22), 0.016), Mat::TitaniumBright);
+                    h = h.u(sd_box(p, pk.add(V3(0.14, 0.0, 0.09)), V3(0.036, 0.090, 0.070), 0.005), Mat::GlowOrange);
+                    h = h.u(sd_box(p, pk.add(V3(0.14, 0.0, -0.07)), V3(0.036, 0.090, 0.070), 0.005), Mat::FactionGlow);
+                }
+                // Extra-long silenced stealth rail-carbine held forward (completely distinct from Mantis twin blades!)
+                h = h.u(sd_capsule(p, V3(0.02,  0.21, tz + 0.04), V3(0.26 - fire_kick, 0.10, tz - 0.02), 0.042), Mat::TrenchCloth);
+                h = h.u(sd_capsule(p, V3(0.02, -0.21, tz + 0.04), V3(0.42 - fire_kick, 0.01, tz - 0.01), 0.040), Mat::TrenchCloth);
+                h = h.u(sd_box(p, V3(0.38 - fire_kick, 0.04, tz + 0.00), V3(0.36, 0.038, 0.056), 0.007), Mat::WeaponMetal);
+                h = h.u(sd_cyl_x(p, V3(0.90 - fire_kick, 0.04, tz + 0.01), 0.044, 0.26), Mat::TitaniumBright);
+                h = h.u(sd_box(p, V3(0.56 - fire_kick, 0.04, tz + 0.052), V3(0.32, 0.022, 0.024), 0.004), Mat::FactionGlow);
+            } else {
+                // Classic [68] MNT (Mantis Stalkers) & [2] PHS: Crouched dual-energy-blade mantis assassins!
+                h = h.u(sd_box(p, V3(-0.14, 0.0, tz + 0.04), V3(0.060, 0.105, 0.18), 0.014), Mat::ArmorTrim);
+                for k in 0..4 {
+                    let zp = tz - 0.09 + (k as f32) * 0.082;
+                    h = h.u(sd_box(p, V3(-0.19, 0.0, zp), V3(0.046, 0.075, 0.024), 0.005), Mat::FactionGlow);
+                }
+                h = h.u(sd_wedge(p, head.add(V3(-0.04, 0.0, 0.02)), V3(0.145, 0.145, 0.135), 0.04, 0.04, 0.04, 0.018), Mat::TrenchCloth);
+                for s in [-1.0f32, 1.0] {
+                    h = h.u(sd_capsule(p, V3(0.03, s * 0.21, tz + 0.05), V3(0.26, s * 0.22, tz + 0.00), 0.042), Mat::TrenchCloth);
+                    h = h.u(sd_box(p, V3(0.36, s * 0.22, tz + 0.010), V3(0.14, 0.030, 0.044), 0.006), Mat::WeaponMetal);
+                    h = h.u(sd_taper_cap(p, V3(0.34, s * 0.23, tz + 0.02), V3(0.74, s * 0.26, tz - 0.04), 0.032, 0.008), Mat::FactionGlow);
+                }
             }
         }
         // 6: CHASSIS_INF_SNIPER — GHILLIE CLOAK + EXTRA-LONG THIN RAIL-SNIPER BARREL!
@@ -2447,8 +3576,10 @@ fn material_rgb(m: Mat, faction: u8, team: u8) -> (f32, f32, f32, f32, bool) {
         Mat::TeamGlow       => if is_blue { (0.14, 0.88, 1.00, 0.0, true) } else { (1.00, 0.22, 0.28, 0.0, true) },
         Mat::GlowHeadlight  => (1.00, 0.82, 0.42, 0.0, true),
         Mat::GlowOrange     => (1.00, 0.45, 0.12, 0.0, true),
+        Mat::GlowCyan       => (0.04, 0.92, 1.00, 0.0, true),
         Mat::GlowGold       => (1.00, 0.78, 0.22, 0.0, true),
         Mat::GlowMagenta    => (0.92, 0.14, 0.82, 0.0, true),
+        Mat::GlowBioGreen   => (0.24, 0.96, 0.34, 0.0, true),
     }
 }
 
@@ -2498,21 +3629,22 @@ const BAYER4_OFF: [f32; 16] = [
 
 /// Inigo Quilez 4-tap tetrahedron gradient (33% fewer SDF evaluations than 6-tap central diff, O(e^2) accuracy!).
 #[inline(always)]
-fn calc_normal(p: V3, kind: ModelKind, faction: u8, anim: u8, pose: &FramePose) -> V3 {
+fn calc_normal(p: V3, kind: ModelKind, faction: u8, unit_id: u8, anim: u8, pose: &FramePose) -> V3 {
     let e = 0.0032;
-    let d0 = eval_model(V3(p.0 + e, p.1 - e, p.2 - e), kind, faction, anim, pose).d;
-    let d1 = eval_model(V3(p.0 - e, p.1 - e, p.2 + e), kind, faction, anim, pose).d;
-    let d2 = eval_model(V3(p.0 - e, p.1 + e, p.2 - e), kind, faction, anim, pose).d;
-    let d3 = eval_model(V3(p.0 + e, p.1 + e, p.2 + e), kind, faction, anim, pose).d;
+    let d0 = eval_model(V3(p.0 + e, p.1 - e, p.2 - e), kind, faction, unit_id, anim, pose).d;
+    let d1 = eval_model(V3(p.0 - e, p.1 - e, p.2 + e), kind, faction, unit_id, anim, pose).d;
+    let d2 = eval_model(V3(p.0 - e, p.1 + e, p.2 - e), kind, faction, unit_id, anim, pose).d;
+    let d3 = eval_model(V3(p.0 + e, p.1 + e, p.2 + e), kind, faction, unit_id, anim, pose).d;
     V3(d0 - d1 - d2 + d3, -d0 - d1 + d2 + d3, -d0 + d1 - d2 + d3).norm()
 }
 
+#[allow(clippy::too_many_arguments)]
 #[inline(always)]
-fn march_shadow(ro: V3, rd: V3, kind: ModelKind, faction: u8, anim: u8, pose: &FramePose, t_max: f32) -> f32 {
+fn march_shadow(ro: V3, rd: V3, kind: ModelKind, faction: u8, unit_id: u8, anim: u8, pose: &FramePose, t_max: f32) -> f32 {
     let mut t = 0.025;
     let mut res = 1.0f32;
     for _ in 0..22 {
-        let d = eval_model(ro.add(rd.mul(t)), kind, faction, anim, pose).d;
+        let d = eval_model(ro.add(rd.mul(t)), kind, faction, unit_id, anim, pose).d;
         if d < 0.004 { return 0.0; }
         res = res.min(7.5 * d / t);
         t += d.clamp(0.018, 0.16);
@@ -2522,12 +3654,12 @@ fn march_shadow(ro: V3, rd: V3, kind: ModelKind, faction: u8, anim: u8, pose: &F
 }
 
 #[inline(always)]
-fn calc_ao(p: V3, n: V3, kind: ModelKind, faction: u8, anim: u8, pose: &FramePose) -> f32 {
+fn calc_ao(p: V3, n: V3, kind: ModelKind, faction: u8, unit_id: u8, anim: u8, pose: &FramePose) -> f32 {
     let mut occ = 0.0f32;
     let mut w = 0.55f32;
     for i in 1..=4 {
         let h = 0.042 * (i as f32);
-        let d = eval_model(p.add(n.mul(h)), kind, faction, anim, pose).d;
+        let d = eval_model(p.add(n.mul(h)), kind, faction, unit_id, anim, pose).d;
         occ += (h - d).max(0.0) * w;
         w *= 0.65;
     }
@@ -2542,36 +3674,86 @@ pub struct BakedFrame {
     pub pixels: Vec<u32>,
 }
 
-/// Generous enclosing bounding sphere `(center_z, radius)` per ModelKind so ZERO barrels,
-/// masts, crane booms, quad-legs, or wingtips are ever clipped!
+/// Generous enclosing bounding sphere `(center_z, radius)` per `(ModelKind, unit_id)` so ZERO barrels,
+/// masts, crane booms, quad-legs, shields, Faraday cages, halos, or wingtips are ever clipped!
 #[inline(always)]
-fn model_bounds(kind: ModelKind) -> (f32, f32) {
+fn model_bounds(kind: ModelKind, unit_id: u8) -> (f32, f32) {
     match kind {
-        ModelKind::MechStriderLegs  => (0.52, 1.30),
-        ModelKind::MechStriderTorso => (1.34, 1.72),
+        ModelKind::MechStriderLegs  => match unit_id {
+            UID_AEG_SGM  => (0.54, 1.48),
+            UID_AEG_CMDH => (0.58, 1.38),
+            _ => (0.52, 1.30),
+        },
+        ModelKind::MechStriderTorso => match unit_id {
+            UID_AEG_CMDH => (1.58, 1.92),
+            UID_AEG_SGM  => (1.32, 1.98),
+            _ => (1.34, 1.72),
+        },
         ModelKind::MechQuadLegs     => (0.58, 1.88),
         ModelKind::MechQuadTorso    => (1.36, 1.84),
-        ModelKind::MechSpiderLegs   => (0.56, 1.66),
-        ModelKind::MechSpiderTorso  => (1.12, 1.76),
-        ModelKind::VehIfvHull | ModelKind::LogTruck | ModelKind::ArtMortar => (0.52, 1.56),
-        ModelKind::VehIfvTurret | ModelKind::VehHoverTurret | ModelKind::VehFlameTurret => (0.76, 1.46),
-        ModelKind::VehApc | ModelKind::VehHoverHull | ModelKind::AaRadarHull | ModelKind::AaSamHull => (0.52, 1.60),
+        ModelKind::MechSpiderLegs   => match unit_id {
+            UID_CHM_SCMD => (0.70, 1.72),
+            UID_CHM_FLY  => (0.62, 1.78),
+            _ => (0.56, 1.74),
+        },
+        ModelKind::MechSpiderTorso  => match unit_id {
+            UID_CHM_SCMD => (1.44, 1.82),
+            UID_CHM_TACH => (1.24, 1.82),
+            UID_CHM_STK  => (1.04, 2.08),
+            UID_CHM_FLY  => (1.20, 1.84),
+            _ => (1.12, 1.76),
+        },
+        ModelKind::VehIfvHull | ModelKind::LogTruck | ModelKind::ArtMortar => (0.56, 1.62),
+        ModelKind::VehIfvTurret | ModelKind::VehFlameTurret => (0.76, 1.46),
+        ModelKind::VehHoverHull => match unit_id {
+            UID_CHM_SCR => (0.48, 1.84),
+            _ => (0.52, 1.68),
+        },
+        ModelKind::VehHoverTurret => match unit_id {
+            UID_CHM_SCR => (0.72, 1.78),
+            _ => (0.76, 1.48),
+        },
+        ModelKind::VehApc | ModelKind::AaRadarHull | ModelKind::AaSamHull => (0.52, 1.60),
         ModelKind::VehScout => (0.56, 1.48),
-        ModelKind::VehMbtHull | ModelKind::VehFlameHull | ModelKind::ArtSphHull => (0.52, 1.76),
-        ModelKind::VehMbtTurret => (0.72, 1.74),
+        ModelKind::VehMbtHull => match unit_id {
+            UID_FER_T80 => (0.58, 1.94),
+            _ => (0.52, 1.76),
+        },
+        ModelKind::VehMbtTurret => match unit_id {
+            UID_FER_TCMD => (0.94, 1.86),
+            UID_FER_T80  => (0.72, 1.94),
+            _ => (0.72, 1.74),
+        },
+        ModelKind::VehFlameHull => (0.52, 1.76),
+        ModelKind::ArtSphHull => match unit_id {
+            UID_AEG_CBR => (0.54, 1.84),
+            _ => (0.52, 1.76),
+        },
         ModelKind::VehTd => (0.56, 2.02),
         ModelKind::VehDrill => (0.48, 1.88),
         ModelKind::LogCrane => (0.82, 2.02),
         ModelKind::CmdMastVeh => (0.72, 1.72),
-        ModelKind::VehEw => (0.82, 1.80),
-        ModelKind::ArtSphTurret => (0.96, 1.94),
-        ModelKind::ArtMlrs => (0.72, 1.74),
+        ModelKind::VehEw => (0.82, 1.92),
+        ModelKind::ArtSphTurret => match unit_id {
+            UID_AEG_CBR => (1.04, 2.04),
+            _ => (0.96, 1.94),
+        },
+        ModelKind::ArtMlrs => match unit_id {
+            UID_FER_TOS | UID_CHM_SHK | UID_CHM_VNM => (0.72, 1.94),
+            _ => (0.72, 1.84),
+        },
         ModelKind::AaRadarTurret | ModelKind::AaSamTurret => (0.86, 1.66),
-        ModelKind::AirRecon => (0.56, 1.32),
+        ModelKind::AirRecon => match unit_id {
+            UID_CHM_PDR | UID_CHM_OWL => (0.56, 1.64),
+            _ => (0.56, 1.32),
+        },
         ModelKind::AirGunship | ModelKind::AirSead => (0.64, 1.72),
         ModelKind::AirSwarm => (0.64, 1.52),
         ModelKind::InfOverseer => (0.82, 1.54),
-        _ => (0.68, 1.42),
+        ModelKind::InfShield if unit_id == UID_AEG_PAC => (0.88, 1.62),
+        ModelKind::InfPhase if unit_id == UID_CHM_MRG || unit_id == UID_CHM_PHT => (0.86, 1.60),
+        ModelKind::InfLine if unit_id == UID_AEG_REC || unit_id == UID_FER_SAP => (0.76, 1.56),
+        _ => (0.68, 1.46),
     }
 }
 
@@ -2840,12 +4022,13 @@ fn run_ink_and_halo_passes(
     }
 }
 
-/// Dual-team raymarcher: renders BOTH Team 0 (Blue) & Team 1 (Red) frames of `(kind, faction)`
+/// Dual-team raymarcher: renders BOTH Team 0 (Blue) & Team 1 (Red) frames of `(kind, faction, unit_id)`
 /// from a SINGLE 3D raymarch/normal/shadow/AO pass — 2x faster cold baking with zero quality loss!
 #[allow(clippy::too_many_arguments)]
 pub fn bake_iso_frame_pair(
     kind: ModelKind,
     faction: u8,
+    unit_id: u8,
     yaw_rad: f32,
     anim: u8,
     w: usize,
@@ -2885,7 +4068,7 @@ pub fn bake_iso_frame_pair(
     let px_step = world_span / (w as f32);
 
     let cam_dist = 4.6f32;
-    let (bz, br) = model_bounds(kind);
+    let (bz, br) = model_bounds(kind, unit_id);
     let b_center = V3(0.0, 0.0, bz);
     let br_sq = br * br;
     let inv_max_z = model_inv_max_z(kind);
@@ -2931,7 +4114,7 @@ pub fn bake_iso_frame_pair(
                     for _ in 0..56 {
                         if t > t_max { break; }
                         let pos = ro.add(fwd.mul(t));
-                        let res = eval_model(pos, kind, faction, anim, &pose);
+                        let res = eval_model(pos, kind, faction, unit_id, anim, &pose);
                         if res.d < 0.0020 {
                             hit_mat = Some((pos, res.m, t));
                             break;
@@ -2947,7 +4130,7 @@ pub fn bake_iso_frame_pair(
                     if py < min_y { min_y = py; }
                     if py > max_y { max_y = py; }
 
-                    let n = calc_normal(pos, kind, faction, anim, &pose);
+                    let n = calc_normal(pos, kind, faction, unit_id, anim, &pose);
                     depth_buf[idx] = t_hit;
                     norm_buf[idx] = n;
                     mat_buf[idx] = mat as u8;
@@ -2967,11 +4150,11 @@ pub fn bake_iso_frame_pair(
                     } else {
                         let ndl = n.dot(light_dir).max(0.0);
                         let sh = if ndl > 0.04 {
-                            march_shadow(pos.add(n.mul(0.014)), light_dir, kind, faction, anim, &pose, 2.2)
+                            march_shadow(pos.add(n.mul(0.014)), light_dir, kind, faction, unit_id, anim, &pose, 2.2)
                         } else {
                             0.0
                         };
-                        let ao = calc_ao(pos, n, kind, faction, anim, &pose);
+                        let ao = calc_ao(pos, n, kind, faction, unit_id, anim, &pose);
                         let ndh = n.dot(half_vec).max(0.0);
                         let x2 = ndh * ndh;
                         let x4 = x2 * x2;
@@ -3050,7 +4233,7 @@ pub fn bake_iso_frame_pair(
                             let sc_v = soc.dot(soc) - br_sq;
                             let sdisc = sb * sb - sc_v;
                             if sdisc >= 0.0 && (-sb + sdisc.sqrt()) > 0.025 {
-                                let s = march_shadow(sro, light_dir, kind, faction, anim, &pose, 3.0);
+                                let s = march_shadow(sro, light_dir, kind, faction, unit_id, anim, &pose, 3.0);
                                 if s < 0.45 {
                                     pixels0[idx] = SHADOW_FLAG;
                                     pixels1[idx] = SHADOW_FLAG;
