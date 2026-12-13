@@ -18,7 +18,7 @@ use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
-use crate::engine::deck::{delete_army, load_all_armies, save_army, ArmyDeck};
+use crate::engine::deck::{default_platoon_for_unit, delete_army, load_all_armies, save_army, ArmyDeck};
 use crate::engine::factions::{faction_transports, faction_units_in_tab};
 use crate::engine::formation::{plan_deploy_formation, plan_oriented_formation};
 use crate::engine::maps::{deploy_max_x, map_road_splines, MAPS};
@@ -315,6 +315,7 @@ pub struct UiLayout {
 
     // Live Squad Control Group pills & context action pills along bottom-left of viewport
     pub group_pills: [Rect; 10],
+    pub btn_platoon_wave: Rect,
     pub btn_radar_toggle: Rect,
     pub btn_fire_pos: Rect,
     pub btn_fire_smoke: Rect,
@@ -376,6 +377,8 @@ pub struct ArmoryLayout {
     pub btn_clone: Rect,
     pub btn_del: Rect,
     pub ap_bar_rect: Rect,
+    pub btn_view_tabs: Rect,
+    pub btn_view_platoons: Rect,
     pub valid_badge_rect: Rect,
     pub btn_launch_deck: Rect,
 
@@ -383,9 +386,17 @@ pub struct ArmoryLayout {
     pub tab_hdr_rects: [Rect; NUM_TABS],
     pub slot_rects: [[Rect; 8]; NUM_TABS],
 
+    // Regiment / Platoon View rects (top 7-tab +ADD strip + 7 Platoon rows + page toggle!)
+    pub plt_add_tab_btns: [Rect; NUM_TABS],
+    pub btn_plt_page: Rect,
+    pub plt_hdr_rects: [Rect; 7],
+    pub plt_form_btns: [Rect; 7],
+    pub plt_card_rects: [[Rect; 7]; 7],
+
     pub sidebar_rect: Rect,
     pub turntable_rect: Rect,
     pub sidebar_vet_btns: [Rect; 4],
+    pub sidebar_plt_btns: [Rect; 11],
     pub sidebar_trn_btns: [Rect; 4],
     pub btn_remove_card: Rect,
     pub btn_dup_card: Rect,
@@ -395,6 +406,7 @@ pub struct ArmoryLayout {
     pub picker_card_rects: [Rect; 12],
     pub picker_vet_btns: [Rect; 4],
     pub picker_trn_btns: [Rect; 4],
+    pub picker_plt_btns: [Rect; 11],
     pub picker_add_btn: Rect,
 }
 
@@ -447,11 +459,13 @@ impl ArmoryLayout {
         let army_name_box = Rect::new(rx_after_next - army_box_w, 6, army_box_w, 24);
         let btn_army_prev = Rect::new(army_name_box.x - 4 - 22, 6, 22, 24);
 
-        // Row 2: AP progress bar & validation
-        let btn_launch_deck = Rect::new(w - 164, 38, 156, 24);
-        let valid_badge_rect = Rect::new(btn_launch_deck.x - 166, 38, 160, 24);
-        let ap_bar_x = if w >= 1160 { 516 } else { 320 };
-        let ap_bar_w = (valid_badge_rect.x - ap_bar_x - 168).clamp(100, 250);
+        // Row 2: AP progress bar, [BY TAB | PLATOONS] toggle & validation
+        let btn_launch_deck = Rect::new(w - 156, 38, 148, 24);
+        let valid_badge_rect = Rect::new(btn_launch_deck.x - 126, 38, 120, 24);
+        let btn_view_platoons = Rect::new(valid_badge_rect.x - 84, 38, 78, 24);
+        let btn_view_tabs = Rect::new(btn_view_platoons.x - 66, 38, 62, 24);
+        let ap_bar_x = if w >= 1160 { 470 } else { 300 };
+        let ap_bar_w = (btn_view_tabs.x - ap_bar_x - 160).clamp(72, 188);
         let ap_bar_rect = Rect::new(ap_bar_x, 39, ap_bar_w, 14);
 
         // Main body split: Matrix (Left/Center) + Tactical Dossier Sidebar (Right)
@@ -485,31 +499,73 @@ impl ArmoryLayout {
             }
         }
 
-        // Right Sidebar internals
+        // Regiment / Platoon View Layout inside matrix_rect:
+        // Top 26px quick-add 7-tab bar + page toggle, then 7 crisp Named Platoon rows!
+        let p_bar_y = matrix_rect.y + 4;
+        let p_bar_h = 22;
+        let page_w = 104;
+        let btn_plt_page = Rect::new(matrix_rect.x + matrix_rect.w - page_w - 4, p_bar_y, page_w, p_bar_h);
+        let add_avail_w = (btn_plt_page.x - (matrix_rect.x + 84) - 6).max(200);
+        let add_gap = 3;
+        let add_bw = ((add_avail_w - 6 * add_gap) / (NUM_TABS as i32)).max(36);
+        let mut plt_add_tab_btns = [Rect::new(0, 0, 0, 0); NUM_TABS];
+        for (t, btn) in plt_add_tab_btns.iter_mut().enumerate() {
+            *btn = Rect::new(matrix_rect.x + 84 + (t as i32) * (add_bw + add_gap), p_bar_y, add_bw, p_bar_h);
+        }
+        let p_rows_y0 = p_bar_y + p_bar_h + 4;
+        let p_rows_h = (matrix_rect.y + matrix_rect.h - p_rows_y0 - 4).max(320);
+        let p_row_gap = 3;
+        let p_row_h = ((p_rows_h - 6 * p_row_gap) / 7).max(44);
+        let p_hdr_w = if matrix_rect.w >= 780 { 150 } else { 116 };
+        let p_cards_x0 = matrix_rect.x + p_hdr_w + 8;
+        let p_cards_avail = (matrix_rect.w - p_hdr_w - 12).max(220);
+        let p_cgap = if p_cards_avail >= 600 { 4 } else { 2 };
+        let p_cw = ((p_cards_avail - 6 * p_cgap) / 7).max(36);
+        let p_ch = (p_row_h - 4).max(40);
+        let mut plt_hdr_rects = [Rect::new(0, 0, 0, 0); 7];
+        let mut plt_form_btns = [Rect::new(0, 0, 0, 0); 7];
+        let mut plt_card_rects = [[Rect::new(0, 0, 0, 0); 7]; 7];
+        for r in 0..7 {
+            let ry = p_rows_y0 + (r as i32) * (p_row_h + p_row_gap);
+            let hr = Rect::new(matrix_rect.x + 4, ry + 2, p_hdr_w, p_ch);
+            plt_hdr_rects[r] = hr;
+            plt_form_btns[r] = Rect::new(hr.x + 6, hr.y + hr.h - 20, hr.w - 12, 16);
+            for c in 0..7 {
+                plt_card_rects[r][c] = Rect::new(p_cards_x0 + (c as i32) * (p_cw + p_cgap), ry + 2, p_cw, p_ch);
+            }
+        }
+
+        // Right Sidebar internals (Vet + Platoon 1..0 assignment + Transport + Actions!)
         let sx = sidebar_rect.x;
         let sy = sidebar_rect.y;
         let sw = sidebar_rect.w;
         let sh = sidebar_rect.h;
-        let tt_h = if sh >= 600 { 130 } else { 104 };
+        let tt_h = if sh >= 600 { 120 } else { 98 };
         let turntable_rect = Rect::new(sx + 8, sy + 8, sw - 16, tt_h);
 
-        let ed_y = (sy + sh - 178).max(sy + tt_h + 250);
+        let ed_y = (sy + sh - 208).max(sy + tt_h + 236);
         let vbw = (sw - 16 - 12) / 4;
         let mut sidebar_vet_btns = [Rect::new(0, 0, 0, 0); 4];
         for (v, btn) in sidebar_vet_btns.iter_mut().enumerate() {
-            *btn = Rect::new(sx + 8 + (v as i32) * (vbw + 4), ed_y + 16, vbw, 24);
+            *btn = Rect::new(sx + 8 + (v as i32) * (vbw + 4), ed_y + 15, vbw, 22);
+        }
+        let pb_gap = 2;
+        let pbw = ((sw - 16 - 10 * pb_gap) / 11).max(16);
+        let mut sidebar_plt_btns = [Rect::new(0, 0, 0, 0); 11];
+        for (p, btn) in sidebar_plt_btns.iter_mut().enumerate() {
+            *btn = Rect::new(sx + 8 + (p as i32) * (pbw + pb_gap), ed_y + 52, pbw, 20);
         }
         let tbw = (sw - 16 - 4) / 2;
         let mut sidebar_trn_btns = [Rect::new(0, 0, 0, 0); 4];
         for (k, btn) in sidebar_trn_btns.iter_mut().enumerate() {
             let col = (k % 2) as i32;
             let row = (k / 2) as i32;
-            *btn = Rect::new(sx + 8 + col * (tbw + 4), ed_y + 56 + row * 28, tbw, 24);
+            *btn = Rect::new(sx + 8 + col * (tbw + 4), ed_y + 88 + row * 25, tbw, 22);
         }
         let act_w = (sw - 16 - 6) / 2;
-        let act_y = sy + sh - 34;
-        let btn_remove_card = Rect::new(sx + 8, act_y, act_w, 26);
-        let btn_dup_card = Rect::new(sx + 8 + act_w + 6, act_y, act_w, 26);
+        let act_y = sy + sh - 32;
+        let btn_remove_card = Rect::new(sx + 8, act_y, act_w, 24);
+        let btn_dup_card = Rect::new(sx + 8 + act_w + 6, act_y, act_w, 24);
 
         // Unit Picker Modal (overlays Matrix while keeping Right Tactical Dossier live!)
         let picker_rect = Rect::new(matrix_rect.x + 6, matrix_rect.y + 4, matrix_rect.w - 12, matrix_rect.h - 8);
@@ -519,10 +575,10 @@ impl ArmoryLayout {
         let ph = picker_rect.h;
         let picker_close_btn = Rect::new(px + pw - 98, py + 8, 88, 22);
 
-        let footer_h = 144;
-        let grid_y0 = py + 40;
-        let grid_h = (ph - 40 - footer_h - 8).max(200);
-        let pgap = 8;
+        let footer_h = 166;
+        let grid_y0 = py + 38;
+        let grid_h = (ph - 38 - footer_h - 6).max(185);
+        let pgap = 6;
         let pcw = (pw - 20 - 3 * pgap) / 4;
         let pch = (grid_h - 2 * pgap) / 3;
         let mut picker_card_rects = [Rect::new(0, 0, 0, 0); 12];
@@ -536,22 +592,29 @@ impl ArmoryLayout {
         let pvbw = (pw - 112 - 18) / 4;
         let mut picker_vet_btns = [Rect::new(0, 0, 0, 0); 4];
         for (v, btn) in picker_vet_btns.iter_mut().enumerate() {
-            *btn = Rect::new(px + 96 + (v as i32) * (pvbw + 6), fy0 + 10, pvbw, 26);
+            *btn = Rect::new(px + 96 + (v as i32) * (pvbw + 6), fy0 + 8, pvbw, 24);
         }
         let mut picker_trn_btns = [Rect::new(0, 0, 0, 0); 4];
         for (k, btn) in picker_trn_btns.iter_mut().enumerate() {
-            *btn = Rect::new(px + 96 + (k as i32) * (pvbw + 6), fy0 + 44, pvbw, 26);
+            *btn = Rect::new(px + 96 + (k as i32) * (pvbw + 6), fy0 + 38, pvbw, 24);
+        }
+        let pp_gap = 4;
+        let ppbw = ((pw - 112 - 10 * pp_gap) / 11).max(24);
+        let mut picker_plt_btns = [Rect::new(0, 0, 0, 0); 11];
+        for (p, btn) in picker_plt_btns.iter_mut().enumerate() {
+            *btn = Rect::new(px + 96 + (p as i32) * (ppbw + pp_gap), fy0 + 68, ppbw, 22);
         }
         let add_w = 228.min(pw / 3);
-        let picker_add_btn = Rect::new(px + pw - add_w - 12, fy0 + 88, add_w, 36);
+        let picker_add_btn = Rect::new(px + pw - add_w - 12, fy0 + 102, add_w, 38);
 
         Self {
             header_rect, btn_back, fac_tabs, exp_tabs,
             btn_army_prev, army_name_box, btn_army_next, btn_new, btn_save, btn_clone, btn_del,
-            ap_bar_rect, valid_badge_rect, btn_launch_deck,
+            ap_bar_rect, btn_view_tabs, btn_view_platoons, valid_badge_rect, btn_launch_deck,
             matrix_rect, tab_hdr_rects, slot_rects,
-            sidebar_rect, turntable_rect, sidebar_vet_btns, sidebar_trn_btns, btn_remove_card, btn_dup_card,
-            picker_rect, picker_close_btn, picker_card_rects, picker_vet_btns, picker_trn_btns, picker_add_btn,
+            plt_add_tab_btns, btn_plt_page, plt_hdr_rects, plt_form_btns, plt_card_rects,
+            sidebar_rect, turntable_rect, sidebar_vet_btns, sidebar_plt_btns, sidebar_trn_btns, btn_remove_card, btn_dup_card,
+            picker_rect, picker_close_btn, picker_card_rects, picker_vet_btns, picker_trn_btns, picker_plt_btns, picker_add_btn,
         }
     }
 }
@@ -649,6 +712,7 @@ impl UiLayout {
         let callin_card_cnt = 0;
 
         let group_pills = [Rect::new(0, 0, 0, 0); 10];
+        let btn_platoon_wave = Rect::new(0, 0, 0, 0);
         let btn_radar_toggle = Rect::new(0, 0, 0, 0);
         let btn_fire_pos = Rect::new(0, 0, 0, 0);
         let btn_fire_smoke = Rect::new(0, 0, 0, 0);
@@ -783,7 +847,7 @@ impl UiLayout {
             btn_music, btn_mute, btn_keys, btn_video, btn_save, btn_load, btn_menu,
             inspector_rect, deck_rect, deck_btns, tab_btns, callin_card_rects, callin_card_cnt,
             btn_formation, controls_rect, minimap_rect,
-            group_pills, btn_radar_toggle, btn_fire_pos, btn_fire_smoke,
+            group_pills, btn_platoon_wave, btn_radar_toggle, btn_fire_pos, btn_fire_smoke,
             btn_launch_battle, launch_card, launch_map_tabs, launch_modes,
             launch_btn_armory, launch_btn_video, launch_btn_keys,
             launch_blue_panel, launch_red_panel,
@@ -811,6 +875,7 @@ pub enum AbilityMode {
     UnloadAt,
     Spawn(u8),
     SpawnCard(u8),
+    SpawnPlatoon(u8),
     FirePos { smoke: bool },
 }
 
@@ -835,7 +900,12 @@ pub enum ArmoryAction {
     PickerSelectUnit(u8),
     PickerSetVet(u8),
     PickerSetTransport(u8),
+    PickerSetPlatoon(u8),
     PickerAddCard,
+    SetViewPlatoon(bool),
+    TogglePlatoonPage,
+    CyclePlatoonFormation(u8),
+    SetSelectedPlatoon(u8),
     LaunchWithDeck,
 }
 
@@ -851,6 +921,9 @@ pub struct ArmoryUiState {
     pub picker_unit: u8,
     pub picker_vet: u8,
     pub picker_transport: u8,
+    pub picker_platoon: u8,
+    pub platoon_view: bool,
+    pub platoon_page: u8,
     pub turntable_frame: u32,
     pub status_msg: String,
     pub status_col: u32,
@@ -895,6 +968,9 @@ impl ArmoryUiState {
             picker_unit: 0,
             picker_vet: 1,
             picker_transport: NO_TRANSPORT,
+            picker_platoon: 0,
+            platoon_view: true,
+            platoon_page: 0,
             turntable_frame: 24,
             status_msg: String::new(),
             status_col: 0x4ade80,
@@ -1010,6 +1086,7 @@ impl ArmoryUiState {
         self.inspected_unit = uid;
         self.picker_vet = ArmyDeck::default_vet_for(uid);
         self.picker_transport = NO_TRANSPORT;
+        self.picker_platoon = default_platoon_for_unit(uid);
     }
 
     pub fn sync_active_back_to_list(&mut self) {
@@ -1035,6 +1112,7 @@ pub struct UnitCardVisual {
     pub disabled: bool,
     pub compact: bool,
     pub badge_right: Option<(u8, u8)>,
+    pub platoon_badge: Option<u8>,
     pub hotkey_idx: Option<u8>,
     pub team: u8,
 }
@@ -1710,6 +1788,7 @@ pub struct PixelRenderer {
     pub armory: ArmoryUiState,
     pub active_deck_tab: u8,
     pub active_formation: u8,
+    pub active_wave_platoon: u8,
     pub reverse_move_mode: bool,
     pub control_groups: [Vec<usize>; 10],
     pub rmb_drag_preview: Option<RmbFormationPreview>,
@@ -1822,6 +1901,7 @@ impl PixelRenderer {
             armory: ArmoryUiState::new(),
             active_deck_tab: TAB_INF,
             active_formation: FORM_PRESERVE,
+            active_wave_platoon: 0,
             reverse_move_mode: false,
             control_groups: std::array::from_fn(|_| Vec::new()),
             rmb_drag_preview: None,
@@ -4829,6 +4909,11 @@ impl PixelRenderer {
                     };
                     (fac_col, lbl, 18)
                 }
+                AbilityMode::SpawnPlatoon(plt) => {
+                    let key = platoon_key_label(plt);
+                    let f = formation_label(s.platoon_form[0][(plt as usize).min(MAX_PLATOONS - 1)]);
+                    (0x4ade80, format!("DEPLOY PLATOON [{}] WAVE ({}) [LMB]", key, f), 42)
+                }
                 AbilityMode::FirePos { smoke } => {
                     if smoke {
                         (0xcbd5e1, "ARTY SMOKE BARRAGE [LMB]".to_string(), 52)
@@ -6707,6 +6792,59 @@ impl PixelRenderer {
             px += pw + 4;
         }
 
+        // 1-Click Regiment Platoon Wave Call-In Pill (`[+WAVE GRP X: YYYR]`) for active Platoon!
+        self.layout.btn_platoon_wave = Rect::new(0, 0, 0, 0);
+        let wp = (self.active_wave_platoon as usize).min(MAX_PLATOONS - 1);
+        let card_cnt = (s.deck_card_cnt[0].max(0) as usize).min(MAX_DECK_CARDS);
+        let mut wave_cards = 0usize;
+        let mut wave_total_req = 0i32;
+        let mut wave_min_req = i32::MAX;
+        for slot in 0..card_cnt {
+            if s.deck_platoon[0][slot] == wp as u8 && s.deck_rem[0][slot] > 0 {
+                let ut = s.deck_unit[0][slot];
+                if (ut as usize) < NUM_UNIT_TYPES {
+                    let mut c = UNIT_DEFS[ut as usize].cost;
+                    let trn = s.deck_trn[0][slot];
+                    if trn != NO_TRANSPORT && (trn as usize) < NUM_UNIT_TYPES {
+                        c += UNIT_DEFS[trn as usize].cost;
+                    }
+                    wave_cards += 1;
+                    wave_total_req += c;
+                    wave_min_req = wave_min_req.min(c);
+                }
+            }
+        }
+        if wave_cards > 0 {
+            let can_any = s.req[0] >= wave_min_req;
+            let full_ok = s.req[0] >= wave_total_req;
+            let is_armed = matches!(self.ability_mode, AbilityMode::SpawnPlatoon(p) if p == wp as u8);
+            let lbl = format!("+WAVE[{}] {}R", platoon_key_label(wp as u8), wave_total_req);
+            let pw = (lbl.len() as i32) * 6 + 10;
+            if px + pw < fw as i32 - 8 {
+                let r = Rect::new(px, py, pw, 17);
+                self.layout.btn_platoon_wave = r;
+                let hov = r.contains(self.mouse_fb_x, self.mouse_fb_y);
+                let col = if is_armed || full_ok {
+                    0x4ade80
+                } else if can_any {
+                    0xfacc15
+                } else {
+                    0x64748b
+                };
+                let bg = if is_armed {
+                    0x0f3422
+                } else if hov && can_any {
+                    0x122b24
+                } else {
+                    0x091318
+                };
+                self.fill_rect_alpha(r.x, r.y, r.w, r.h, bg, 232);
+                self.stroke_rect(r.x, r.y, r.w, r.h, col);
+                draw_text_centered(&mut self.fb, fw, fh, r.x + r.w / 2, r.y + 5, &lbl, col, 1);
+                px += pw + 4;
+            }
+        }
+
         // Compact Reverse-Move status badge when Z-toggle is active!
         if self.reverse_move_mode && px + 88 < fw as i32 - 8 {
             let lbl = "REVERSE [Z]";
@@ -7626,6 +7764,10 @@ impl PixelRenderer {
                         disabled,
                         compact: true,
                         badge_right: None,
+                        platoon_badge: {
+                            let p = s.deck_platoon[0][si];
+                            if (p as usize) < MAX_PLATOONS { Some(p) } else { None }
+                        },
                         hotkey_idx: Some((k + 1) as u8),
                         team: 0,
                     },
@@ -7925,8 +8067,8 @@ impl PixelRenderer {
         let r_code = FACTION_META[(red_fac_id as usize) % NUM_LAUNCH_FACTIONS].code;
         let d_name = AI_DIFF_NAMES[(self.selected_ai_diff as usize) % NUM_AI_DIFFS];
         let m_code = MAPS[(self.selected_map_id as usize) % NUM_MAPS].code;
-        let b_deck_short = clip_str(&blue_deck.name, 16);
-        let r_deck_short = clip_str(&red_deck.name, 16);
+        let b_deck_short = clip_str(&blue_deck.name, 18);
+        let r_deck_short = clip_str(&red_deck.name, 18);
         let cards = [
             (
                 "WARNO PRE-BATTLE DEPLOY",
@@ -8672,6 +8814,17 @@ impl PixelRenderer {
             max_sp_scale,
         );
 
+        // Top-Left inside sprite box: Assigned Regiment Platoon / Control Group badge ([1]..[0])!
+        if let Some(p) = v.platoon_badge
+            && (p as usize) < MAX_PLATOONS
+        {
+            let plbl = platoon_key_label(p);
+            let pw = 11;
+            self.fill_rect(sbox.x + 1, sbox.y + 1, pw, 9, if v.disabled { 0x10141c } else { 0x1a1508 });
+            self.stroke_rect(sbox.x + 1, sbox.y + 1, pw, 9, if v.disabled { 0x334155 } else { 0xfacc15 });
+            draw_text(&mut self.fb, fw, fh, sbox.x + 4, sbox.y + 2, plbl, if v.disabled { 0x64748b } else { 0xfacc15 }, 1);
+        }
+
         // Top-Right inside sprite box: Paired Transport micro-tag (+APC / +IFV / +DRL) OR Picker Card Quota (1/2, MAXED)
         if let Some((used_c, max_c)) = v.badge_right {
             let maxed = used_c >= max_c;
@@ -8864,7 +9017,24 @@ impl PixelRenderer {
         }
         let ap_txt = format!("AP:{:02}/{} C:{:02}/{} U:{}", used_ap, MAX_DECK_AP, card_cnt, MAX_DECK_CARDS, total_units);
         draw_text(&mut self.fb, fw, fh, apr.x + apr.w + 8, apr.y + 3, &ap_txt, ap_col, 1);
-        draw_text(&mut self.fb, fw, fh, apr.x, apr.y + apr.h + 3, "LMB:INSPECT/EDIT | RMB:REMOVE CARD | CLICK +AP TO ADD", 0x64748b, 1);
+        draw_text(
+            &mut self.fb,
+            fw,
+            fh,
+            apr.x,
+            apr.y + apr.h + 3,
+            if self.armory.platoon_view {
+                "REGIMENT PLATOONS (HOTKEYS 1-0) | LMB:EDIT | RMB:REMOVE"
+            } else {
+                "LMB:INSPECT/EDIT | RMB:REMOVE CARD | CLICK +AP TO ADD"
+            },
+            0x64748b,
+            1,
+        );
+
+        // View Mode Switcher: [BY TAB] | [PLATOONS]
+        self.draw_button(al.btn_view_tabs, "BY TAB", !self.armory.platoon_view, 0x38bdf8);
+        self.draw_button(al.btn_view_platoons, "PLATOONS", self.armory.platoon_view, 0xfacc15);
 
         // Validation Status Badge
         let vr = al.valid_badge_rect;
@@ -8897,137 +9067,239 @@ impl PixelRenderer {
         let mut hovered_card: Option<(u8, u8, u8)> = None;
         let picker_open = self.armory.picker_tab.is_some();
 
-        for t in 0..NUM_TABS {
-            let tab_cards = self.armory.active_deck.tab_card_indices(t as u8);
-            let slot_costs = meta.slot_costs[t];
-            let max_slots = slot_costs.len().min(8);
-            let mut tab_ap = 0u16;
-            for si in 0..tab_cards.len() {
-                if let Some(&c) = slot_costs.get(si) {
-                    tab_ap += c as u16;
+        if self.armory.platoon_view {
+            // 3A. Regiment / Named Platoon View (Pre-Assigned Command Groups 1..9, 0 + Formations!)
+            draw_text(&mut self.fb, fw, fh, mr.x + 8, al.plt_add_tab_btns[0].y + 7, "+ ADD CARD:", 0x4ade80, 1);
+            for t in 0..NUM_TABS {
+                let br = al.plt_add_tab_btns[t];
+                let tc = self.armory.active_deck.tab_count(t as u8);
+                let ms = meta.slot_costs[t].len();
+                let next_ap = self.armory.active_deck.next_tab_slot_cost(t as u8);
+                let can_open = next_ap.is_some_and(|ap| used_ap.saturating_add(ap) <= MAX_DECK_AP && card_cnt < MAX_DECK_CARDS);
+                let lbl = if let Some(ap) = next_ap {
+                    format!("{} {}/{} +{}", TAB_NAMES[t], tc, ms, ap)
+                } else {
+                    format!("{} FULL", TAB_NAMES[t])
+                };
+                self.draw_button(br, clip_str(&lbl, ((br.w - 4) / 6).max(5) as usize), false, if can_open { meta.primary_rgb } else { 0x475569 });
+            }
+            let page_lbl = if self.armory.platoon_page == 0 { "PLT 1-7 >" } else { "< PLT 8-0" };
+            self.draw_button(al.btn_plt_page, page_lbl, self.armory.platoon_page != 0, 0xfacc15);
+
+            // Render 7 Regiment Platoon rows (Page 0: Platoons 0..7 [keys 1..7]; Page 1: Platoons 7..10 [keys 8,9,0] + UNASSIGNED)
+            for row in 0..7usize {
+                let plt_opt: Option<u8> = if self.armory.platoon_page == 0 {
+                    Some(row as u8)
+                } else if row < 3 {
+                    Some((7 + row) as u8)
+                } else if row == 3 {
+                    Some(NO_PLATOON)
+                } else {
+                    None
+                };
+                let Some(plt_id) = plt_opt else { continue };
+                let hr = al.plt_hdr_rects[row];
+                let p_cards = self.armory.active_deck.platoon_card_indices(plt_id);
+                let is_unassigned = plt_id == NO_PLATOON;
+                let accent = if is_unassigned { 0x64748b } else { meta.primary_rgb };
+
+                self.fill_rect(hr.x, hr.y, hr.w, hr.h, 0x0d1524);
+                self.stroke_rect(hr.x, hr.y, hr.w, hr.h, if p_cards.is_empty() { 0x1b2638 } else { 0x2c405e });
+                self.fill_rect(hr.x + 1, hr.y + 1, 3, hr.h - 2, if p_cards.is_empty() { 0x334155 } else { accent });
+
+                let title = if is_unassigned {
+                    "[-] UNASSIGNED".to_string()
+                } else {
+                    format!("[{}] {}", platoon_key_label(plt_id), self.armory.active_deck.platoons[plt_id as usize].name)
+                };
+                let max_hc = ((hr.w - 12) / 6).max(10) as usize;
+                draw_text(&mut self.fb, fw, fh, hr.x + 8, hr.y + 6, clip_str(&title, max_hc), if is_unassigned { 0x94a3b8 } else { 0xfacc15 }, 1);
+
+                let u_tot = self.armory.active_deck.platoon_total_units(plt_id);
+                let wave_r = self.armory.active_deck.platoon_wave_cost(plt_id);
+                let stat_s = format!("{}C | {}U | {}R", p_cards.len(), u_tot, wave_r);
+                draw_text(&mut self.fb, fw, fh, hr.x + 8, hr.y + 19, clip_str(&stat_s, max_hc), 0x94a3b8, 1);
+
+                if !is_unassigned {
+                    let fb_r = al.plt_form_btns[row];
+                    let f_lbl = format!("FORM: {}", formation_label(self.armory.active_deck.platoons[plt_id as usize].formation));
+                    self.draw_button(fb_r, clip_str(&f_lbl, ((fb_r.w - 4) / 6).max(6) as usize), false, 0x4ade80);
+                }
+
+                for col in 0..7usize {
+                    let cr = al.plt_card_rects[row][col];
+                    if col < p_cards.len() {
+                        let deck_idx = p_cards[col];
+                        let card = self.armory.active_deck.cards[deck_idx];
+                        let is_sel = self.armory.selected_card_idx == Some(deck_idx);
+                        let is_hov = !picker_open && cr.contains(mx, my);
+                        if is_hov {
+                            hovered_card = Some((card.unit_type, card.vet, card.transport_type));
+                        }
+                        self.draw_unit_card(
+                            cr,
+                            UnitCardVisual {
+                                unit_type: card.unit_type,
+                                vet: card.vet,
+                                transport_type: card.transport_type,
+                                avail_rem: card.availability(),
+                                avail_max: card.availability(),
+                                show_ratio: false,
+                                deploy_cost: card.deploy_cost(),
+                                selected: is_sel,
+                                hovered: is_hov,
+                                disabled: false,
+                                compact: true,
+                                badge_right: None,
+                                platoon_badge: if !is_unassigned { Some(plt_id) } else { None },
+                                hotkey_idx: None,
+                                team: 0,
+                            },
+                        );
+                    } else if col == p_cards.len() && p_cards.len() < 7 {
+                        self.fill_rect(cr.x, cr.y, cr.w, cr.h, 0x070b13);
+                        self.stroke_rect(cr.x, cr.y, cr.w, cr.h, 0x141e2f);
+                        if col == 0 {
+                            draw_text_centered(&mut self.fb, fw, fh, cr.x + cr.w / 2, cr.y + cr.h / 2 - 4, "EMPTY", 0x334155, 1);
+                        }
+                    } else {
+                        self.fill_rect(cr.x, cr.y, cr.w, cr.h, 0x060910);
+                        self.stroke_rect(cr.x, cr.y, cr.w, cr.h, 0x0f1622);
+                    }
                 }
             }
-
-            // Tab Header Column
-            let th = al.tab_hdr_rects[t];
-            let th_hov = !picker_open && th.contains(mx, my) && tab_cards.len() < max_slots;
-            self.fill_rect(th.x, th.y, th.w, th.h, if th_hov { 0x13263a } else { 0x0d1524 });
-            self.stroke_rect(th.x, th.y, th.w, th.h, if th_hov { meta.primary_rgb } else { 0x25354e });
-            self.fill_rect(th.x + 1, th.y + 1, 3, th.h - 2, meta.primary_rgb);
-            draw_text_centered(&mut self.fb, fw, fh, th.x + th.w / 2 + 1, th.y + 12, TAB_NAMES[t], 0xffffff, 1);
-            draw_text_centered(
-                &mut self.fb,
-                fw,
-                fh,
-                th.x + th.w / 2 + 1,
-                th.y + 32,
-                &format!("{}/{}", tab_cards.len(), max_slots),
-                if tab_cards.len() == max_slots { 0xfacc15 } else { 0x67e8f9 },
-                1,
-            );
-            draw_text_centered(
-                &mut self.fb,
-                fw,
-                fh,
-                th.x + th.w / 2 + 1,
-                th.y + 50,
-                &format!("{} AP", tab_ap),
-                0x94a3b8,
-                1,
-            );
-
-            // Up to 8 escalating slots across row
-            for s_idx in 0..8 {
-                let sr = al.slot_rects[t][s_idx];
-                if s_idx >= max_slots {
-                    // Unavailable slot for this faction's tab tree
-                    self.fill_rect(sr.x, sr.y, sr.w, sr.h, 0x060910);
-                    self.stroke_rect(sr.x, sr.y, sr.w, sr.h, 0x101724);
-                    continue;
-                }
-                let ap_cost = slot_costs[s_idx];
-                if s_idx < tab_cards.len() {
-                    let deck_idx = tab_cards[s_idx];
-                    let card = self.armory.active_deck.cards[deck_idx];
-                    let is_sel = self.armory.selected_card_idx == Some(deck_idx);
-                    let is_hov = !picker_open && sr.contains(mx, my);
-                    if is_hov {
-                        hovered_card = Some((card.unit_type, card.vet, card.transport_type));
+        } else {
+            // 3B. Classic 7-Tab Escalating-Slot AP Card Matrix
+            for t in 0..NUM_TABS {
+                let tab_cards = self.armory.active_deck.tab_card_indices(t as u8);
+                let slot_costs = meta.slot_costs[t];
+                let max_slots = slot_costs.len().min(8);
+                let mut tab_ap = 0u16;
+                for si in 0..tab_cards.len() {
+                    if let Some(&c) = slot_costs.get(si) {
+                        tab_ap += c as u16;
                     }
-                    self.draw_unit_card(
-                        sr,
-                        UnitCardVisual {
-                            unit_type: card.unit_type,
-                            vet: card.vet,
-                            transport_type: card.transport_type,
-                            avail_rem: card.availability(),
-                            avail_max: card.availability(),
-                            show_ratio: false,
-                            deploy_cost: card.deploy_cost(),
-                            selected: is_sel,
-                            hovered: is_hov,
-                            disabled: false,
-                            compact: true,
-                            badge_right: None,
-                            hotkey_idx: None,
-                            team: 0,
-                        },
-                    );
-                } else if s_idx == tab_cards.len() {
-                    // Next Open Add-Card Slot: [+ X AP]
-                    let can_afford = used_ap.saturating_add(ap_cost) <= MAX_DECK_AP && card_cnt < MAX_DECK_CARDS;
-                    let is_hov = !picker_open && sr.contains(mx, my);
-                    let bg = if !can_afford {
-                        0x140b0e
-                    } else if is_hov {
-                        0x102b38
+                }
+
+                // Tab Header Column
+                let th = al.tab_hdr_rects[t];
+                let th_hov = !picker_open && th.contains(mx, my) && tab_cards.len() < max_slots;
+                self.fill_rect(th.x, th.y, th.w, th.h, if th_hov { 0x13263a } else { 0x0d1524 });
+                self.stroke_rect(th.x, th.y, th.w, th.h, if th_hov { meta.primary_rgb } else { 0x25354e });
+                self.fill_rect(th.x + 1, th.y + 1, 3, th.h - 2, meta.primary_rgb);
+                draw_text_centered(&mut self.fb, fw, fh, th.x + th.w / 2 + 1, th.y + 12, TAB_NAMES[t], 0xffffff, 1);
+                draw_text_centered(
+                    &mut self.fb,
+                    fw,
+                    fh,
+                    th.x + th.w / 2 + 1,
+                    th.y + 32,
+                    &format!("{}/{}", tab_cards.len(), max_slots),
+                    if tab_cards.len() == max_slots { 0xfacc15 } else { 0x67e8f9 },
+                    1,
+                );
+                draw_text_centered(
+                    &mut self.fb,
+                    fw,
+                    fh,
+                    th.x + th.w / 2 + 1,
+                    th.y + 50,
+                    &format!("{} AP", tab_ap),
+                    0x94a3b8,
+                    1,
+                );
+
+                // Up to 8 escalating slots across row
+                for s_idx in 0..8 {
+                    let sr = al.slot_rects[t][s_idx];
+                    if s_idx >= max_slots {
+                        self.fill_rect(sr.x, sr.y, sr.w, sr.h, 0x060910);
+                        self.stroke_rect(sr.x, sr.y, sr.w, sr.h, 0x101724);
+                        continue;
+                    }
+                    let ap_cost = slot_costs[s_idx];
+                    if s_idx < tab_cards.len() {
+                        let deck_idx = tab_cards[s_idx];
+                        let card = self.armory.active_deck.cards[deck_idx];
+                        let is_sel = self.armory.selected_card_idx == Some(deck_idx);
+                        let is_hov = !picker_open && sr.contains(mx, my);
+                        if is_hov {
+                            hovered_card = Some((card.unit_type, card.vet, card.transport_type));
+                        }
+                        self.draw_unit_card(
+                            sr,
+                            UnitCardVisual {
+                                unit_type: card.unit_type,
+                                vet: card.vet,
+                                transport_type: card.transport_type,
+                                avail_rem: card.availability(),
+                                avail_max: card.availability(),
+                                show_ratio: false,
+                                deploy_cost: card.deploy_cost(),
+                                selected: is_sel,
+                                hovered: is_hov,
+                                disabled: false,
+                                compact: true,
+                                badge_right: None,
+                                platoon_badge: if (card.platoon as usize) < MAX_PLATOONS { Some(card.platoon) } else { None },
+                                hotkey_idx: None,
+                                team: 0,
+                            },
+                        );
+                    } else if s_idx == tab_cards.len() {
+                        let can_afford = used_ap.saturating_add(ap_cost) <= MAX_DECK_AP && card_cnt < MAX_DECK_CARDS;
+                        let is_hov = !picker_open && sr.contains(mx, my);
+                        let bg = if !can_afford {
+                            0x140b0e
+                        } else if is_hov {
+                            0x102b38
+                        } else {
+                            0x0a1724
+                        };
+                        let bcol = if !can_afford {
+                            0x7f1d1d
+                        } else if is_hov {
+                            0x4ade80
+                        } else {
+                            meta.primary_rgb
+                        };
+                        self.fill_rect(sr.x, sr.y, sr.w, sr.h, bg);
+                        self.stroke_rect(sr.x, sr.y, sr.w, sr.h, bcol);
+                        let cy = sr.y + sr.h / 2;
+                        draw_text_centered(
+                            &mut self.fb,
+                            fw,
+                            fh,
+                            sr.x + sr.w / 2,
+                            cy - 13,
+                            &format!("[+ {} AP]", ap_cost),
+                            if can_afford { if is_hov { 0x4ade80 } else { 0xe2e8f0 } } else { 0xf87171 },
+                            1,
+                        );
+                        draw_text_centered(
+                            &mut self.fb,
+                            fw,
+                            fh,
+                            sr.x + sr.w / 2,
+                            cy + 4,
+                            if can_afford { "ADD CARD" } else { "NO AP" },
+                            if can_afford { 0x67e8f9 } else { 0x991b1b },
+                            1,
+                        );
                     } else {
-                        0x0a1724
-                    };
-                    let bcol = if !can_afford {
-                        0x7f1d1d
-                    } else if is_hov {
-                        0x4ade80
-                    } else {
-                        meta.primary_rgb
-                    };
-                    self.fill_rect(sr.x, sr.y, sr.w, sr.h, bg);
-                    self.stroke_rect(sr.x, sr.y, sr.w, sr.h, bcol);
-                    let cy = sr.y + sr.h / 2;
-                    draw_text_centered(
-                        &mut self.fb,
-                        fw,
-                        fh,
-                        sr.x + sr.w / 2,
-                        cy - 13,
-                        &format!("[+ {} AP]", ap_cost),
-                        if can_afford { if is_hov { 0x4ade80 } else { 0xe2e8f0 } } else { 0xf87171 },
-                        1,
-                    );
-                    draw_text_centered(
-                        &mut self.fb,
-                        fw,
-                        fh,
-                        sr.x + sr.w / 2,
-                        cy + 4,
-                        if can_afford { "ADD CARD" } else { "NO AP" },
-                        if can_afford { 0x67e8f9 } else { 0x991b1b },
-                        1,
-                    );
-                } else {
-                    // Future Locked Escalating Slot Outline
-                    self.fill_rect(sr.x, sr.y, sr.w, sr.h, 0x070b13);
-                    self.stroke_rect(sr.x, sr.y, sr.w, sr.h, 0x162033);
-                    draw_text_centered(
-                        &mut self.fb,
-                        fw,
-                        fh,
-                        sr.x + sr.w / 2,
-                        sr.y + sr.h / 2 - 4,
-                        &format!("{} AP", ap_cost),
-                        0x334155,
-                        1,
-                    );
+                        self.fill_rect(sr.x, sr.y, sr.w, sr.h, 0x070b13);
+                        self.stroke_rect(sr.x, sr.y, sr.w, sr.h, 0x162033);
+                        draw_text_centered(
+                            &mut self.fb,
+                            fw,
+                            fh,
+                            sr.x + sr.w / 2,
+                            sr.y + sr.h / 2 - 4,
+                            &format!("{} AP", ap_cost),
+                            0x334155,
+                            1,
+                        );
+                    }
                 }
             }
         }
@@ -9109,6 +9381,11 @@ impl PixelRenderer {
                     disabled: maxed,
                     compact: false,
                     badge_right: Some((used_cnt, def.max_cards)),
+                    platoon_badge: if is_sel && (self.armory.picker_platoon as usize) < MAX_PLATOONS {
+                        Some(self.armory.picker_platoon)
+                    } else {
+                        None
+                    },
                     hotkey_idx: None,
                     team: 0,
                 },
@@ -9185,11 +9462,26 @@ impl PixelRenderer {
                 fw,
                 fh,
                 span_x + span_w / 2,
-                al.picker_trn_btns[0].y + 9,
+                al.picker_trn_btns[0].y + 8,
                 "ORGANIC CHASSIS (NO TRANSPORT PAIRING REQUIRED)",
                 0x64748b,
                 1,
             );
+        }
+
+        // Platoon / Pre-Assigned Command Group Row (`1..9, 0, -`)
+        draw_text(&mut self.fb, fw, fh, pr.x + 14, al.picker_plt_btns[0].y + 7, "PLATOON:", 0x38bdf8, 1);
+        for p in 0..11usize {
+            let pr_b = al.picker_plt_btns[p];
+            let pid = if p < MAX_PLATOONS { p as u8 } else { NO_PLATOON };
+            let active = self.armory.picker_platoon == pid;
+            let hov = pr_b.contains(mx, my);
+            let bg = if active { 0x262009 } else if hov { 0x162234 } else { 0x0d1524 };
+            let bcol = if active { 0xfacc15 } else if hov { 0x67e8f9 } else { 0x283852 };
+            let fg = if active { 0xfacc15 } else { 0xdce6f2 };
+            self.fill_rect(pr_b.x, pr_b.y, pr_b.w, pr_b.h, bg);
+            self.stroke_rect(pr_b.x, pr_b.y, pr_b.w, pr_b.h, bcol);
+            draw_text_centered(&mut self.fb, fw, fh, pr_b.x + pr_b.w / 2, pr_b.y + 7, platoon_key_label(pid), fg, 1);
         }
 
         // Bottom Summary + [+ ADD CARD (+X AP)] CTA
@@ -9622,7 +9914,27 @@ impl PixelRenderer {
                     } else {
                         format!("V{} --", v)
                     };
-                    draw_text_centered(&mut self.fb, fw, fh, vr.x + vr.w / 2, vr.y + 8, &lbl, if !enabled { 0x475569 } else if active { 0xfacc15 } else { 0xe2e8f0 }, 1);
+                    draw_text_centered(&mut self.fb, fw, fh, vr.x + vr.w / 2, vr.y + 7, &lbl, if !enabled { 0x475569 } else if active { 0xfacc15 } else { 0xe2e8f0 }, 1);
+                }
+
+                // Inline Regiment Platoon / Command Group Assignment (`1..9, 0, -`)
+                let plt_hdr_y = al.sidebar_plt_btns[0].y - 11;
+                let plt_lbl = if (card.platoon as usize) < MAX_PLATOONS {
+                    format!("PLATOON [{}]: {}", platoon_key_label(card.platoon), self.armory.active_deck.platoons[card.platoon as usize].name)
+                } else {
+                    "PLATOON: UNASSIGNED (CLICK 1-0)".to_string()
+                };
+                draw_text(&mut self.fb, fw, fh, tx, plt_hdr_y, clip_str(&plt_lbl, (tw / 6) as usize), 0x38bdf8, 1);
+                for p in 0..11usize {
+                    let pb = al.sidebar_plt_btns[p];
+                    let pid = if p < MAX_PLATOONS { p as u8 } else { NO_PLATOON };
+                    let active = card.platoon == pid;
+                    let hov = pb.contains(mx, my);
+                    let bg = if active { 0x28210a } else if hov { 0x162234 } else { 0x0d1524 };
+                    let bcol = if active { 0xfacc15 } else if hov { 0x67e8f9 } else { 0x283852 };
+                    self.fill_rect(pb.x, pb.y, pb.w, pb.h, bg);
+                    self.stroke_rect(pb.x, pb.y, pb.w, pb.h, bcol);
+                    draw_text_centered(&mut self.fb, fw, fh, pb.x + pb.w / 2, pb.y + 6, platoon_key_label(pid), if active { 0xfacc15 } else { 0xcbd5e1 }, 1);
                 }
 
                 // Inline Transport pairing buttons
@@ -9721,6 +10033,8 @@ impl PixelRenderer {
             if al.btn_save.contains(fx, fy) { return ArmoryAction::SaveArmy; }
             if al.btn_clone.contains(fx, fy) { return ArmoryAction::CloneArmy; }
             if al.btn_del.contains(fx, fy) { return ArmoryAction::DeleteArmy; }
+            if al.btn_view_tabs.contains(fx, fy) { return ArmoryAction::SetViewPlatoon(false); }
+            if al.btn_view_platoons.contains(fx, fy) { return ArmoryAction::SetViewPlatoon(true); }
             if al.btn_launch_deck.contains(fx, fy) { return ArmoryAction::LaunchWithDeck; }
         }
 
@@ -9749,6 +10063,12 @@ impl PixelRenderer {
                     return ArmoryAction::None;
                 }
             }
+            for (p, pb) in al.picker_plt_btns.iter().enumerate() {
+                if pb.contains(fx, fy) {
+                    let pid = if p < MAX_PLATOONS { p as u8 } else { NO_PLATOON };
+                    return ArmoryAction::PickerSetPlatoon(pid);
+                }
+            }
             if al.picker_add_btn.contains(fx, fy) {
                 return ArmoryAction::PickerAddCard;
             }
@@ -9758,24 +10078,62 @@ impl PixelRenderer {
             return ArmoryAction::None;
         }
 
-        // 3. 7-Tab Escalating-Slot Card Matrix
+        // 3. Matrix Hit-Test (Regiment Platoon View OR Classic 7-Tab AP Matrix)
         let meta = &FACTION_META[fac as usize];
-        for t in 0..NUM_TABS {
-            let tab_cards = self.armory.active_deck.tab_card_indices(t as u8);
-            let max_slots = meta.slot_costs[t].len().min(8);
-            if !right_click && al.tab_hdr_rects[t].contains(fx, fy) && tab_cards.len() < max_slots {
-                return ArmoryAction::OpenPicker(t as u8);
-            }
-            for s_idx in 0..max_slots {
-                if al.slot_rects[t][s_idx].contains(fx, fy) {
-                    if s_idx < tab_cards.len() {
-                        return if right_click {
-                            ArmoryAction::RemoveDeckCard(tab_cards[s_idx])
-                        } else {
-                            ArmoryAction::SelectDeckCard(tab_cards[s_idx])
-                        };
-                    } else if s_idx == tab_cards.len() && !right_click {
+        if self.armory.platoon_view {
+            if !right_click {
+                for (t, br) in al.plt_add_tab_btns.iter().enumerate() {
+                    if br.contains(fx, fy) {
                         return ArmoryAction::OpenPicker(t as u8);
+                    }
+                }
+                if al.btn_plt_page.contains(fx, fy) {
+                    return ArmoryAction::TogglePlatoonPage;
+                }
+            }
+            for row in 0..7usize {
+                let plt_opt: Option<u8> = if self.armory.platoon_page == 0 {
+                    Some(row as u8)
+                } else if row < 3 {
+                    Some((7 + row) as u8)
+                } else if row == 3 {
+                    Some(NO_PLATOON)
+                } else {
+                    None
+                };
+                let Some(plt_id) = plt_opt else { continue };
+                if !right_click && plt_id != NO_PLATOON && al.plt_form_btns[row].contains(fx, fy) {
+                    return ArmoryAction::CyclePlatoonFormation(plt_id);
+                }
+                let p_cards = self.armory.active_deck.platoon_card_indices(plt_id);
+                for (col, &deck_idx) in p_cards.iter().take(7).enumerate() {
+                    if al.plt_card_rects[row][col].contains(fx, fy) {
+                        return if right_click {
+                            ArmoryAction::RemoveDeckCard(deck_idx)
+                        } else {
+                            ArmoryAction::SelectDeckCard(deck_idx)
+                        };
+                    }
+                }
+            }
+        } else {
+            for t in 0..NUM_TABS {
+                let tab_cards = self.armory.active_deck.tab_card_indices(t as u8);
+                let max_slots = meta.slot_costs[t].len().min(8);
+                if !right_click && al.tab_hdr_rects[t].contains(fx, fy) && tab_cards.len() < max_slots {
+                    return ArmoryAction::OpenPicker(t as u8);
+                }
+                for s_idx in 0..max_slots {
+                    if al.slot_rects[t][s_idx].contains(fx, fy) {
+                        if s_idx < tab_cards.len() {
+                            return if right_click {
+                                ArmoryAction::RemoveDeckCard(tab_cards[s_idx])
+                            } else {
+                                ArmoryAction::SelectDeckCard(tab_cards[s_idx])
+                            };
+                        } else if s_idx == tab_cards.len() && !right_click {
+                            return ArmoryAction::OpenPicker(t as u8);
+                        }
                     }
                 }
             }
@@ -9796,6 +10154,12 @@ impl PixelRenderer {
                 for (v, vb) in al.sidebar_vet_btns.iter().enumerate() {
                     if vb.contains(fx, fy) {
                         return ArmoryAction::SetSelectedVet(v as u8);
+                    }
+                }
+                for (p, pb) in al.sidebar_plt_btns.iter().enumerate() {
+                    if pb.contains(fx, fy) {
+                        let pid = if p < MAX_PLATOONS { p as u8 } else { NO_PLATOON };
+                        return ArmoryAction::SetSelectedPlatoon(pid);
                     }
                 }
                 let transports = faction_transports(fac);
@@ -9967,7 +10331,7 @@ impl PixelRenderer {
                 if let Some(sel) = self.armory.selected_card_idx
                     && let Some(&c) = self.armory.active_deck.cards.get(sel)
                 {
-                    match self.armory.active_deck.add_card(c.unit_type, c.vet, c.transport_type) {
+                    match self.armory.active_deck.add_card_to_platoon(c.unit_type, c.vet, c.transport_type, c.platoon) {
                         Ok(()) => {
                             let new_i = self.armory.active_deck.cards.len() - 1;
                             self.armory.selected_card_idx = Some(new_i);
@@ -10036,11 +10400,64 @@ impl PixelRenderer {
                 }
                 None
             }
+            ArmoryAction::PickerSetPlatoon(plt) => {
+                self.armory.picker_platoon = if (plt as usize) < MAX_PLATOONS { plt } else { NO_PLATOON };
+                None
+            }
+            ArmoryAction::SetViewPlatoon(v) => {
+                self.armory.platoon_view = v;
+                None
+            }
+            ArmoryAction::TogglePlatoonPage => {
+                self.armory.platoon_page = if self.armory.platoon_page == 0 { 1 } else { 0 };
+                None
+            }
+            ArmoryAction::CyclePlatoonFormation(plt) => {
+                if (plt as usize) < MAX_PLATOONS {
+                    self.armory.active_deck.cycle_platoon_formation(plt);
+                    self.armory.sync_active_back_to_list();
+                    let p = &self.armory.active_deck.platoons[plt as usize];
+                    self.armory.status_msg = format!(
+                        "PLATOON [{}] {} -> FORM: {}",
+                        platoon_key_label(plt),
+                        p.name,
+                        formation_label(p.formation)
+                    );
+                    self.armory.status_col = 0x4ade80;
+                    return Some(self.armory.status_msg.clone());
+                }
+                None
+            }
+            ArmoryAction::SetSelectedPlatoon(plt) => {
+                let ut_opt = self.armory.selected_card_idx.and_then(|sel| {
+                    let c = self.armory.active_deck.cards.get_mut(sel)?;
+                    let clean_p = if (plt as usize) < MAX_PLATOONS { plt } else { NO_PLATOON };
+                    c.platoon = clean_p;
+                    Some((c.unit_type, clean_p))
+                });
+                if let Some((ut, clean_p)) = ut_opt {
+                    self.armory.sync_active_back_to_list();
+                    self.armory.status_msg = if clean_p != NO_PLATOON {
+                        format!(
+                            "ASSIGNED {} TO PLATOON [{}] {}",
+                            UNIT_DEFS[ut as usize].code,
+                            platoon_key_label(clean_p),
+                            self.armory.active_deck.platoons[clean_p as usize].name
+                        )
+                    } else {
+                        format!("UNASSIGNED {} FROM PLATOON", UNIT_DEFS[ut as usize].code)
+                    };
+                    self.armory.status_col = 0x38bdf8;
+                    return Some(self.armory.status_msg.clone());
+                }
+                None
+            }
             ArmoryAction::PickerAddCard => {
                 let ut = self.armory.picker_unit;
                 let vet = self.armory.picker_vet;
                 let trn = self.armory.picker_transport;
-                match self.armory.active_deck.add_card(ut, vet, trn) {
+                let plt = self.armory.picker_platoon;
+                match self.armory.active_deck.add_card_to_platoon(ut, vet, trn, plt) {
                     Ok(()) => {
                         let new_idx = self.armory.active_deck.cards.len() - 1;
                         self.armory.selected_card_idx = Some(new_idx);
@@ -10048,8 +10465,9 @@ impl PixelRenderer {
                         self.armory.picker_tab = None;
                         self.armory.sync_active_back_to_list();
                         self.armory.status_msg = format!(
-                            "ADDED {} (AP: {}/{})",
+                            "ADDED {} -> PLT [{}] (AP: {}/{})",
                             UNIT_DEFS[ut as usize].name,
+                            platoon_key_label(plt),
                             self.armory.active_deck.used_ap(),
                             MAX_DECK_AP
                         );

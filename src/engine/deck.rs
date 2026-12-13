@@ -21,16 +21,136 @@ use crate::engine::factions::{
 };
 use crate::engine::types::*;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlatoonDef {
+    pub name: String,
+    pub formation: u8, // FORM_PRESERVE / FORM_LINE / FORM_WEDGE / FORM_COLUMN / FORM_SPREAD
+}
+
+impl PlatoonDef {
+    pub fn new(name: impl Into<String>, formation: u8) -> Self {
+        Self { name: name.into(), formation }
+    }
+}
+
+/// Curated faction-authentic 10-Platoon Regiment templates (`0..9` -> hotkeys `1..9, 0`).
+pub fn default_platoons_for(faction: u8) -> [PlatoonDef; MAX_PLATOONS] {
+    let specs: [(&str, u8); MAX_PLATOONS] = match faction % (NUM_LAUNCH_FACTIONS as u8) {
+        FACTION_FERRUM => [
+            ("1ST SHOCK ARMOR", FORM_WEDGE),
+            ("2ND SWARM COY", FORM_LINE),
+            ("3RD SIEGE BREACH", FORM_WEDGE),
+            ("4TH TANK GUARD", FORM_LINE),
+            ("5TH RECON SCREEN", FORM_SPREAD),
+            ("6TH IRON ARTY HQ", FORM_SPREAD),
+            ("7TH AIR DEF & HQ", FORM_WEDGE),
+            ("RESERVE PLT 8", FORM_LINE),
+            ("RESERVE PLT 9", FORM_WEDGE),
+            ("RESERVE PLT 0", FORM_PRESERVE),
+        ],
+        FACTION_CHIMERA => [
+            ("1ST KILLER CELL", FORM_WEDGE),
+            ("2ND TERROR CELL", FORM_LINE),
+            ("3RD PHANTOM CELL", FORM_SPREAD),
+            ("4TH AMBUSH & EW", FORM_LINE),
+            ("5TH SHADOW RECON", FORM_SPREAD),
+            ("6TH TOXIN & HQ", FORM_SPREAD),
+            ("7TH APEX AIR", FORM_WEDGE),
+            ("RESERVE PLT 8", FORM_LINE),
+            ("RESERVE PLT 9", FORM_WEDGE),
+            ("RESERVE PLT 0", FORM_PRESERVE),
+        ],
+        _ => [
+            ("1ST ARMOR COY", FORM_WEDGE),
+            ("2ND MECH INF COY", FORM_LINE),
+            ("3RD CAVALRY PLT", FORM_WEDGE),
+            ("4TH STRONGPOINT", FORM_LINE),
+            ("5TH RECON & SOF", FORM_SPREAD),
+            ("6TH ARTY & HQ", FORM_SPREAD),
+            ("7TH AIR & SAM", FORM_WEDGE),
+            ("RESERVE PLT 8", FORM_LINE),
+            ("RESERVE PLT 9", FORM_WEDGE),
+            ("RESERVE PLT 0", FORM_PRESERVE),
+        ],
+    };
+    std::array::from_fn(|i| PlatoonDef::new(specs[i].0, specs[i].1))
+}
+
+/// Smart default Regiment Platoon assignment (`0..6`) for any unit type based on combined-arms role.
+pub fn default_platoon_for_unit(unit_type: u8) -> u8 {
+    if (unit_type as usize) >= NUM_UNIT_TYPES {
+        return 0;
+    }
+    let d = &UNIT_DEFS[unit_type as usize];
+    match d.tab {
+        TAB_ARM => {
+            if d.speed_fp >= 700 || (d.traits & TRAIT_AMPHIBIOUS) != 0 || d.dmg_family == DMG_THERMOBARIC {
+                2 // [3] Fast Cavalry / Siege Breach / Flank Armor
+            } else if d.range_px >= 340 && d.front_armor <= 10 {
+                3 // [4] Long-Range Tank Destroyer Overwatch
+            } else {
+                0 // [1] Heavy Breakthrough Armor / Shock / Killer Cell
+            }
+        }
+        TAB_INF => {
+            if d.range_px >= 320 || d.dmg_family == DMG_HEAT_AT || d.code == "HMG" {
+                3 // [4] Strongpoint / AT Ambush
+            } else if matches!(d.special, SpecialKind::Jetpack | SpecialKind::Phase)
+                || d.dmg_family == DMG_THERMOBARIC
+            {
+                2 // [3] Cavalry / Siege Breach / Phantom Strike
+            } else {
+                1 // [2] Core Mechanized Infantry / Swarm / Terror Coy
+            }
+        }
+        TAB_REC => 4, // [5] Forward Recon & SOF / Screen / Shadow Recon
+        TAB_ART => 5, // [6] Artillery Battery & HQ
+        TAB_AA => {
+            if d.is_jammer {
+                3 // [4] Strongpoint / Ambush & EW
+            } else if d.range_px >= 360 {
+                6 // [7] Long-Range SAM & Air Defense
+            } else {
+                0 // [1] Mobile Flak/Laser AA escorting 1st Armor!
+            }
+        }
+        TAB_VTL => 6, // [7] Air & SEAD Wing
+        TAB_LOG => {
+            if d.is_command && d.front_armor >= 8 {
+                0 // [1] Armored Command Unit leading 1st Armor!
+            } else if d.is_command {
+                1 // [2] Frontline Mechanized Command Unit!
+            } else if (d.traits & TRAIT_SALVAGE) != 0 {
+                0 // [1] Salvage Crane backing 1st Shock Armor!
+            } else {
+                5 // [6] Logistics & Artillery Supply Train!
+            }
+        }
+        _ => 0,
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DeckCard {
     pub unit_type: u8,
     pub vet: u8,            // 0..=3
     pub transport_type: u8, // NO_TRANSPORT (255) or faction transport unit_type
+    pub platoon: u8,        // 0..=9 (mapped to hotkeys 1..9, 0) or NO_PLATOON (255)
 }
 
 impl DeckCard {
     pub fn new(unit_type: u8, vet: u8, transport_type: u8) -> Self {
-        Self { unit_type, vet: vet.min(3), transport_type }
+        Self {
+            unit_type,
+            vet: vet.min(3),
+            transport_type,
+            platoon: default_platoon_for_unit(unit_type),
+        }
+    }
+
+    pub fn with_platoon(unit_type: u8, vet: u8, transport_type: u8, platoon: u8) -> Self {
+        let plt = if (platoon as usize) < MAX_PLATOONS { platoon } else { NO_PLATOON };
+        Self { unit_type, vet: vet.min(3), transport_type, platoon: plt }
     }
 
     /// Total deployable units granted by this card at its selected veterancy.
@@ -68,15 +188,58 @@ pub struct ArmyDeck {
     pub name: String,
     pub faction: u8,
     pub cards: Vec<DeckCard>,
+    pub platoons: [PlatoonDef; MAX_PLATOONS],
 }
 
 impl ArmyDeck {
     pub fn new(name: impl Into<String>, faction: u8) -> Self {
+        let fac = faction.min((NUM_LAUNCH_FACTIONS - 1) as u8);
         Self {
             name: name.into(),
-            faction: faction.min((NUM_LAUNCH_FACTIONS - 1) as u8),
+            faction: fac,
             cards: Vec::with_capacity(MAX_DECK_CARDS),
+            platoons: default_platoons_for(fac),
         }
+    }
+
+    /// All card indices assigned to Regiment Platoon `platoon` (`0..9` or `NO_PLATOON`).
+    pub fn platoon_card_indices(&self, platoon: u8) -> Vec<usize> {
+        self.cards
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.platoon == platoon)
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    /// Total deploy REQ cost to call 1 unit from every card assigned to `platoon`.
+    pub fn platoon_wave_cost(&self, platoon: u8) -> i32 {
+        self.cards
+            .iter()
+            .filter(|c| c.platoon == platoon)
+            .map(|c| c.deploy_cost())
+            .sum()
+    }
+
+    /// Total deployable units summed across all cards assigned to `platoon`.
+    pub fn platoon_total_units(&self, platoon: u8) -> u32 {
+        self.cards
+            .iter()
+            .filter(|c| c.platoon == platoon)
+            .map(|c| c.availability() as u32)
+            .sum()
+    }
+
+    /// Cycle Platoon `p`'s default formation (`KEEP -> LINE -> WEDGE -> COLUMN -> SPREAD`).
+    pub fn cycle_platoon_formation(&mut self, platoon: u8) {
+        let p = (platoon as usize).min(MAX_PLATOONS - 1);
+        self.platoons[p].formation = match self.platoons[p].formation {
+            FORM_PRESERVE => FORM_LINE,
+            FORM_LINE => FORM_WEDGE,
+            FORM_WEDGE => FORM_COLUMN,
+            FORM_COLUMN => FORM_SPREAD,
+            _ => FORM_PRESERVE,
+        };
     }
 
     /// All card indices belonging to a given WARNO tab (`0..7`).
@@ -198,6 +361,18 @@ impl ArmyDeck {
         Ok(())
     }
 
+    pub fn add_card_to_platoon(
+        &mut self,
+        unit_type: u8,
+        vet: u8,
+        transport_type: u8,
+        platoon: u8,
+    ) -> Result<(), &'static str> {
+        self.can_add_card(unit_type, vet, transport_type)?;
+        self.cards.push(DeckCard::with_platoon(unit_type, vet, transport_type, platoon));
+        Ok(())
+    }
+
     pub fn remove_card(&mut self, idx: usize) -> bool {
         if idx < self.cards.len() {
             self.cards.remove(idx);
@@ -250,139 +425,154 @@ impl ArmyDeck {
         Ok(())
     }
 
-    /// Curated, balanced, battle-ready 48-50 AP Starter Battlegroups for all 3 Launch Factions!
+    /// Curated, balanced, battle-ready 48-50 AP Combined-Arms Starter Regiments for all 3 Launch Factions!
+    /// Every starter army is hand-arranged into 7 tactical Combined-Arms Platoons (`[1]..[7]`, hotkeys `1..7`)
+    /// with 13 reserve call-in Command Units (2x Light CV + 1x Heavy Armored CV) distributed across HQ & Assault Platoons!
     pub fn starter_deck(faction: u8) -> Self {
         let mut d = match faction % (NUM_LAUNCH_FACTIONS as u8) {
             FACTION_AEGIS => {
-                let mut deck = ArmyDeck::new("PAX-0 TASK FORCE", FACTION_AEGIS);
-                let picks: [(u8, u8, u8); 28] = [
-                    // LOG (4 slots: 1+1+2+3 = 7 AP)
-                    (8, 1, NO_TRANSPORT),  // Praetor CMD CV x3
-                    (11, 1, NO_TRANSPORT), // Warden Armored CMD Mech x2
-                    (9, 0, NO_TRANSPORT),  // Mule-6 Supply x4
-                    (12, 0, NO_TRANSPORT), // Aegis Heavy Hauler x2
+                let mut deck = ArmyDeck::new("PAX-0 REGIMENT", FACTION_AEGIS);
+                // Tuple: (unit_type, vet, transport_type, platoon_idx 0..6)
+                // Platoons: 0=1ST ARMOR COY, 1=2ND MECH INF COY, 2=3RD CAVALRY PLT,
+                //           3=4TH STRONGPOINT, 4=5TH RECON & SOF, 5=6TH ARTY & HQ, 6=7TH AIR & SAM
+                let picks: [(u8, u8, u8, u8); 29] = [
+                    // LOG (5 slots: 1+1+2+2+3 = 9 AP, 13 Reserve CVs!)
+                    (8, 1, NO_TRANSPORT, 1),  // [2] Praetor CMD CV x5 -> 2nd Mech Inf Coy HQ
+                    (11, 1, NO_TRANSPORT, 0), // [1] Warden Armored CMD Mech x3 -> 1st Armor Coy HQ
+                    (9, 0, NO_TRANSPORT, 0),  // [1] Mule-6 Supply x4 -> 1st Armor Field Supply
+                    (12, 0, NO_TRANSPORT, 5), // [6] Aegis Heavy Hauler x2 -> 6th Arty Battery Depot
                     // INF (7 slots: 1+1+1+2+2+3+3 = 13 AP)
-                    (13, 1, 10),           // Peacekeeper Line + Bulwark APC x6
-                    (0, 1, 10),            // Enforcer Breachers + Bulwark APC x6
-                    (0, 1, 6),             // Enforcer Breachers + Razorback IFV x6
-                    (14, 1, NO_TRANSPORT), // Sentinel Heavy ATGM x4
-                    (15, 1, NO_TRANSPORT), // Arbiter Rotary MG x4
-                    (1, 1, NO_TRANSPORT),  // Seraph Jumpers x5
-                    (2, 2, NO_TRANSPORT),  // Null-Sec Phase x4
+                    (13, 1, 10, 1),           // [2] Peacekeeper Line + Bulwark APC x6
+                    (0, 1, 10, 1),            // [2] Enforcer Breachers + Bulwark APC x6
+                    (0, 1, 6, 1),             // [2] Enforcer Breachers + Razorback IFV x6
+                    (14, 1, NO_TRANSPORT, 3), // [4] Sentinel Heavy ATGM x4
+                    (15, 1, NO_TRANSPORT, 3), // [4] Arbiter Rotary MG x4
+                    (1, 1, NO_TRANSPORT, 2),  // [3] Seraph Jumpers x5
+                    (2, 2, NO_TRANSPORT, 2),  // [3] Null-Sec Phase x4
                     // REC (4 slots: 1+1+2+2 = 6 AP)
-                    (4, 1, NO_TRANSPORT),  // Kestrel Recon UAV x3
-                    (3, 1, NO_TRANSPORT),  // Eidolon Snipers x4
-                    (17, 1, NO_TRANSPORT), // Argus GSR Scout Car x3
-                    (18, 2, NO_TRANSPORT), // Specter Commandos x4
+                    (4, 1, NO_TRANSPORT, 4),  // [5] Kestrel Recon UAV x3
+                    (3, 1, NO_TRANSPORT, 4),  // [5] Eidolon Snipers x4
+                    (17, 1, NO_TRANSPORT, 2), // [3] Argus GSR Scout Car x3 -> Cavalry Flank Eyes
+                    (18, 2, NO_TRANSPORT, 4), // [5] Specter Commandos x4
                     // ARM (5 slots: 1+1+2+2+3 = 9 AP)
-                    (7, 1, NO_TRANSPORT),  // Vanguard Strider x3
-                    (19, 1, NO_TRANSPORT), // Paladin Heavy Rail-Tank x3
-                    (20, 1, NO_TRANSPORT), // Lancer Hover-Tank x4
-                    (21, 1, NO_TRANSPORT), // Bastion Urban Siege-Mech x3
-                    (22, 1, NO_TRANSPORT), // Javelin Rail-TD x4
+                    (7, 1, NO_TRANSPORT, 0),  // [1] Vanguard Strider x3
+                    (19, 1, NO_TRANSPORT, 0), // [1] Paladin Heavy Rail-Tank x3
+                    (20, 1, NO_TRANSPORT, 2), // [3] Lancer Hover-Tank x4 -> Cavalry Flank Armor
+                    (21, 1, NO_TRANSPORT, 1), // [2] Bastion Urban Siege-Mech x3 -> Urban Mech Inf Support
+                    (22, 1, NO_TRANSPORT, 3), // [4] Javelin Rail-TD x4 -> Strongpoint Overwatch
                     // ART (3 slots: 1+2+2 = 5 AP)
-                    (23, 0, NO_TRANSPORT), // Whisper 81mm Mortar x3
-                    (24, 0, NO_TRANSPORT), // Verdict 155mm SPH x2
-                    (25, 0, NO_TRANSPORT), // Shroud Smoke Projector x3
+                    (23, 0, NO_TRANSPORT, 5), // [6] Whisper 81mm Mortar x3
+                    (24, 0, NO_TRANSPORT, 5), // [6] Verdict 155mm SPH x2
+                    (25, 0, NO_TRANSPORT, 5), // [6] Shroud Smoke Projector x3
                     // AA/EW (3 slots: 1+1+2 = 4 AP)
-                    (27, 1, NO_TRANSPORT), // Halcyon 35mm Radar Flak x3
-                    (28, 1, NO_TRANSPORT), // Aegis-SAM Optical x2
-                    (5, 1, NO_TRANSPORT),  // Siren EW Jammer x3
-                    // VTL (2 slots: 1+2 = 3 AP) -> Total = 47 AP! +1 more INF/REC/ART -> 49 AP
-                    (29, 1, NO_TRANSPORT), // Valkyrie Gunship x2
-                    (30, 1, NO_TRANSPORT), // Peregrine SEAD Drone x2
+                    (27, 1, NO_TRANSPORT, 0), // [1] Halcyon 35mm Radar Flak x3 -> 1st Armor Mobile AA
+                    (28, 1, NO_TRANSPORT, 6), // [7] Aegis-SAM Optical x2 -> 7th Air & SAM Umbrella
+                    (5, 1, NO_TRANSPORT, 3),  // [4] Siren EW Jammer x3 -> Strongpoint EW Screen
+                    // VTL (2 slots: 1+2 = 3 AP)
+                    (29, 1, NO_TRANSPORT, 6), // [7] Valkyrie Gunship x2
+                    (30, 1, NO_TRANSPORT, 6), // [7] Peregrine SEAD Drone x2
+                    // 5th LOG slot: Reserve HQ CV -> Total 48/50 AP, 13 Reserve CVs!
+                    (8, 1, NO_TRANSPORT, 5),  // [6] 2nd Praetor CMD CV x5 -> 6th Arty & Reserve HQ
                 ];
-                for (ut, vet, trn) in picks {
-                    let _ = deck.add_card(ut, vet, trn);
+                for (ut, vet, trn, plt) in picks {
+                    let _ = deck.add_card_to_platoon(ut, vet, trn, plt);
                 }
                 deck
             }
             FACTION_FERRUM => {
-                let mut deck = ArmyDeck::new("FOUNDRY 79TH SPEARHEAD", FACTION_FERRUM);
-                let picks: [(u8, u8, u8); 29] = [
-                    // LOG (4 slots: 1+1+1+2 = 5 AP)
-                    (31, 1, NO_TRANSPORT), // Foreman CMD Track x3
-                    (32, 1, NO_TRANSPORT), // Foundry CMD Tank x2
-                    (33, 0, NO_TRANSPORT), // Hopper Supply Rig x5
-                    (34, 0, NO_TRANSPORT), // Reclaimer Salvage Crane x3
-                    // INF (7 slots: 1+1+1+1+2+2+2 = 10 AP)
-                    (35, 0, 42),           // Rivet-Husk Swarm + Box-Hauler APC x12
-                    (35, 0, NO_TRANSPORT), // Rivet-Husk Swarm (Foot) x12
-                    (36, 1, 42),           // Overseer MP-Node + Box-Hauler APC x4
-                    (37, 1, 43),           // Slag-Cutters + Boar-2 IFV x6
-                    (38, 1, 44),           // Furnace Thermobaric + Mole Drill-APC x4
-                    (39, 0, NO_TRANSPORT), // Hammer AT-Crew x7
-                    (40, 1, 43),           // Piston Exosuits + Boar-2 IFV x4
+                let mut deck = ArmyDeck::new("79TH FOUNDRY REGT", FACTION_FERRUM);
+                // Platoons: 0=1ST SHOCK ARMOR, 1=2ND SWARM COY, 2=3RD SIEGE BREACH,
+                //           3=4TH TANK GUARD, 4=5TH RECON SCREEN, 5=6TH IRON ARTY HQ, 6=7TH AIR DEF CAS
+                let picks: [(u8, u8, u8, u8); 29] = [
+                    // LOG (5 slots: 1+1+1+2+3 = 8 AP, 13 Reserve CVs!)
+                    (31, 1, NO_TRANSPORT, 1), // [2] Foreman CMD Track x5 -> 2nd Swarm Coy HQ
+                    (32, 1, NO_TRANSPORT, 0), // [1] Foundry CMD Tank x3 -> 1st Shock Armor HQ
+                    (33, 0, NO_TRANSPORT, 5), // [6] Hopper Supply Rig x5 -> 6th Iron Arty Reload Rig
+                    (34, 0, NO_TRANSPORT, 0), // [1] Reclaimer Salvage Crane x3 -> 1st Shock Wreck Salvage
+                    // INF (7 slots: 1+1+1+2+2+3+3 = 13 AP)
+                    (35, 0, 42, 1),           // [2] Rivet-Husk Swarm + Box-Hauler APC
+                    (35, 0, NO_TRANSPORT, 1), // [2] Rivet-Husk Swarm (Foot)
+                    (36, 1, 42, 1),           // [2] Overseer MP-Node + Box-Hauler APC
+                    (37, 1, 43, 1),           // [2] Slag-Cutters + Boar-2 IFV
+                    (38, 1, 44, 2),           // [3] Furnace Thermobaric + Mole Drill-APC
+                    (39, 0, NO_TRANSPORT, 3), // [4] Hammer AT-Crew -> 4th Tank Guard AT Wall
+                    (40, 1, 43, 2),           // [3] Piston Exosuits + Boar-2 IFV
                     // REC (3 slots: 1+2+3 = 6 AP)
-                    (45, 0, NO_TRANSPORT), // Moth Survey Drone x6
-                    (46, 0, NO_TRANSPORT), // Bore-Sight Spotter x5
-                    (47, 0, NO_TRANSPORT), // Jackal Scout Car x5
-                    // ARM (6 slots: 1+1+1+2+2+3 = 10 AP)
-                    (49, 0, NO_TRANSPORT), // Crusher-72 MBT x7
-                    (49, 1, NO_TRANSPORT), // Crusher-72 MBT (Hardened) x5
-                    (50, 1, NO_TRANSPORT), // Moloch-80U ERA x3
-                    (51, 1, NO_TRANSPORT), // Goliath Quad Siege Walker x2
-                    (52, 1, NO_TRANSPORT), // Kiln Flame-Tank x3
-                    (53, 1, NO_TRANSPORT), // Anvil Casemate TD x3
+                    (45, 0, NO_TRANSPORT, 4), // [5] Moth Survey Drone
+                    (46, 0, NO_TRANSPORT, 4), // [5] Bore-Sight Spotter
+                    (47, 0, NO_TRANSPORT, 4), // [5] Jackal Scout Car
+                    // ARM (6 slots: 1+1+2+2+3+3 = 12 AP)
+                    (49, 0, NO_TRANSPORT, 3), // [4] Crusher-72 MBT (Mass Echelon) -> 4th Tank Guard
+                    (49, 1, NO_TRANSPORT, 0), // [1] Crusher-72 MBT (Hardened) -> 1st Shock Armor
+                    (50, 1, NO_TRANSPORT, 0), // [1] Moloch-80U ERA -> 1st Shock Armor Lead
+                    (51, 1, NO_TRANSPORT, 2), // [3] Goliath Quad Siege Walker -> 3rd Siege Breach
+                    (52, 1, NO_TRANSPORT, 2), // [3] Kiln Flame-Tank -> 3rd Siege Breach
+                    (53, 1, NO_TRANSPORT, 3), // [4] Anvil Casemate TD -> 4th Tank Guard
                     // ART (4 slots: 1+1+2+2 = 6 AP)
-                    (54, 0, NO_TRANSPORT), // Sledge 120mm Mortar x3
-                    (55, 0, NO_TRANSPORT), // Vulcan 152mm SPH x2
-                    (56, 0, NO_TRANSPORT), // Brimstone 220mm MLRS x2
-                    (57, 0, NO_TRANSPORT), // Smelter TOS Thermobaric x2
-                    // AA/EW (4 slots: 1+1+2+3 = 7 AP)
-                    (58, 0, NO_TRANSPORT), // Shredder Quad-23 Flak x5
-                    (59, 1, NO_TRANSPORT), // Pike Radar SAM x2
-                    (60, 0, NO_TRANSPORT), // Static-Mill Jammer x3
-                    (58, 1, NO_TRANSPORT), // Shredder Quad-23 (2nd card) x3
-                    // VTL (1 slot: 2 AP) -> Total = 46 AP!
-                    (61, 1, NO_TRANSPORT), // Wasp Assault Gunship x2
+                    (54, 0, NO_TRANSPORT, 5), // [6] Sledge 120mm Mortar
+                    (55, 0, NO_TRANSPORT, 5), // [6] Vulcan 152mm SPH
+                    (56, 0, NO_TRANSPORT, 5), // [6] Brimstone 220mm MLRS
+                    (57, 0, NO_TRANSPORT, 5), // [6] Smelter TOS Thermobaric
+                    // AA/EW (3 slots: 1+1+2 = 4 AP)
+                    (58, 0, NO_TRANSPORT, 0), // [1] Shredder Quad-23 Flak -> 1st Shock Armor Escort
+                    (59, 1, NO_TRANSPORT, 6), // [7] Pike Radar SAM -> 7th Air Def
+                    (60, 0, NO_TRANSPORT, 3), // [4] Static-Mill Jammer -> 4th Tank Guard EW
+                    // 5th LOG slot: Reserve HQ CV (+3 AP -> Total 49/50 AP, 13 Reserve CVs!)
+                    (31, 1, NO_TRANSPORT, 6), // [7] 2nd Foreman CMD Track x5 -> 7th Air Def & Rear HQ
+                    // VTL (1 slot: 2 AP) -> Total = 49/50 AP!
+                    (61, 1, NO_TRANSPORT, 6), // [7] Wasp Assault Gunship
                 ];
-                for (ut, vet, trn) in picks {
-                    let _ = deck.add_card(ut, vet, trn);
+                for (ut, vet, trn, plt) in picks {
+                    let _ = deck.add_card_to_platoon(ut, vet, trn, plt);
                 }
                 deck
             }
             _ => {
-                let mut deck = ArmyDeck::new("VELVET NULL KILL-CELL", FACTION_CHIMERA);
-                let picks: [(u8, u8, u8); 28] = [
-                    // LOG (4 slots: 1+1+2+3 = 7 AP)
-                    (62, 1, NO_TRANSPORT), // Wraith Stealth CMD Bike x3
-                    (63, 1, NO_TRANSPORT), // Sovereign Spider CMD x2
-                    (64, 0, NO_TRANSPORT), // Siphon Supply Skiff x4
-                    (65, 0, NO_TRANSPORT), // Parasite Drop-Drone x3
+                let mut deck = ArmyDeck::new("VELVET NULL REGT", FACTION_CHIMERA);
+                // Platoons: 0=1ST KILLER CELL, 1=2ND TERROR CELL, 2=3RD PHANTOM CELL,
+                //           3=4TH AMBUSH & EW, 4=5TH SHADOW RECON, 5=6TH TOXIN & HQ, 6=7TH APEX AIR
+                let picks: [(u8, u8, u8, u8); 30] = [
+                    // LOG (5 slots: 1+1+2+2+3 = 9 AP, 13 Reserve CVs!)
+                    (62, 1, NO_TRANSPORT, 1), // [2] Wraith Stealth CMD Bike x5 -> 2nd Terror Cell HQ
+                    (63, 1, NO_TRANSPORT, 0), // [1] Sovereign Spider CMD x3 -> 1st Killer Cell HQ
+                    (64, 0, NO_TRANSPORT, 5), // [6] Siphon Supply Skiff x4 -> 6th Toxin Arty Resupply
+                    (65, 0, NO_TRANSPORT, 6), // [7] Parasite Drop-Drone x3 -> 7th Apex Air Forward Resupply
                     // INF (7 slots: 1+1+1+1+2+2+2 = 10 AP)
-                    (66, 1, 73),           // Replicant Husks + Fang Buggy x6
-                    (66, 1, 74),           // Replicant Husks + Shade Hover-IFV x6
-                    (67, 1, 73),           // Banshee Psy-Squad + Fang Buggy x4
-                    (68, 2, NO_TRANSPORT), // Mantis Phase-Stalkers x4
-                    (69, 1, 74),           // Viper Neuro-Toxin + Shade Hover-IFV x4
-                    (70, 1, NO_TRANSPORT), // Razor Stealth ATGM x4
-                    (71, 1, NO_TRANSPORT), // Harpy Jump-Raiders x5
+                    (66, 1, 73, 1),           // [2] Replicant Husks + Fang Buggy
+                    (66, 1, 74, 1),           // [2] Replicant Husks + Shade Hover-IFV
+                    (67, 1, 73, 1),           // [2] Banshee Psy-Squad + Fang Buggy
+                    (68, 2, NO_TRANSPORT, 2), // [3] Mantis Phase-Stalkers -> 3rd Phantom Cell
+                    (69, 1, 74, 1),           // [2] Viper Neuro-Toxin + Shade Hover-IFV
+                    (70, 1, NO_TRANSPORT, 3), // [4] Razor Stealth ATGM -> 4th Ambush & EW
+                    (71, 1, NO_TRANSPORT, 2), // [3] Harpy Jump-Raiders -> 3rd Phantom Cell
                     // REC (5 slots: 1+1+1+2+2 = 7 AP)
-                    (75, 1, NO_TRANSPORT), // Owl Whisper-Drone x3
-                    (76, 2, NO_TRANSPORT), // Widow CV-Assassin x3
-                    (77, 1, NO_TRANSPORT), // Spider-Eye GSR Walker x3
-                    (78, 2, NO_TRANSPORT), // Phantom Saboteurs x3
-                    (76, 2, NO_TRANSPORT), // Widow CV-Assassin (2nd card) x3
-                    // ARM (3 slots: 2+2+3 = 7 AP)
-                    (79, 1, NO_TRANSPORT), // Stalker Tri-Leg TD x3
-                    (80, 1, NO_TRANSPORT), // Mantis-Prime Strider x3
-                    (82, 1, NO_TRANSPORT), // Flayer Sonic Walker x3
+                    (75, 1, NO_TRANSPORT, 4), // [5] Owl Whisper-Drone
+                    (76, 2, NO_TRANSPORT, 4), // [5] Widow CV-Assassin #1
+                    (77, 1, NO_TRANSPORT, 4), // [5] Spider-Eye GSR Walker
+                    (78, 2, NO_TRANSPORT, 2), // [3] Phantom Saboteurs -> 3rd Phantom Cell
+                    (76, 2, NO_TRANSPORT, 4), // [5] Widow CV-Assassin #2
+                    // ARM (4 slots: 1+2+2+3 = 8 AP)
+                    (79, 1, NO_TRANSPORT, 0), // [1] Stalker Tri-Leg TD
+                    (80, 1, NO_TRANSPORT, 0), // [1] Mantis-Prime Strider
+                    (81, 1, NO_TRANSPORT, 0), // [1] Scorpion Hover-Tank
+                    (82, 1, NO_TRANSPORT, 2), // [3] Flayer Sonic Walker -> 3rd Phantom Cell Terror
                     // ART (3 slots: 1+2+3 = 6 AP)
-                    (83, 0, NO_TRANSPORT), // Stinger Mortar Buggy x4
-                    (84, 0, NO_TRANSPORT), // Venom Toxin Arty x2
-                    (85, 0, NO_TRANSPORT), // Shriek Panic-MLRS x2
-                    // AA/EW (3 slots: 1+2+2 = 5 AP)
-                    (86, 1, NO_TRANSPORT), // Needle Ambush-SAM x3
-                    (87, 1, NO_TRANSPORT), // Basilisk Laser AA x3
-                    (88, 1, NO_TRANSPORT), // Nightmare Cyber-EW x2
-                    // VTL (3 slots: 1+1+2 = 4 AP) -> Total = 46 AP!
-                    (89, 1, NO_TRANSPORT), // Nightjar Stealth VTOL x2
-                    (90, 1, NO_TRANSPORT), // Locust Drone Swarm x3
-                    (91, 1, NO_TRANSPORT), // Harbinger SEAD-EW x2
+                    (83, 0, NO_TRANSPORT, 5), // [6] Stinger Mortar Buggy
+                    (84, 0, NO_TRANSPORT, 5), // [6] Venom Toxin Arty
+                    (85, 0, NO_TRANSPORT, 5), // [6] Shriek Panic-MLRS
+                    // AA/EW (3 slots: 1+1+2 = 4 AP)
+                    (86, 1, NO_TRANSPORT, 3), // [4] Needle Ambush-SAM -> 4th Ambush & EW
+                    (87, 1, NO_TRANSPORT, 0), // [1] Basilisk Laser AA -> 1st Killer Cell Mobile AA
+                    (88, 1, NO_TRANSPORT, 3), // [4] Nightmare Cyber-EW -> 4th Ambush & EW
+                    // VTL (3 slots: 1+1+2 = 4 AP)
+                    (89, 1, NO_TRANSPORT, 6), // [7] Nightjar Stealth VTOL
+                    (90, 1, NO_TRANSPORT, 6), // [7] Locust Drone Swarm
+                    (91, 1, NO_TRANSPORT, 6), // [7] Harbinger SEAD-EW
+                    // 5th LOG slot: Reserve HQ CV (+3 AP -> Total 50/50 AP, 13 Reserve CVs!)
+                    (62, 1, NO_TRANSPORT, 5), // [6] 2nd Wraith Stealth CMD x5 -> 6th Toxin & Reserve HQ
                 ];
-                for (ut, vet, trn) in picks {
-                    let _ = deck.add_card(ut, vet, trn);
+                for (ut, vet, trn, plt) in picks {
+                    let _ = deck.add_card_to_platoon(ut, vet, trn, plt);
                 }
                 deck
             }
@@ -391,11 +581,21 @@ impl ArmyDeck {
         d
     }
 
-    /// Compact portable Deck Code string (`NO1-<FAC>-<HEX>`).
+    /// Compact portable Deck Code string (`NO1-<FAC>-<HEX>~<PLT_HEX>-<FORM_HEX>`).
+    /// Backward-compatible with legacy `NO1-<FAC>-<HEX>` strings without `~` platoon suffix!
     pub fn encode_code(&self) -> String {
         let mut s = format!("NO1-{:X}-", self.faction);
         for c in &self.cards {
             s.push_str(&format!("{:02X}{:X}{:02X}", c.unit_type, c.vet & 3, c.transport_type));
+        }
+        s.push('~');
+        for c in &self.cards {
+            let p_nib = if (c.platoon as usize) < MAX_PLATOONS { c.platoon } else { 0xF };
+            s.push_str(&format!("{:X}", p_nib));
+        }
+        s.push('-');
+        for p in &self.platoons {
+            s.push_str(&format!("{:X}", p.formation & 0xF));
         }
         s
     }
@@ -403,7 +603,11 @@ impl ArmyDeck {
     pub fn decode_code(code: &str, name: impl Into<String>) -> Result<Self, &'static str> {
         let trimmed = code.trim();
         let rest = trimmed.strip_prefix("NO1-").ok_or("INVALID DECK CODE PREFIX")?;
-        let (fac_s, hex) = rest.split_once('-').ok_or("MALFORMED DECK CODE")?;
+        let (core_part, plt_part) = match rest.split_once('~') {
+            Some((a, b)) => (a, Some(b)),
+            None => (rest, None),
+        };
+        let (fac_s, hex) = core_part.split_once('-').ok_or("MALFORMED DECK CODE")?;
         let faction = u8::from_str_radix(fac_s, 16).map_err(|_| "INVALID FACTION")?;
         if (faction as usize) >= NUM_LAUNCH_FACTIONS || hex.len() % 5 != 0 {
             return Err("INVALID DECK CODE PAYLOAD");
@@ -418,6 +622,30 @@ impl ArmyDeck {
             deck.add_card(ut, vet, trn)?;
             pos += 5;
         }
+        if let Some(pp) = plt_part {
+            let (p_hex, f_hex) = match pp.split_once('-') {
+                Some((a, b)) => (a, Some(b)),
+                None => (pp, None),
+            };
+            for (idx, ch) in p_hex.chars().enumerate() {
+                if idx >= deck.cards.len() {
+                    break;
+                }
+                if let Some(d) = ch.to_digit(16) {
+                    deck.cards[idx].platoon = if (d as usize) < MAX_PLATOONS { d as u8 } else { NO_PLATOON };
+                }
+            }
+            if let Some(fh) = f_hex {
+                for (idx, ch) in fh.chars().enumerate() {
+                    if idx >= MAX_PLATOONS {
+                        break;
+                    }
+                    if let Some(d) = ch.to_digit(16) {
+                        deck.platoons[idx].formation = (d as u8).min(FORM_SPREAD);
+                    }
+                }
+            }
+        }
         deck.validate()?;
         Ok(deck)
     }
@@ -426,16 +654,25 @@ impl ArmyDeck {
     pub fn to_json(&self) -> String {
         let esc_name = self.name.replace('\\', "").replace('"', "'");
         let mut out = format!(
-            "{{\n  \"name\": \"{}\",\n  \"faction\": {},\n  \"code\": \"{}\",\n  \"cards\": [\n",
+            "{{\n  \"name\": \"{}\",\n  \"faction\": {},\n  \"code\": \"{}\",\n  \"platoons\": [\n",
             esc_name,
             self.faction,
             self.encode_code()
         );
+        for (i, p) in self.platoons.iter().enumerate() {
+            let comma = if i + 1 < MAX_PLATOONS { "," } else { "" };
+            let pname = p.name.replace('\\', "").replace('"', "'");
+            out.push_str(&format!(
+                "    {{\"n\": \"{}\", \"f\": {}}}{}\n",
+                pname, p.formation, comma
+            ));
+        }
+        out.push_str("  ],\n  \"cards\": [\n");
         for (i, c) in self.cards.iter().enumerate() {
             let comma = if i + 1 < self.cards.len() { "," } else { "" };
             out.push_str(&format!(
-                "    {{\"u\": {}, \"v\": {}, \"t\": {}}}{}\n",
-                c.unit_type, c.vet, c.transport_type, comma
+                "    {{\"u\": {}, \"v\": {}, \"t\": {}, \"p\": {}}}{}\n",
+                c.unit_type, c.vet, c.transport_type, c.platoon, comma
             ));
         }
         out.push_str("  ]\n}\n");
@@ -454,7 +691,24 @@ impl ArmyDeck {
         };
         let name = find_str("name").unwrap_or_else(|| "SAVED ARMY".to_string());
         if let Some(code) = find_str("code") {
-            return Self::decode_code(&code, name);
+            let mut deck = Self::decode_code(&code, name)?;
+            // Restore custom platoon names if present in `"platoons": [...]`
+            if let Some(pidx) = text.find("\"platoons\"") {
+                let mut rest = &text[pidx..];
+                for p in 0..MAX_PLATOONS {
+                    let Some(ni) = rest.find("\"n\"") else { break };
+                    rest = &rest[ni + 3..];
+                    let Some(q1) = rest.find('"') else { break };
+                    rest = &rest[q1 + 1..];
+                    let Some(q2) = rest.find('"') else { break };
+                    let pname = rest[..q2].trim();
+                    if !pname.is_empty() {
+                        deck.platoons[p].name = pname.to_string();
+                    }
+                    rest = &rest[q2 + 1..];
+                }
+            }
+            return Ok(deck);
         }
         Err("MISSING DECK CODE IN JSON")
     }
@@ -513,13 +767,17 @@ pub fn load_armies_from_dir(dir: &Path) -> Vec<ArmyDeck> {
             }
         }
     }
-    // Always guarantee at least one starter deck exists per launch faction!
+    // Always include the 3 official combined-arms Starter Regiments first (unless overridden
+    // by a saved deck of the exact same name), followed by all custom user-saved decks!
+    let mut combined = Vec::with_capacity(out.len() + NUM_LAUNCH_FACTIONS);
     for fac in 0..NUM_LAUNCH_FACTIONS as u8 {
-        if !out.iter().any(|d| d.faction == fac) {
-            out.push(ArmyDeck::starter_deck(fac));
+        let starter = ArmyDeck::starter_deck(fac);
+        if !out.iter().any(|d| d.name.eq_ignore_ascii_case(&starter.name)) {
+            combined.push(starter);
         }
     }
-    out
+    combined.extend(out);
+    combined
 }
 
 pub fn save_army(deck: &ArmyDeck) -> std::io::Result<PathBuf> {

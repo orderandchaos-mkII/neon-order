@@ -626,13 +626,15 @@ fn run_dump_ui_shots(dir: &str) {
     renderer.render(&menu_s, &empty_sel, true, 1.0, audio_hud(), &disp);
     renderer.write_png(&format!("{dir}/launch_menu.png")).expect("write launch_menu.png");
 
-    // 2. armory_main.png — Full-Screen 50-AP 7-Tab Armory Matrix + Right Dossier Turntable
+    // 2a. armory_platoons.png — Regiment / Named Platoon View (Pre-Assigned Groups 1-7 + Formations!)
     renderer.show_launch_menu = false;
     renderer.show_armory = true;
     renderer.armory.select_faction(FACTION_AEGIS);
     renderer.armory.picker_tab = None;
     renderer.armory.preview_expansion = None;
-    // Select an iconic infantry card paired with a transport so Vet + Transport editor + 32-dir turntable shine!
+    renderer.armory.platoon_view = true;
+    renderer.armory.platoon_page = 0;
+    // Select an iconic infantry card paired with a transport so Vet + Platoon + Transport editor & turntable shine!
     if let Some(idx) = renderer.armory.active_deck.cards.iter().position(|c| {
         let d = &UNIT_DEFS[(c.unit_type as usize).min(NUM_UNIT_TYPES - 1)];
         d.can_garrison && c.transport_type != NO_TRANSPORT
@@ -644,7 +646,13 @@ fn run_dump_ui_shots(dir: &str) {
     renderer.mouse_fb_x = 0;
     renderer.mouse_fb_y = 0;
     renderer.render(&menu_s, &empty_sel, true, 1.0, audio_hud(), &disp);
+    renderer.write_png(&format!("{dir}/armory_platoons.png")).expect("write armory_platoons.png");
+
+    // 2b. armory_main.png — Classic 7-Tab 50-AP Matrix (with [1]..[7] Platoon Badges on Cards!)
+    renderer.armory.platoon_view = false;
+    renderer.render(&menu_s, &empty_sel, true, 1.0, audio_hud(), &disp);
     renderer.write_png(&format!("{dir}/armory_main.png")).expect("write armory_main.png");
+    renderer.armory.platoon_view = true;
 
     // 3. armory_picker.png — Armory Unit Picker Modal (Ferrum-9 INF w/ Vet & APC/IFV/Sub-Drill Transport Selectors!)
     renderer.armory.select_faction(FACTION_FERRUM);
@@ -710,7 +718,7 @@ fn run_dump_ui_shots(dir: &str) {
     }
     renderer.write_png(&format!("{dir}/battle_hud_7tab.png")).expect("write battle_hud_7tab.png");
 
-    println!("Wrote 4 UI QA PNGs (launch_menu, armory_main, armory_picker, battle_hud_7tab) to {dir}");
+    println!("Wrote 5 UI QA PNGs (launch_menu, armory_platoons, armory_main, armory_picker, battle_hud_7tab) to {dir}");
 }
 
 struct App {
@@ -742,6 +750,7 @@ struct App {
     accum_sec: f64,
     last_click_time: Instant,
     last_click_unit: i32,
+    known_blue_units: [bool; MAX_UNITS],
 }
 
 impl App {
@@ -777,6 +786,7 @@ impl App {
             accum_sec: 0.0,
             last_click_time: Instant::now(),
             last_click_unit: -1,
+            known_blue_units: [false; MAX_UNITS],
         }
     }
 
@@ -861,22 +871,60 @@ impl App {
         }
     }
 
+    fn sync_platoon_control_groups(&mut self, initial_reset: bool) {
+        let s = &*self.session.state;
+        if initial_reset {
+            self.known_blue_units.fill(false);
+            for g in &mut self.control_groups {
+                g.clear();
+            }
+        }
+        for i in 0..MAX_UNITS {
+            let active_blue = s.u_active[i] != 0 && s.u_team[i] == 0;
+            if !active_blue {
+                self.known_blue_units[i] = false;
+                continue;
+            }
+            if !self.known_blue_units[i] {
+                self.known_blue_units[i] = true;
+                let plt = s.u_platoon[i];
+                if (plt as usize) < MAX_PLATOONS {
+                    let g = &mut self.control_groups[plt as usize];
+                    if !g.contains(&i) {
+                        g.push(i);
+                    }
+                }
+            }
+        }
+        self.sync_renderer_groups();
+    }
+
     fn select_control_group(&mut self, slot: usize) {
         self.sync_renderer_groups();
         let s = &*self.session.state;
+        self.renderer.active_wave_platoon = (slot as u8).min((MAX_PLATOONS - 1) as u8);
+        let plt_form = s.platoon_form[0][slot.min(MAX_PLATOONS - 1)];
         let living: Vec<usize> = self.control_groups[slot].iter()
             .copied()
             .filter(|&u| u < MAX_UNITS && s.u_active[u] != 0 && s.u_team[u] == 0 && s.u_state[u] != STATE_EMBARKED)
             .collect();
         let key_num = if slot == 9 { 0 } else { slot + 1 };
         if living.is_empty() {
-            self.renderer.toast(format!("GROUP {} EMPTY - SELECT UNITS & PRESS CTRL+{}", key_num, key_num), 90);
+            let has_cards = (0..(s.deck_card_cnt[0].max(0) as usize).min(MAX_DECK_CARDS))
+                .any(|c| s.deck_platoon[0][c] == slot as u8 && s.deck_rem[0][c] > 0);
+            if has_cards {
+                self.renderer.toast(format!("PLATOON [{}] READY IN RESERVE - CLICK +WAVE[{}] TO DEPLOY!", key_num, key_num), 110);
+            } else {
+                self.renderer.toast(format!("GROUP {} EMPTY - SELECT UNITS & PRESS CTRL+{}", key_num, key_num), 90);
+            }
             return;
         }
         self.selected.clear();
         for &u in &living {
             self.selected.insert(u);
         }
+        self.active_formation = plt_form;
+        self.renderer.active_formation = plt_form;
         self.audio.play_ui(SfxId::UiSelect);
 
         let now = Instant::now();
@@ -890,10 +938,10 @@ impl App {
             let n = living.len() as i64;
             self.renderer.glide_camera_to_world((sx / n) as i32, (sy / n) as i32);
             self.last_group_key = None;
-            self.renderer.toast(format!("CENTERED SQUAD GROUP {} ({} UNITS)", key_num, living.len()), 70);
+            self.renderer.toast(format!("CENTERED PLATOON [{}] ({} UNITS | {})", key_num, living.len(), formation_label(plt_form)), 70);
         } else {
             self.last_group_key = Some((slot, now));
-            self.renderer.toast(format!("SQUAD GROUP {} SELECTED ({} UNITS)", key_num, living.len()), 60);
+            self.renderer.toast(format!("PLATOON [{}] SELECTED ({} UNITS | {})", key_num, living.len(), formation_label(plt_form)), 65);
         }
     }
 
@@ -1235,26 +1283,26 @@ impl App {
         } else if mode == 3 {
             self.renderer.toast(format!("{mname} // MEGA-BATTLE 300+: {b_name} VS {r_name}"), 220);
         } else {
-            // Auto-assign Group 1 (Main Spearhead incl. Loaded APC!) & Group 2 (Forward Recon/Infiltrators)!
-            let mut g1 = Vec::new();
-            let mut g2 = Vec::new();
-            for i in 0..MAX_UNITS {
-                if self.session.state.u_active[i] != 0 && self.session.state.u_team[i] == 0 && self.session.state.u_state[i] != STATE_EMBARKED {
-                    let tier = UNIT_DEFS[self.session.state.u_type[i] as usize].deploy_tier;
-                    if tier != DEPLOY_MAIN {
-                        g2.push(i);
-                    } else if g1.len() < 6 {
-                        g1.push(i);
-                        self.selected.insert(i);
-                    }
+            // Auto-populate Regiment Control Groups 1..9, 0 directly from Army Platoon assignments!
+            self.sync_platoon_control_groups(true);
+            let first_plt = (0..MAX_PLATOONS)
+                .find(|&p| self.control_groups[p].iter().any(|&u| {
+                    let st = &self.session.state;
+                    st.u_active[u] != 0 && st.u_state[u] != STATE_EMBARKED
+                }))
+                .unwrap_or(0);
+            for &u in &self.control_groups[first_plt] {
+                if self.session.state.u_active[u] != 0 && self.session.state.u_state[u] != STATE_EMBARKED {
+                    self.selected.insert(u);
                 }
             }
-            self.control_groups[0] = g1;
-            self.control_groups[1] = g2;
+            self.renderer.active_wave_platoon = first_plt as u8;
+            self.active_formation = self.session.state.platoon_form[0][first_plt];
+            self.renderer.active_formation = self.active_formation;
             if mode == 4 {
-                self.renderer.toast(format!("{mname} // LIVE CONQUEST: {b_name} VS {r_name} [{dname} AI]!"), 240);
+                self.renderer.toast(format!("{mname} // LIVE CONQUEST: {b_name} VS {r_name} [{dname} AI] - PLATOONS 1-0 READY!"), 240);
             } else {
-                self.renderer.toast(format!("{mname} // DEPLOY PHASE [{dname} AI]: RMB-DRAG FORM, SPACE:LAUNCH!"), 260);
+                self.renderer.toast(format!("{mname} // DEPLOY PHASE [{dname} AI]: PLATOONS 1-0 BOUND, SPACE:LAUNCH!"), 260);
             }
         }
         self.sync_renderer_groups();
@@ -1681,6 +1729,20 @@ impl App {
             self.prime_fire_pos(true);
             return true;
         }
+        // 1-Click Regiment Platoon Wave Call-In Pill (`[+WAVE GRP X]`)
+        if lay.btn_platoon_wave.w > 0 && lay.btn_platoon_wave.contains(fx, fy) {
+            let plt = self.renderer.active_wave_platoon;
+            self.renderer.ability_mode = AbilityMode::SpawnPlatoon(plt);
+            self.audio.play_ui(SfxId::UiSelect);
+            self.renderer.toast(
+                format!(
+                    "PLATOON [{}] WAVE ARMED - LEFT-CLICK RALLY POINT TO DEPLOY!",
+                    platoon_key_label(plt)
+                ),
+                130,
+            );
+            return true;
+        }
         // Clickable Squad Control Group Pills along bottom-left of viewport!
         for (slot, pill) in lay.group_pills.iter().enumerate() {
             if pill.contains(fx, fy) {
@@ -1755,6 +1817,7 @@ impl App {
                     self.session.step_replay()
                 };
                 if stepped {
+                    self.sync_platoon_control_groups(false);
                     self.renderer.ingest_events(&self.session.sim, &self.session.state);
                     let r_ref = &self.renderer;
                     let vw = r_ref.layout.view_w;
@@ -1969,6 +2032,14 @@ impl ApplicationHandler for App {
                                 AbilityMode::SpawnCard(card_slot) => {
                                     self.session.enqueue_command(Command::spawn_card(0, card_slot, x_fp, y_fp));
                                     self.audio.play_ui(SfxId::UiSpawn);
+                                }
+                                AbilityMode::SpawnPlatoon(plt) => {
+                                    self.session.enqueue_command(Command::spawn_platoon(0, plt, x_fp, y_fp));
+                                    self.audio.play_ui(SfxId::UiSpawn);
+                                    self.renderer.toast(
+                                        format!("PLATOON [{}] REINFORCEMENT WAVE INBOUND!", platoon_key_label(plt)),
+                                        120,
+                                    );
                                 }
                                 AbilityMode::FirePos { smoke } => {
                                     let arty_ids: Vec<u16> = self.selected.iter()

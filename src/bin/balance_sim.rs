@@ -600,8 +600,72 @@ fn run_tournament() {
     }
 }
 
+fn run_economy_ap_avail_audit() {
+    println!("\n=============================================================================");
+    println!(" STAGE C: AP-SLOT, CARD REQ COST, AVAILABILITY & COMMAND POOL ECONOMY AUDIT");
+    println!("=============================================================================");
+    for fac in 0..NUM_LAUNCH_FACTIONS as u8 {
+        let deck = ArmyDeck::starter_deck(fac);
+        let meta = &FACTION_META[fac as usize];
+        let mut total_req_pool = 0i64;
+        let mut total_cmd_avail = 0u32;
+        let mut tab_ap = [0u16; NUM_TABS];
+        let mut tab_units = [0u32; NUM_TABS];
+        let mut tab_req = [0i64; NUM_TABS];
+        let mut tab_cnt = [0usize; NUM_TABS];
+        for c in &deck.cards {
+            let t = c.tab() as usize;
+            let sc = deck.slot_cost(c.tab(), tab_cnt[t]).unwrap_or(0) as u16;
+            tab_cnt[t] += 1;
+            tab_ap[t] += sc;
+            let av = c.availability() as u32;
+            tab_units[t] += av;
+            let val = (c.deploy_cost() as i64) * (av as i64);
+            tab_req[t] += val;
+            total_req_pool += val;
+            if UNIT_DEFS[c.unit_type as usize].is_command {
+                total_cmd_avail += av;
+            }
+        }
+        let max_cmd_possible: u32 = UNIT_DEFS
+            .iter()
+            .filter(|d| d.faction == fac && d.is_command)
+            .map(|d| (d.max_cards as u32) * (d.avail_by_vet.iter().copied().max().unwrap_or(0) as u32))
+            .sum();
+        println!(
+            "\n  [{}] {} | AP:{}/50 | Cards:{} | Units:{} | PoolValue:{} REQ ({:.0} REQ/AP) | Starter CVs:{} (Max Deck CVs:{})",
+            meta.code,
+            deck.name,
+            deck.used_ap(),
+            deck.cards.len(),
+            deck.total_units(),
+            total_req_pool,
+            (total_req_pool as f64) / (deck.used_ap().max(1) as f64),
+            total_cmd_avail,
+            max_cmd_possible
+        );
+        for t in 0..NUM_TABS {
+            println!(
+                "    {:<5}: {:>2}/{} slots | {:>2} AP | {:>3} units | {:>5} REQ pool | Avg {:>4} REQ/AP",
+                TAB_NAMES[t],
+                tab_cnt[t],
+                meta.slot_costs[t].len(),
+                tab_ap[t],
+                tab_units[t],
+                tab_req[t],
+                if tab_ap[t] > 0 { tab_req[t] / (tab_ap[t] as i64) } else { 0 }
+            );
+        }
+    }
+}
+
 fn main() {
+    if std::env::args().any(|a| a == "--stage-c") {
+        run_economy_ap_avail_audit();
+        return;
+    }
     run_role_fitness_suite();
+    run_economy_ap_avail_audit();
     if std::env::args().any(|a| a == "--stage-a") {
         return;
     }

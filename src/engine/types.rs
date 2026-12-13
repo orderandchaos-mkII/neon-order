@@ -154,7 +154,26 @@ pub const TAB_NAMES: [&str; NUM_TABS] = ["LOG", "INF", "REC", "ARM", "ART", "AA/
 
 pub const MAX_DECK_AP: u8 = 50;
 pub const MAX_DECK_CARDS: usize = 32; // Divisible by 4 -> zero padding in #[repr(C)] SimState!
+pub const MAX_PLATOONS: usize = 10;   // 10 named Regiment Platoons mapped 1:1 to Control Groups 1..9, 0!
 pub const NO_TRANSPORT: u8 = 255;
+pub const NO_PLATOON: u8 = 255;
+
+#[inline]
+pub fn platoon_key_label(p: u8) -> &'static str {
+    match p {
+        0 => "1",
+        1 => "2",
+        2 => "3",
+        3 => "4",
+        4 => "5",
+        5 => "6",
+        6 => "7",
+        7 => "8",
+        8 => "9",
+        9 => "0",
+        _ => "-",
+    }
+}
 
 // Damage families
 pub const DMG_SMALL_ARMS: u8 = 0;
@@ -467,6 +486,7 @@ pub const CMD_TOGGLE_RADAR: u8 = 17;  // Toggle active RADAR_AA emitter on/off (
 pub const CMD_SPAWN_CARD: u8 = 18;    // Deploy unit (+ optional paired transport) from deck card slot `unit_type`!
 pub const CMD_FIRE_POS: u8 = 19;      // Ground/indirect artillery fire-position order (flags bit 0 = smoke shell)!
 pub const CMD_SET_AI_DIFF: u8 = 20;   // Set deterministic AI difficulty tier (0=EASY..3=BRUTAL in `flags`)!
+pub const CMD_SPAWN_PLATOON: u8 = 21; // 1-Click Regiment Platoon Wave call-in (`flags` = platoon 0..9)!
 
 impl Command {
     pub fn move_units(team: u8, unit_ids: Vec<u16>, x_fp: i32, y_fp: i32, flags: u8) -> Self {
@@ -528,6 +548,9 @@ impl Command {
     }
     pub fn set_ai_difficulty(diff: u8) -> Self {
         Self { op: CMD_SET_AI_DIFF, team: 0, unit_ids: Vec::new(), x_fp: 0, y_fp: 0, flags: diff.min((NUM_AI_DIFFS - 1) as u8), target_id: -1, unit_type: 0, count: 0 }
+    }
+    pub fn spawn_platoon(team: u8, platoon: u8, x_fp: i32, y_fp: i32) -> Self {
+        Self { op: CMD_SPAWN_PLATOON, team, unit_ids: Vec::new(), x_fp, y_fp, flags: platoon.min((MAX_PLATOONS - 1) as u8), target_id: -1, unit_type: 0, count: 0 }
     }
 }
 

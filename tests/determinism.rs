@@ -3870,3 +3870,232 @@ fn test_30_faction_role_fitness_and_asymmetric_balance() {
 
     println!("[PASS] Test 30: Asymmetric 3-faction role fitness verified (6/6 Scouts +120px unseen, 3/3 ATGM ambushes, 3/3 MBT>IFV, 3/3 AA>VTOL, 3/3 SEAD/OSAM triangle, Overseer synergy)!");
 }
+
+#[test]
+fn test_31_regiment_platoons_auto_groups_wave_callin_and_cmd_availability() {
+    use neon_order::engine::deck::*;
+    use neon_order::engine::factions::*;
+    use neon_order::render::framebuffer::{ArmoryAction, AudioHudState, DisplaySettings, PixelRenderer};
+    use std::collections::BTreeSet;
+
+    // 1. Command Unit (CMD) Pool, Combined-Arms Regiment Platoons & 50-AP Economy Parity across ALL 3 Factions
+    let light_cvs = [8usize, 31, 62];
+    let heavy_cvs = [11usize, 32, 63];
+    for fac in 0..NUM_LAUNCH_FACTIONS {
+        assert_eq!(
+            FACTION_META[fac].slot_costs[TAB_LOG as usize].len(),
+            5,
+            "Faction {fac} LOG tab must have 5 slots so players can field ample CVs + logistics!"
+        );
+        let lcv = &UNIT_DEFS[light_cvs[fac]];
+        let hcv = &UNIT_DEFS[heavy_cvs[fac]];
+        assert!(lcv.max_cards >= 3 && lcv.avail_by_vet[1] >= 5, "Light CV {} pool too small!", lcv.code);
+        assert!(hcv.max_cards >= 2 && hcv.avail_by_vet[1] >= 3, "Heavy CV {} pool too small!", hcv.code);
+
+        let d = ArmyDeck::starter_deck(fac as u8);
+        assert!(d.validate().is_ok(), "Starter regiment {} failed validation: {:?}", d.name, d.validate());
+        let starter_cvs: u32 = d
+            .cards
+            .iter()
+            .filter(|c| UNIT_DEFS[c.unit_type as usize].is_command)
+            .map(|c| c.availability() as u32)
+            .sum();
+        assert!(
+            starter_cvs >= 13,
+            "Starter regiment {} must carry >= 13 reserve call-in CVs so early CV kills never soft-lock (got {starter_cvs})!",
+            d.name
+        );
+
+        let total_req: u32 = d.cards.iter().map(|c| (c.deploy_cost() as u32) * (c.availability() as u32)).sum();
+        let req_per_ap = total_req / (d.used_ap() as u32).max(1);
+        assert!(
+            (190..=250).contains(&req_per_ap),
+            "Starter regiment {} economy out of band ({req_per_ap} REQ/AP, expected 190..=250)!",
+            d.name
+        );
+
+        // Starter regiments must arrange every card cleanly across all 7 combined-arms Platoons [1]..[7]
+        for p in 0..MAX_PLATOONS {
+            assert!(!d.platoons[p].name.is_empty(), "Platoon {p} name must not be empty");
+            assert!(d.platoons[p].formation <= FORM_PRESERVE, "Platoon {p} invalid formation");
+        }
+        for p in 0..7u8 {
+            let cards_in_p = d.platoon_card_indices(p);
+            assert!(
+                cards_in_p.len() >= 3 && cards_in_p.len() <= 5,
+                "Starter regiment {} Platoon [{}] ({}) should hold 3..=5 cards (got {})!",
+                d.name,
+                platoon_key_label(p),
+                d.platoons[p as usize].name,
+                cards_in_p.len()
+            );
+        }
+        // Platoons [1] & [2] must be genuine combined-arms (spanning >= 2 distinct tabs, incl. Command HQ!)
+        for p in 0..2u8 {
+            let idxs = d.platoon_card_indices(p);
+            let distinct_tabs: BTreeSet<u8> = idxs.iter().map(|&i| d.cards[i].tab()).collect();
+            let has_cv = idxs.iter().any(|&i| UNIT_DEFS[d.cards[i].unit_type as usize].is_command);
+            assert!(
+                distinct_tabs.len() >= 2 && has_cv,
+                "Starter regiment {} Platoon [{}] must be combined-arms (>=2 tabs + CMD HQ)!",
+                d.name,
+                platoon_key_label(p)
+            );
+        }
+    }
+
+    // 2. Custom Platoon assignment, formation cycling, NO1-~ code round-trip, legacy NO1- decode & JSON persistence
+    let mut custom = ArmyDeck::starter_deck(FACTION_AEGIS);
+    custom.platoons[1].name = "IRON SPEAR".to_string();
+    let old_form = custom.platoons[1].formation;
+    custom.cycle_platoon_formation(1);
+    let new_form = custom.platoons[1].formation;
+    assert_ne!(new_form, old_form, "cycle_platoon_formation must advance formation");
+    custom.cards[0].platoon = 7;
+
+    let code = custom.encode_code();
+    assert!(code.contains('~'), "NO1- code must embed Platoon & formation suffix (~): {code}");
+    let dec = ArmyDeck::decode_code(&code, "ROUNDTRIP").expect("decode NO1- with Platoon suffix");
+    assert_eq!(dec.cards[0].platoon, 7, "Card Platoon assignment must survive NO1- round-trip");
+    assert_eq!(dec.platoons[1].formation, new_form, "Platoon formation must survive NO1- round-trip");
+
+    // Legacy NO1- code (without ~ suffix) must still decode cleanly & assign default Platoons!
+    let legacy_code = code.split('~').next().unwrap();
+    let leg = ArmyDeck::decode_code(legacy_code, "LEGACY").expect("legacy NO1- decode must remain compatible");
+    assert_eq!(leg.cards.len(), custom.cards.len());
+    assert!((leg.cards[0].platoon as usize) < MAX_PLATOONS, "Legacy decode must assign default Platoon");
+
+    let json = custom.to_json();
+    let jdec = ArmyDeck::from_json(&json).expect("JSON decode with Platoons");
+    assert_eq!(jdec.platoons[1].name, "IRON SPEAR", "Custom Platoon name must survive JSON round-trip");
+    assert_eq!(jdec.platoons[1].formation, new_form, "Platoon formation must survive JSON round-trip");
+    assert_eq!(jdec.cards[0].platoon, 7, "Card Platoon assignment must survive JSON round-trip");
+
+    // 3. Live Simulation: Starting Platoon Stamping + CMD_SPAWN_PLATOON 1-Click Wave Call-In + NOR4 Replay Determinism
+    let blue_deck = ArmyDeck::starter_deck(FACTION_AEGIS);
+    let red_deck = ArmyDeck::starter_deck(FACTION_CHIMERA);
+    let target_plt: u8 = 1; // Platoon [2]: Mech Assault (multiple cards!)
+    assert!(
+        blue_deck.platoon_card_indices(target_plt).len() >= 2,
+        "AEGIS Platoon 2 must contain >= 2 cards for multi-card wave call-in test"
+    );
+
+    let mut sess = GameSession::new_on_map(0x3131, 1, 0);
+    sess.init_custom_match_with_diff(0x3131, 1, 0, blue_deck.clone(), red_deck.clone(), AI_DIFF_MEDIUM);
+
+    // Every starting unit must carry a valid Platoon tag from its deck!
+    let mut blue_start_cnt = 0usize;
+    for i in 0..MAX_UNITS {
+        if sess.state.u_active[i] != 0 {
+            assert!(
+                (sess.state.u_platoon[i] as usize) < MAX_PLATOONS,
+                "Starting unit {} ({}) missing valid Platoon tag ({})",
+                i,
+                UNIT_DEFS[sess.state.u_type[i] as usize].code,
+                sess.state.u_platoon[i]
+            );
+            if sess.state.u_team[i] == 0 {
+                blue_start_cnt += 1;
+            }
+        }
+    }
+    assert!(blue_start_cnt >= 10, "Expected >= 10 Blue starting units with Platoon tags");
+
+    // Launch battle & issue 1-click Platoon [2] Wave Call-In using natural starting 650 REQ (zero state cheats)!
+    let plt_slots: Vec<usize> = (0..sess.state.deck_card_cnt[0] as usize)
+        .filter(|&i| sess.state.deck_platoon[0][i] == target_plt && sess.state.deck_rem[0][i] > 0)
+        .collect();
+    let rem_before: Vec<u8> = plt_slots.iter().map(|&i| sess.state.deck_rem[0][i]).collect();
+    let req_before = sess.state.req[0];
+    let plt_units_before = (0..MAX_UNITS)
+        .filter(|&i| sess.state.u_active[i] != 0 && sess.state.u_team[i] == 0 && sess.state.u_platoon[i] == target_plt)
+        .count();
+
+    sess.enqueue_command(Command::launch_battle());
+    sess.step_live();
+    sess.enqueue_command(Command::spawn_platoon(0, target_plt, 48 * TILE_FP, 120 * TILE_FP));
+    sess.step_live();
+
+    let plt_units_after = (0..MAX_UNITS)
+        .filter(|&i| sess.state.u_active[i] != 0 && sess.state.u_team[i] == 0 && sess.state.u_platoon[i] == target_plt)
+        .count();
+    let spawned_delta = plt_units_after.saturating_sub(plt_units_before);
+    assert!(
+        spawned_delta >= 2,
+        "CMD_SPAWN_PLATOON must deploy >= 2 units for Platoon 2 wave (delta={spawned_delta})!"
+    );
+    assert!(
+        sess.state.req[0] < req_before,
+        "CMD_SPAWN_PLATOON must deduct REQ (before={req_before}, after={})!",
+        sess.state.req[0]
+    );
+    let mut decremented_cards = 0usize;
+    for (idx, &slot) in plt_slots.iter().enumerate() {
+        if sess.state.deck_rem[0][slot] < rem_before[idx] {
+            decremented_cards += 1;
+        }
+    }
+    assert!(
+        decremented_cards >= 2,
+        "CMD_SPAWN_PLATOON must decrement >= 2 Platoon cards (got {decremented_cards})!"
+    );
+
+    // Run 60 ticks and verify 100% bit-exact NOR4 binary replay & determinism!
+    for _ in 0..60 {
+        sess.step_live();
+    }
+    let expected_hash = sess.state.checksum();
+    let bin = sess.export_binary_replay();
+    let mut reloaded = GameSession::new_on_map(1, 0, 0);
+    let (et, _, h, _) = reloaded.load_binary_replay(&bin).expect("decode NOR4 Platoon Wave replay");
+    assert_eq!(et, sess.state.tick);
+    assert_eq!(h, expected_hash, "NOR4 replay with CMD_SPAWN_PLATOON must match bit-for-bit!");
+    assert!(sess.verify_determinism().ok, "Platoon Wave verify_determinism() failed!");
+
+    // 4. Headless UI Smoke Test: Armory BY PLATOON (Page 0 & 1), BY TAB, Picker & Battle HUD [+WAVE] Pill!
+    let mut renderer = PixelRenderer::with_size(1280, 720);
+    let disp = DisplaySettings { win_w: 1280, win_h: 720, ..DisplaySettings::default() };
+    let sel = BTreeSet::new();
+    let count_nonzero = |fb: &[u32]| fb.iter().filter(|&&p| (p & 0x00FF_FFFF) != 0).count();
+
+    renderer.show_launch_menu = false;
+    renderer.show_armory = true;
+    renderer.armory.select_faction(FACTION_AEGIS);
+    renderer.armory.platoon_view = true;
+    renderer.armory.platoon_page = 0;
+    renderer.render(&sess, &sel, false, 1.0, AudioHudState::default(), &disp);
+    assert!(count_nonzero(&renderer.fb) > 200_000, "Armory Platoon View page 0 blank!");
+    let fb0 = renderer.layout.armory.plt_form_btns[0];
+    assert!(fb0.w >= 40 && fb0.h >= 12, "Armory Platoon View must render plt_form_btns[0]: {:?}", fb0);
+    assert!(
+        matches!(renderer.armory_hit_test(fb0.x + 4, fb0.y + 4, false), ArmoryAction::CyclePlatoonFormation(0)),
+        "Clicking plt_form_btns[0] must return CyclePlatoonFormation(0)!"
+    );
+    let sp0 = renderer.layout.armory.sidebar_plt_btns[0];
+    assert!(sp0.w >= 14 && sp0.h >= 14, "Armory sidebar must render sidebar_plt_btns[0]: {:?}", sp0);
+    assert!(
+        matches!(renderer.armory_hit_test(sp0.x + 4, sp0.y + 4, false), ArmoryAction::SetSelectedPlatoon(0)),
+        "Clicking sidebar_plt_btns[0] must return SetSelectedPlatoon(0)!"
+    );
+
+    renderer.armory.platoon_page = 1;
+    renderer.render(&sess, &sel, false, 1.0, AudioHudState::default(), &disp);
+    assert!(count_nonzero(&renderer.fb) > 200_000, "Armory Platoon View page 1 blank!");
+
+    renderer.armory.platoon_view = false;
+    renderer.render(&sess, &sel, false, 1.0, AudioHudState::default(), &disp);
+    assert!(count_nonzero(&renderer.fb) > 200_000, "Armory By-Tab View blank!");
+
+    renderer.show_armory = false;
+    renderer.render(&sess, &sel, false, 1.0, AudioHudState::default(), &disp);
+    assert!(
+        renderer.layout.btn_platoon_wave.w >= 60 && renderer.layout.btn_platoon_wave.h >= 16,
+        "Battle HUD must render clickable [+WAVE] Platoon call-in button: {:?}",
+        renderer.layout.btn_platoon_wave
+    );
+
+    println!(
+        "[PASS] Test 31: Regiment Platoons (1-0), auto-stamping, CMD_SPAWN_PLATOON (+{spawned_delta} units, {decremented_cards} cards), 5-slot LOG CMD availability (>=8 starter CVs), NOR4 replay determinism (0x{:08x}), and Armory Platoon/Tab + HUD [+WAVE] renders verified!",
+        h
+    );
+}

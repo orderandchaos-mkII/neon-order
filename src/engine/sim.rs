@@ -1560,10 +1560,13 @@ impl Simulation {
                     };
                     let sx_fp = sx << FP_SHIFT;
                     let sy_fp = sy << FP_SHIFT;
+                    let plt = s.deck_platoon[t_idx][slot];
                     if has_trn {
                         let tid = s.spawn_unit(team, trn, sx_fp, sy_fp, vet);
                         let uid = s.spawn_unit(team, ut, sx_fp, sy_fp, vet);
                         if tid >= 0 && uid >= 0 {
+                            s.u_platoon[tid as usize] = plt;
+                            s.u_platoon[uid as usize] = plt;
                             s.embark_unit(uid as usize, tid as usize);
                             s.req[t_idx] -= total_cost;
                             s.deck_rem[t_idx][slot] -= 1;
@@ -1575,6 +1578,7 @@ impl Simulation {
                     } else {
                         let uid = s.spawn_unit(team, ut, sx_fp, sy_fp, vet);
                         if uid >= 0 {
+                            s.u_platoon[uid as usize] = plt;
                             s.req[t_idx] -= total_cost;
                             s.deck_rem[t_idx][slot] -= 1;
                             self.push_event(VEV_FLOAT_TEXT, team, sx, sy - 10, 0, 0, 0, "DEPLOYED");
@@ -1592,10 +1596,13 @@ impl Simulation {
                     }
                     let sx = (best_e.0 * TILE_PX + 8) << FP_SHIFT;
                     let sy = (best_e.1 * TILE_PX + 8) << FP_SHIFT;
+                    let plt = s.deck_platoon[t_idx][slot];
                     if has_trn {
                         let tid = s.spawn_unit(team, trn, sx, sy, vet);
                         let uid = s.spawn_unit(team, ut, sx, sy, vet);
                         if tid >= 0 && uid >= 0 {
+                            s.u_platoon[tid as usize] = plt;
+                            s.u_platoon[uid as usize] = plt;
                             s.embark_unit(uid as usize, tid as usize);
                             s.req[t_idx] -= total_cost;
                             s.deck_rem[t_idx][slot] -= 1;
@@ -1612,6 +1619,7 @@ impl Simulation {
                     } else {
                         let uid = s.spawn_unit(team, ut, sx, sy, vet);
                         if uid >= 0 {
+                            s.u_platoon[uid as usize] = plt;
                             s.req[t_idx] -= total_cost;
                             s.deck_rem[t_idx][slot] -= 1;
                             let slots = plan_move_formation(s, team, &[uid as u16], cmd.x_fp, cmd.y_fp);
@@ -1621,6 +1629,116 @@ impl Simulation {
                                 s.u_state[u] = STATE_ATTACK_MOVE;
                             }
                         }
+                    }
+                }
+            }
+            CMD_SPAWN_PLATOON => {
+                // 1-Click Regiment Platoon Wave Call-In! Deploys up to 1 unit (+ paired transport) per card
+                // assigned to `platoon` (0..9) while REQ & card availability permit, moving/staging in that
+                // Platoon's configured doctrine formation!
+                let t_idx = (team as usize) & 1;
+                let platoon = cmd.flags;
+                if (platoon as usize) >= MAX_PLATOONS {
+                    return;
+                }
+                let card_cnt = (s.deck_card_cnt[t_idx].max(0) as usize).min(MAX_DECK_CARDS);
+                let face: i16 = if team == 0 { 0 } else { 128 };
+                let shape = s.platoon_form[t_idx][platoon as usize];
+                let spec = s.map_spec();
+                let entries = if team == 0 { &spec.blue_entry } else { &spec.red_entry };
+                let target_ty = cmd.y_fp >> (FP_SHIFT + 4);
+                let mut best_e = entries[1];
+                let mut best_d = i32::MAX;
+                for &e in entries {
+                    let d = (e.1 - target_ty).abs();
+                    if d < best_d { best_d = d; best_e = e; }
+                }
+                let entry_x = (best_e.0 * TILE_PX + 8) << FP_SHIFT;
+                let entry_y = (best_e.1 * TILE_PX + 8) << FP_SHIFT;
+
+                let mut spawned_leads: Vec<u16> = Vec::with_capacity(6);
+                for slot in 0..card_cnt {
+                    if spawned_leads.len() >= 6 { break; }
+                    if s.deck_platoon[t_idx][slot] != platoon || s.deck_rem[t_idx][slot] == 0 {
+                        continue;
+                    }
+                    let ut = s.deck_unit[t_idx][slot];
+                    if (ut as usize) >= NUM_UNIT_TYPES { continue; }
+                    let vet = s.deck_vet[t_idx][slot].min(3);
+                    let trn = s.deck_trn[t_idx][slot];
+                    let has_trn = trn != NO_TRANSPORT
+                        && (trn as usize) < NUM_UNIT_TYPES
+                        && UNIT_DEFS[trn as usize].transport_cap > 0;
+                    let def = &UNIT_DEFS[ut as usize];
+                    let total_cost = def.cost + if has_trn { UNIT_DEFS[trn as usize].cost } else { 0 };
+                    let need_slots = if has_trn { 2 } else { 1 };
+                    if s.req[t_idx] < total_cost || s.unit_alive + need_slots > MAX_UNITS as i32 {
+                        continue;
+                    }
+                    let (sx_fp, sy_fp) = if s.phase == PHASE_DEPLOY {
+                        let eff_tier = if has_trn {
+                            def.deploy_tier.min(UNIT_DEFS[trn as usize].deploy_tier)
+                        } else {
+                            def.deploy_tier
+                        };
+                        let (min_tx, max_tx) = deploy_max_x(team, eff_tier);
+                        let dx_t = ((cmd.x_fp >> (FP_SHIFT + 4)).clamp(min_tx, max_tx) + (spawned_leads.len() as i32 % 3 - 1) * 2).clamp(min_tx, max_tx);
+                        let dy_t = ((cmd.y_fp >> (FP_SHIFT + 4)).clamp(4, MAP_H as i32 - 5) + (spawned_leads.len() as i32 / 3 - 1) * 3).clamp(4, MAP_H as i32 - 5);
+                        ((dx_t * TILE_PX + 8) << FP_SHIFT, (dy_t * TILE_PX + 8) << FP_SHIFT)
+                    } else {
+                        let off_y = ((spawned_leads.len() as i32) - 2) * (TILE_PX * 2);
+                        (entry_x, (entry_y + (off_y << FP_SHIFT)).clamp(2 * TILE_FP, WORLD_H_FP - 2 * TILE_FP))
+                    };
+                    if has_trn {
+                        let tid = s.spawn_unit(team, trn, sx_fp, sy_fp, vet);
+                        let uid = s.spawn_unit(team, ut, sx_fp, sy_fp, vet);
+                        if tid >= 0 && uid >= 0 {
+                            s.u_platoon[tid as usize] = platoon;
+                            s.u_platoon[uid as usize] = platoon;
+                            s.embark_unit(uid as usize, tid as usize);
+                            s.req[t_idx] -= total_cost;
+                            s.deck_rem[t_idx][slot] -= 1;
+                            spawned_leads.push(tid as u16);
+                        } else {
+                            if tid >= 0 { s.u_active[tid as usize] = 0; s.unit_alive -= 1; }
+                            if uid >= 0 { s.u_active[uid as usize] = 0; s.unit_alive -= 1; }
+                        }
+                    } else {
+                        let uid = s.spawn_unit(team, ut, sx_fp, sy_fp, vet);
+                        if uid >= 0 {
+                            s.u_platoon[uid as usize] = platoon;
+                            s.req[t_idx] -= total_cost;
+                            s.deck_rem[t_idx][slot] -= 1;
+                            spawned_leads.push(uid as u16);
+                        }
+                    }
+                }
+                if !spawned_leads.is_empty() {
+                    if s.phase == PHASE_DEPLOY {
+                        let slots = plan_deploy_formation(s, team, &spawned_leads, cmd.x_fp, cmd.y_fp, face, shape << 2);
+                        for (u, tx, ty) in slots {
+                            let d = &UNIT_DEFS[s.u_type[u] as usize];
+                            let (min_tx, max_tx) = deploy_max_x(team, d.deploy_tier);
+                            let cx = tx.clamp((min_tx * TILE_PX) << FP_SHIFT, ((max_tx + 1) * TILE_PX - 1) << FP_SHIFT);
+                            let cy = ty.clamp(TILE_FP, WORLD_H_FP - TILE_FP);
+                            s.u_x[u] = cx;
+                            s.u_y[u] = cy;
+                            s.u_prev_x[u] = cx;
+                            s.u_prev_y[u] = cy;
+                            s.u_target_x[u] = cx;
+                            s.u_target_y[u] = cy;
+                            s.u_heading[u] = face;
+                            s.u_turret_heading[u] = face;
+                        }
+                        self.push_event(VEV_FLOAT_TEXT, team, cmd.x_fp >> FP_SHIFT, (cmd.y_fp >> FP_SHIFT) - 12, 0, 0, 0, "PLATOON DEPLOYED!");
+                    } else {
+                        let slots = plan_oriented_formation(s, team, &spawned_leads, cmd.x_fp, cmd.y_fp, face, shape);
+                        for (u, tx, ty) in slots {
+                            s.u_target_x[u] = tx;
+                            s.u_target_y[u] = ty;
+                            s.u_state[u] = STATE_ATTACK_MOVE;
+                        }
+                        self.push_event(VEV_FLOAT_TEXT, team, cmd.x_fp >> FP_SHIFT, (cmd.y_fp >> FP_SHIFT) - 12, 0, 0, 0, "PLATOON WAVE!");
                     }
                 }
             }

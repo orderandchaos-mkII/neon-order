@@ -78,8 +78,8 @@ pub const FACTION_META: [FactionMeta; NUM_FACTIONS_TOTAL] = [
         armor_hp_pct: 100,
         energy_regen_add: 1,
         slot_costs: [
-            &[1, 1, 2, 3],             // LOG (4)
-            &[1, 1, 1, 2, 2, 3, 3],    // INF (7)
+            &[1, 1, 2, 2, 3],          // LOG (5)
+            &[1, 1, 1, 2, 2, 2, 3],    // INF (7)
             &[1, 1, 2, 2, 3],          // REC (5)
             &[1, 1, 2, 2, 3, 3],       // ARM (6)
             &[1, 2, 2, 3],             // ART (4)
@@ -103,9 +103,9 @@ pub const FACTION_META: [FactionMeta; NUM_FACTIONS_TOTAL] = [
         energy_regen_add: 0,
         slot_costs: [
             &[1, 1, 1, 2, 3],          // LOG (5)
-            &[1, 1, 1, 1, 2, 2, 2, 3], // INF (8)
+            &[1, 1, 1, 2, 2, 2, 3, 3], // INF (8)
             &[1, 2, 3, 4],             // REC (4)
-            &[1, 1, 1, 2, 2, 3, 3],    // ARM (7)
+            &[1, 1, 2, 2, 2, 3, 3],    // ARM (7)
             &[1, 1, 2, 2, 3, 3],       // ART (6)
             &[1, 1, 2, 3, 3],          // AA/EW (5)
             &[2, 3, 4],                // VTL (3)
@@ -126,12 +126,12 @@ pub const FACTION_META: [FactionMeta; NUM_FACTIONS_TOTAL] = [
         armor_hp_pct: 94,
         energy_regen_add: 2,
         slot_costs: [
-            &[1, 1, 2, 3],             // LOG (4)
+            &[1, 1, 2, 2, 3],          // LOG (5)
             &[1, 1, 1, 1, 2, 2, 2, 3], // INF (8)
             &[1, 1, 1, 2, 2, 3],       // REC (6)
-            &[2, 2, 3, 4],             // ARM (4)
+            &[1, 2, 3, 4],             // ARM (4)
             &[1, 2, 3, 4],             // ART (4)
-            &[1, 2, 2, 3],             // AA/EW (4)
+            &[1, 1, 2, 3],             // AA/EW (4)
             &[1, 1, 2, 2, 3],          // VTL (5)
         ],
     },
@@ -372,7 +372,7 @@ pub const UNIT_DEFS: [UnitDef; NUM_UNIT_TYPES] = [
         can_garrison: true, is_air: false, is_command: true, is_supply: false, is_jammer: false,
         transport_cap: 0, target_domain: TARGET_GROUND, terrain_affinity: AFFINITY_URBAN,
         traits: TRAIT_RESOLUTE, chassis_kind: CHASSIS_CMD_MAST,
-        max_cards: 2, avail_by_vet: [0, 3, 2, 1], accent_rgb: 0xf59e0b,
+        max_cards: 3, avail_by_vet: [6, 5, 4, 2], accent_rgb: 0xf59e0b,
     },
     // ID 9 (UTYPE_SUPPLY) — Mule-6 Supply Rig
     UnitDef {
@@ -420,7 +420,7 @@ pub const UNIT_DEFS: [UnitDef; NUM_UNIT_TYPES] = [
         can_garrison: false, is_air: false, is_command: true, is_supply: false, is_jammer: false,
         transport_cap: 0, target_domain: TARGET_GROUND, terrain_affinity: AFFINITY_AMP,
         traits: TRAIT_ERA | TRAIT_RESOLUTE | TRAIT_STABILIZED, chassis_kind: CHASSIS_MECH_STRIDER,
-        max_cards: 1, avail_by_vet: [0, 2, 1, 1], accent_rgb: 0xf59e0b,
+        max_cards: 2, avail_by_vet: [0, 3, 2, 1], accent_rgb: 0xf59e0b,
     },
     // ID 12 — Aegis Heavy FOB Hauler
     UnitDef {
@@ -452,7 +452,7 @@ pub const UNIT_DEFS: [UnitDef; NUM_UNIT_TYPES] = [
         can_garrison: true, is_air: false, is_command: false, is_supply: false, is_jammer: false,
         transport_cap: 0, target_domain: TARGET_GROUND, terrain_affinity: AFFINITY_URBAN,
         traits: TRAIT_SECURITY, chassis_kind: CHASSIS_INF_LINE,
-        max_cards: 3, avail_by_vet: [9, 6, 4, 0], accent_rgb: 0x38bdf8,
+        max_cards: 3, avail_by_vet: [10, 7, 5, 0], accent_rgb: 0x38bdf8,
     },
     // ID 14 — Sentinel Heavy-ATGM Team (TOW-2 equivalent!)
     UnitDef {
@@ -468,7 +468,7 @@ pub const UNIT_DEFS: [UnitDef; NUM_UNIT_TYPES] = [
         can_garrison: true, is_air: false, is_command: false, is_supply: false, is_jammer: false,
         transport_cap: 0, target_domain: TARGET_GROUND, terrain_affinity: AFFINITY_OPEN,
         traits: TRAIT_SECURITY, chassis_kind: CHASSIS_INF_ATGM,
-        max_cards: 2, avail_by_vet: [5, 4, 3, 0], accent_rgb: 0x22d3ee,
+        max_cards: 2, avail_by_vet: [6, 5, 3, 0], accent_rgb: 0x22d3ee,
     },
     // ID 15 — Arbiter Rotary-MG Squad
     UnitDef {
@@ -744,7 +744,7 @@ pub const UNIT_DEFS: [UnitDef; NUM_UNIT_TYPES] = [
         can_garrison: false, is_air: false, is_command: true, is_supply: false, is_jammer: false,
         transport_cap: 0, target_domain: TARGET_GROUND, terrain_affinity: AFFINITY_ALL,
         traits: TRAIT_OVERSEER | TRAIT_AMPHIBIOUS, chassis_kind: CHASSIS_CMD_MAST,
-        max_cards: 2, avail_by_vet: [0, 3, 2, 1], accent_rgb: 0xfb923c,
+        max_cards: 3, avail_by_vet: [6, 5, 4, 2], accent_rgb: 0xfb923c,
     },
     // ID 32 — Foundry Command Heavy-Tank (T-80UK!)
     UnitDef {
@@ -760,7 +760,7 @@ pub const UNIT_DEFS: [UnitDef; NUM_UNIT_TYPES] = [
         can_garrison: false, is_air: false, is_command: true, is_supply: false, is_jammer: false,
         transport_cap: 0, target_domain: TARGET_GROUND, terrain_affinity: AFFINITY_OPEN,
         traits: TRAIT_ERA | TRAIT_RESOLUTE, chassis_kind: CHASSIS_VEH_MBT,
-        max_cards: 1, avail_by_vet: [0, 2, 1, 1], accent_rgb: 0xfb923c,
+        max_cards: 2, avail_by_vet: [0, 3, 2, 1], accent_rgb: 0xfb923c,
     },
     // ID 33 — Hopper Bulk Supply Crawler
     UnitDef {
@@ -808,7 +808,7 @@ pub const UNIT_DEFS: [UnitDef; NUM_UNIT_TYPES] = [
         can_garrison: true, is_air: false, is_command: false, is_supply: false, is_jammer: false,
         transport_cap: 0, target_domain: TARGET_GROUND, terrain_affinity: AFFINITY_URBAN,
         traits: TRAIT_EXPENDABLE, chassis_kind: CHASSIS_INF_LINE,
-        max_cards: 3, avail_by_vet: [12, 8, 6, 0], accent_rgb: 0xfb923c,
+        max_cards: 3, avail_by_vet: [10, 7, 5, 0], accent_rgb: 0xfb923c,
     },
     // ID 36 — Overseer Discipline Node (WARNO Military Police!)
     UnitDef {
@@ -840,7 +840,7 @@ pub const UNIT_DEFS: [UnitDef; NUM_UNIT_TYPES] = [
         can_garrison: true, is_air: false, is_command: false, is_supply: false, is_jammer: false,
         transport_cap: 0, target_domain: TARGET_GROUND, terrain_affinity: AFFINITY_URBAN,
         traits: TRAIT_SHOCK | TRAIT_THERMOBARIC, chassis_kind: CHASSIS_INF_SHIELD,
-        max_cards: 3, avail_by_vet: [8, 6, 4, 0], accent_rgb: 0xf97316,
+        max_cards: 3, avail_by_vet: [7, 5, 4, 0], accent_rgb: 0xf97316,
     },
     // ID 38 — Furnace Incendiary Squad (RPO-A Shmel!)
     UnitDef {
@@ -1032,7 +1032,7 @@ pub const UNIT_DEFS: [UnitDef; NUM_UNIT_TYPES] = [
         can_garrison: false, is_air: false, is_command: false, is_supply: false, is_jammer: false,
         transport_cap: 0, target_domain: TARGET_GROUND, terrain_affinity: AFFINITY_OPEN,
         traits: 0, chassis_kind: CHASSIS_VEH_MBT,
-        max_cards: 3, avail_by_vet: [7, 5, 3, 0], accent_rgb: 0xfb923c,
+        max_cards: 3, avail_by_vet: [6, 4, 3, 0], accent_rgb: 0xfb923c,
     },
     // ID 50 — Moloch-80U Reactive Heavy Tank (T-80U + GLATGM!)
     UnitDef {
@@ -1244,7 +1244,7 @@ pub const UNIT_DEFS: [UnitDef; NUM_UNIT_TYPES] = [
         can_garrison: false, is_air: false, is_command: true, is_supply: false, is_jammer: false,
         transport_cap: 0, target_domain: TARGET_GROUND, terrain_affinity: AFFINITY_WOODS,
         traits: TRAIT_FORWARD_DEPLOY, chassis_kind: CHASSIS_CMD_MAST,
-        max_cards: 2, avail_by_vet: [0, 3, 2, 1], accent_rgb: 0xe879f9,
+        max_cards: 3, avail_by_vet: [6, 5, 4, 2], accent_rgb: 0xe879f9,
     },
     // ID 63 — Sovereign Command Spider-Walker
     UnitDef {
@@ -1260,7 +1260,7 @@ pub const UNIT_DEFS: [UnitDef; NUM_UNIT_TYPES] = [
         can_garrison: false, is_air: false, is_command: true, is_supply: false, is_jammer: false,
         transport_cap: 0, target_domain: TARGET_GROUND, terrain_affinity: AFFINITY_WOODS,
         traits: TRAIT_FORWARD_DEPLOY | TRAIT_TERROR_AURA, chassis_kind: CHASSIS_MECH_SPIDER,
-        max_cards: 1, avail_by_vet: [0, 2, 1, 1], accent_rgb: 0xd946ef,
+        max_cards: 2, avail_by_vet: [0, 3, 2, 1], accent_rgb: 0xd946ef,
     },
     // ID 64 — Siphon Stealth Supply Skimmer
     UnitDef {
@@ -1340,7 +1340,7 @@ pub const UNIT_DEFS: [UnitDef; NUM_UNIT_TYPES] = [
         can_garrison: true, is_air: false, is_command: false, is_supply: false, is_jammer: false,
         transport_cap: 0, target_domain: TARGET_GROUND, terrain_affinity: AFFINITY_WOODS,
         traits: TRAIT_SPECIAL_FORCES | TRAIT_FORWARD_DEPLOY | TRAIT_SHOCK, chassis_kind: CHASSIS_INF_PHASE,
-        max_cards: 2, avail_by_vet: [0, 0, 4, 2], accent_rgb: 0xd946ef,
+        max_cards: 2, avail_by_vet: [0, 0, 5, 3], accent_rgb: 0xd946ef,
     },
     // ID 69 — Viper Neuro-Toxin Troopers
     UnitDef {

@@ -14,9 +14,10 @@ Native low-latency cyberpunk squad-tactics RTS inspired by **WARNO** operational
   - **7 Hard Counterplay Laws:** Small Arms (`pen <= 3`) bounce for `0 HP` vs heavy armor (`>= 5`); KE scales `+1 AP / 45 px` closer & ignores ERA while HEAT/ATGM stays constant and is halved/absorbed by ERA; strict domain gating (`GND` / `AIR` / `BOTH` / `SEAD`); toggleable **`[R]` Radar AA** ↔ **SEAD** ↔ **Optical SAM** triangle; **Thermobaric / Neuro-Toxin** cover bypass & garrison flushing (`0 HP` vs sealed MBTs); **Indirect Artillery (`[B]` / `Shift+B`)** with `min_range`, Recon **Corrected Shot** (`-45%` scatter), smoke shells, and counter-battery reveal pings; full WARNO traits (`SHOCK`, `RESOLUTE`, `SPECIAL_FORCES`, `SECURITY`, `GSR`, `SNIPER`, `EXPENDABLE` + `OVERSEER` aura, `TERROR_AURA`, `SALVAGE`, `STABILIZED`, `SUBTERRANEAN` burrowing, and `AMPHIBIOUS` river crossing).
   - **Terrain Affinity Badges (`[WDS]`, `[URB]`, `[OPN]`, `[AMP]`):** Woodland stalkers, urban breachers, open-ground rail-tanks, and amphibious hover/wader vehicles each excel in their home biome and suffer penalties outside it.
 
-- **WARNO 50-AP Battlegroup Armory, Unit Cards & 7-Tab Call-In HUD** ([src/engine/deck.rs](src/engine/deck.rs), [src/render/framebuffer.rs](src/render/framebuffer.rs)):
-  - Full-screen **`ARMORY`** (`[A]` from Launch Menu) with strict **`50 AP`** budget, faction-asymmetric escalating slot costs across all **7 WARNO tabs** (`LOG`, `INF`, `REC`, `ARM`, `ART`, `AA/EW`, `VTL`), hard per-unit `max_cards`, **Veterancy (`0..3`) vs Availability** curves, infantry transport pairing (`ON FOOT`/`APC`/`IFV`/`MOLE`), saved JSON armies (`~/.config/neon-order/armies/`), portable `NO1-` deck codes, and a **32-direction auto-rotating Tactical Dossier turntable**.
-  - Live in-battle **7-Tab Unit Card Call-In Bar (`F1–F7`)** tracking per-card remaining availability pools (`rem/max`), `[R]` Radar AA toggle, and `[B]` / `Shift+B` Indirect Artillery fire-position orders.
+- **Regiment / Named Platoon Army Designer (`50 AP`), Unit Cards & 7-Tab Call-In HUD** ([src/engine/deck.rs](src/engine/deck.rs), [src/render/framebuffer.rs](src/render/framebuffer.rs)):
+  - Full-screen **`ARMORY`** (`[A]` from Launch Menu) opening directly in **Regiment Platoon View (`PLATOONS | BY TAB`)**: arrange your battlegroup into up to **10 Named Platoons (Control Groups `1–9, 0`)**, each with its own default formation (`WEDGE`, `LINE`, `SPREAD`, `COLUMN`, `KEEP`) and live card/unit/wave-REQ summary. All 3 official starter Regiments (`PAX-0 REGIMENT`, `79TH FOUNDRY REGT`, `VELVET NULL REGT`) ship pre-arranged into 7 authentic combined-arms Platoons (`[1]..[7]`).
+  - Strict WARNO **`50 AP`** budget with faction-asymmetric escalating slot costs across all **7 tabs** (`LOG`, `INF`, `REC`, `ARM`, `ART`, `AA/EW`, `VTL`), expanded **5-slot `LOG` tabs** with ample Command Units (**13 reserve CVs** in every starter Regiment, up to **24 max deck CVs**), hard per-unit `max_cards`, live-updating **Veterancy (`0..3`) vs Availability** stats (`ACC`, `RLD`, `SUP`, `REC`), infantry transport pairing (`ON FOOT`/`APC`/`IFV`/`MOLE`), saved JSON armies (`~/.config/neon-order/armies/`), backward-compatible `NO1-...~...` deck codes, and a **32-direction auto-rotating Tactical Dossier turntable**.
+  - Live in-battle **Auto-Joining Control Groups (`1–0`)**, **1-Click `+WAVE[X]` Platoon Wave Call-In**, and **7-Tab Unit Card Call-In Bar (`F1–F7`)** showing gold Platoon badges (`[1]..[0]`) and remaining availability pools (`rem/max`), alongside `[R]` Radar AA toggle and `[B]` / `Shift+B` Indirect Artillery fire-position orders.
 
 - **Deterministic Fixed-Point Engine & Memento Rollback** ([src/engine/state.rs](src/engine/state.rs), [src/engine/replay.rs](src/engine/replay.rs)):
   - Contiguous `#[repr(C)]` flat SoA `SimState` (`512` units, `1,024` projectiles, `64` smokes, `64` fires, `64` burning wrecks, `240×240` tile map, embedded `xoshiro128**` PRNG) enabling instant `memcpy` frame snapshots, live GGPO `RB-20` rollback, 4-lane avalanche checksum verification, and compact binary **`NOR4`** `.nor` replays embedding both custom ArmyDecks.
@@ -42,12 +43,12 @@ Native low-latency cyberpunk squad-tactics RTS inspired by **WARNO** operational
 ```bash
 cargo run --release                                            # Launch NEON ORDER
 cargo test --release --lib                                     # Run 11 library & WARNO RPS unit tests
-cargo test --release --test determinism -- --test-threads=1    # Run full 30-test determinism, AI, balance & 92-sprite suite
-cargo run --release --bin balance_sim                          # Run 32-check Role-Fitness matrix + 18-match 3-faction tournament
+cargo test --release --test determinism -- --test-threads=1    # Run full 31-test determinism, AI, balance, Platoons & 92-sprite suite
+cargo run --release --bin balance_sim                          # Run Stage A (32-check RPS), Stage B (18-match) & Stage C (AP/REQ economy)
 cargo run --release --bin audit_maps [out_dir]                 # Audit all 3 maps & export overview/closeup PNGs
 cargo run --release --bin bake_sprites -- --bespoke out.png    # Export all 15 previously-shared unit groups (92 bespoke sheets)
 cargo run --release --bin bake_sprites -- --showcase out.png   # Export 3-faction 33-chassis Dota 2 silhouette showcase
-cargo run --release -- --dump-ui-shots [out_dir]               # Headlessly render Launch, Armory, Picker & 7-Tab HUD PNGs
+cargo run --release -- --dump-ui-shots [out_dir]               # Headlessly render Launch, Platoons, Armory, Picker & 7-Tab HUD PNGs
 cargo run --release --bin profile_perf                         # Run headless render + simulation latency benchmark
 ```
 

@@ -57,6 +57,8 @@ pub struct SimState {
     pub deck_vet: [[u8; MAX_DECK_CARDS]; 2],  // card slot -> veterancy 0..=3
     pub deck_rem: [[u8; MAX_DECK_CARDS]; 2],  // live remaining call-in availability per card
     pub deck_max: [[u8; MAX_DECK_CARDS]; 2],  // initial availability per card
+    pub deck_platoon: [[u8; MAX_DECK_CARDS]; 2], // card slot -> Regiment Platoon / Control Group 0..9 or NO_PLATOON
+    pub platoon_form: [[u8; MAX_PLATOONS]; 2],   // Regiment Platoon 0..9 -> default formation shape!
 
     // Destructible terrain + 3-tier elevation + terrain-shaped Control Area masks + O(1) tile->building lookup
     // (57,600 tiles each; divisible by 4, zero implicit padding!)
@@ -102,6 +104,7 @@ pub struct SimState {
     pub u_sub_depth: [u8; MAX_UNITS],     // 0 = surface, 1..=20 = burrowed subterranean (Mole Drill-APC!)
     pub u_fire_pos_active: [u8; MAX_UNITS], // 1 = indirect artillery / mortar engaging ground Fire Position!
     pub u_cb_ping_ttl: [u8; MAX_UNITS],   // >0 = recently fired indirect artillery counter-battery reveal ticks!
+    pub u_platoon: [u8; MAX_UNITS],       // Regiment Platoon / pre-assigned control group 0..9 or NO_PLATOON (255)!
 
     pub u_target_bldg: [u16; MAX_UNITS],  // BLDG_NONE (0xFFFF) or 0..479 building to enter/demolish!
     pub u_garrison_bldg: [i16; MAX_UNITS], // -1 outside, 0..479 standing building index
@@ -828,6 +831,11 @@ impl SimState {
         self.deck_card_cnt = [0, 0];
         self.deck_trn[0].fill(NO_TRANSPORT);
         self.deck_trn[1].fill(NO_TRANSPORT);
+        self.deck_platoon[0].fill(NO_PLATOON);
+        self.deck_platoon[1].fill(NO_PLATOON);
+        self.platoon_form[0].fill(FORM_PRESERVE);
+        self.platoon_form[1].fill(FORM_PRESERVE);
+        self.u_platoon.fill(NO_PLATOON);
         self.apply_deck(0, &crate::engine::deck::ArmyDeck::starter_deck(FACTION_AEGIS));
         self.apply_deck(1, &crate::engine::deck::ArmyDeck::starter_deck(FACTION_FERRUM));
         self.tile_zone.fill(-1);
@@ -872,6 +880,10 @@ impl SimState {
         self.deck_vet[t].fill(0);
         self.deck_rem[t].fill(0);
         self.deck_max[t].fill(0);
+        self.deck_platoon[t].fill(NO_PLATOON);
+        for p in 0..MAX_PLATOONS {
+            self.platoon_form[t][p] = deck.platoons[p].formation.min(FORM_SPREAD);
+        }
         let n = deck.cards.len().min(MAX_DECK_CARDS);
         self.deck_card_cnt[t] = n as i32;
         for (slot, c) in deck.cards.iter().take(n).enumerate() {
@@ -883,6 +895,7 @@ impl SimState {
             self.deck_vet[t][slot] = vet;
             self.deck_rem[t][slot] = avail;
             self.deck_max[t][slot] = avail;
+            self.deck_platoon[t][slot] = if (c.platoon as usize) < MAX_PLATOONS { c.platoon } else { NO_PLATOON };
         }
     }
 
@@ -959,6 +972,7 @@ impl SimState {
                 self.u_sub_depth[i] = 0;
                 self.u_fire_pos_active[i] = 0;
                 self.u_cb_ping_ttl[i] = 0;
+                self.u_platoon[i] = NO_PLATOON;
                 self.u_garrison_bldg[i] = -1;
                 self.u_passenger[i] = -1;
                 self.u_loaded_in[i] = -1;
@@ -1183,35 +1197,50 @@ impl SimState {
             None
         };
 
+        let stamp_platoon = |st: &mut SimState, uid: i16, slot_opt: Option<usize>| {
+            if uid >= 0 {
+                let plt = slot_opt
+                    .map(|s| st.deck_platoon[t_idx][s])
+                    .unwrap_or(NO_PLATOON);
+                st.u_platoon[uid as usize] = plt;
+            }
+        };
+
         // 1. Two Command Units (Home CV right inside Home sector + Forward Assault CV!)
         let cmd1_slot = find_slot(self, None, &|d, _| d.is_command);
         let cmd1_ut = cmd1_slot.map(|s| self.deck_unit[t_idx][s]).unwrap_or(UTYPE_COMMAND);
         let cmd1_vet = cmd1_slot.map(|s| self.deck_vet[t_idx][s].max(1)).unwrap_or(2);
-        self.spawn_unit(team, cmd1_ut, home_sec.x_tiles * t, home_sec.y_tiles * t, cmd1_vet);
+        let id = self.spawn_unit(team, cmd1_ut, home_sec.x_tiles * t, home_sec.y_tiles * t, cmd1_vet);
+        stamp_platoon(self, id, cmd1_slot);
 
         let cmd2_slot = find_slot(self, Some(cmd1_ut), &|d, _| d.is_command).or(cmd1_slot);
         let cmd2_ut = cmd2_slot.map(|s| self.deck_unit[t_idx][s]).unwrap_or(cmd1_ut);
         let cmd2_vet = cmd2_slot.map(|s| self.deck_vet[t_idx][s]).unwrap_or(1);
-        self.spawn_unit(team, cmd2_ut, (home_sec.x_tiles + dir * 6) * t, (home_sec.y_tiles - 4) * t, cmd2_vet);
+        let id = self.spawn_unit(team, cmd2_ut, (home_sec.x_tiles + dir * 6) * t, (home_sec.y_tiles - 4) * t, cmd2_vet);
+        stamp_platoon(self, id, cmd2_slot);
 
         // 2. Logistics: 1 Supply Rig (+ 1 Salvage Crane if faction deck carries `TRAIT_SALVAGE`!)
         let sup_slot = find_slot(self, None, &|d, _| d.is_supply && (d.traits & TRAIT_SALVAGE) == 0)
             .or_else(|| find_slot(self, None, &|d, _| d.is_supply));
         if let Some(s) = sup_slot {
-            self.spawn_unit(team, self.deck_unit[t_idx][s], (home_sec.x_tiles - dir * 5) * t, (home_sec.y_tiles + 2) * t, self.deck_vet[t_idx][s]);
+            let id = self.spawn_unit(team, self.deck_unit[t_idx][s], (home_sec.x_tiles - dir * 5) * t, (home_sec.y_tiles + 2) * t, self.deck_vet[t_idx][s]);
+            stamp_platoon(self, id, Some(s));
         }
         if let Some(s) = find_slot(self, sup_slot.map(|x| self.deck_unit[t_idx][x]), &|d, _| (d.traits & TRAIT_SALVAGE) != 0) {
-            self.spawn_unit(team, self.deck_unit[t_idx][s], (home_sec.x_tiles - dir * 3) * t, (home_sec.y_tiles + 6) * t, self.deck_vet[t_idx][s]);
+            let id = self.spawn_unit(team, self.deck_unit[t_idx][s], (home_sec.x_tiles - dir * 3) * t, (home_sec.y_tiles + 6) * t, self.deck_vet[t_idx][s]);
+            stamp_platoon(self, id, Some(s));
         }
 
         // 3. Heavy Armor (2 distinct armor units across Center & South lanes)
         let arm1 = find_slot(self, None, &|d, _| d.tab == TAB_ARM);
         if let Some(s) = arm1 {
             let ut1 = self.deck_unit[t_idx][s];
-            self.spawn_unit(team, ut1, (home_sec.x_tiles + dir * 8) * t, home_sec.y_tiles * t, self.deck_vet[t_idx][s].max(1));
+            let id = self.spawn_unit(team, ut1, (home_sec.x_tiles + dir * 8) * t, home_sec.y_tiles * t, self.deck_vet[t_idx][s].max(1));
+            stamp_platoon(self, id, Some(s));
             let arm2 = find_slot(self, Some(ut1), &|d, _| d.tab == TAB_ARM).or(arm1);
             if let Some(s2) = arm2 {
-                self.spawn_unit(team, self.deck_unit[t_idx][s2], front_tx * t, entries[2].1 * t, self.deck_vet[t_idx][s2]);
+                let id2 = self.spawn_unit(team, self.deck_unit[t_idx][s2], front_tx * t, entries[2].1 * t, self.deck_vet[t_idx][s2]);
+                stamp_platoon(self, id2, Some(s2));
             }
         }
 
@@ -1219,15 +1248,18 @@ impl SimState {
         if let Some(s) = find_slot(self, None, &|d, _| d.tab == TAB_AA && !d.is_jammer)
             .or_else(|| find_slot(self, None, &|d, _| d.tab == TAB_AA))
         {
-            self.spawn_unit(team, self.deck_unit[t_idx][s], (home_sec.x_tiles + dir * 9) * t, (home_sec.y_tiles - 1) * t, self.deck_vet[t_idx][s]);
+            let id = self.spawn_unit(team, self.deck_unit[t_idx][s], (home_sec.x_tiles + dir * 9) * t, (home_sec.y_tiles - 1) * t, self.deck_vet[t_idx][s]);
+            stamp_platoon(self, id, Some(s));
         }
         if let Some(s) = find_slot(self, None, &|d, _| d.is_jammer && !d.is_air) {
-            self.spawn_unit(team, self.deck_unit[t_idx][s], (home_sec.x_tiles + dir * 7) * t, (home_sec.y_tiles + 4) * t, self.deck_vet[t_idx][s]);
+            let id = self.spawn_unit(team, self.deck_unit[t_idx][s], (home_sec.x_tiles + dir * 7) * t, (home_sec.y_tiles + 4) * t, self.deck_vet[t_idx][s]);
+            stamp_platoon(self, id, Some(s));
         }
         if let Some(s) = find_slot(self, None, &|d, _| (d.traits & TRAIT_INDIRECT_ARTY) != 0 && (d.traits & TRAIT_SMOKE_ARTY) == 0)
             .or_else(|| find_slot(self, None, &|d, _| d.tab == TAB_ART))
         {
-            self.spawn_unit(team, self.deck_unit[t_idx][s], (home_sec.x_tiles - dir * 7) * t, (home_sec.y_tiles - 5) * t, self.deck_vet[t_idx][s]);
+            let id = self.spawn_unit(team, self.deck_unit[t_idx][s], (home_sec.x_tiles - dir * 7) * t, (home_sec.y_tiles - 5) * t, self.deck_vet[t_idx][s]);
+            stamp_platoon(self, id, Some(s));
         }
 
         // 5. Foot Infantry Core (Overseer first if present, plus 2 line/assault squads!)
@@ -1237,12 +1269,14 @@ impl SimState {
         {
             let ut = self.deck_unit[t_idx][s];
             inf1_ut = Some(ut);
-            self.spawn_unit(team, ut, (home_sec.x_tiles + dir * 7) * t, (home_sec.y_tiles + 5) * t, self.deck_vet[t_idx][s]);
+            let id = self.spawn_unit(team, ut, (home_sec.x_tiles + dir * 7) * t, (home_sec.y_tiles + 5) * t, self.deck_vet[t_idx][s]);
+            stamp_platoon(self, id, Some(s));
         }
         if let Some(s) = find_slot(self, inf1_ut, &|d, _| d.tab == TAB_INF && d.can_garrison)
             .or_else(|| find_slot(self, None, &|d, _| d.tab == TAB_INF && d.can_garrison))
         {
-            self.spawn_unit(team, self.deck_unit[t_idx][s], (front_tx - dir * 3) * t, (entries[2].1 - 2) * t, self.deck_vet[t_idx][s]);
+            let id = self.spawn_unit(team, self.deck_unit[t_idx][s], (front_tx - dir * 3) * t, (entries[2].1 - 2) * t, self.deck_vet[t_idx][s]);
+            stamp_platoon(self, id, Some(s));
         }
 
         // 6. Paired Loaded Transports (Center APC/Transport loaded to capacity + North/South IFV/Transport!)
@@ -1270,15 +1304,18 @@ impl SimState {
             let tx = (home_sec.x_tiles + dir * 6) * t;
             let ty = (home_sec.y_tiles - 5) * t;
             let tid = self.spawn_unit(team, trn, tx, ty, vet);
+            stamp_platoon(self, tid, Some(s));
             let cap = UNIT_DEFS[trn as usize].transport_cap.min(2);
             for _ in 0..cap {
                 let pid = self.spawn_unit(team, ut, tx, ty, vet);
+                stamp_platoon(self, pid, Some(s));
                 if tid >= 0 && pid >= 0 && (mode == 1 || mode == 2 || mode == 4) {
                     self.embark_unit(pid as usize, tid as usize);
                 }
             }
             // Extra empty/reserve carrier on South lane ready for deploy AI!
-            self.spawn_unit(team, trn, front_tx * t, (entries[2].1 + 4) * t, vet);
+            let id_res = self.spawn_unit(team, trn, front_tx * t, (entries[2].1 + 4) * t, vet);
+            stamp_platoon(self, id_res, Some(s));
         }
 
         let trn2_slot = find_slot(self, None, &|d, trn| {
@@ -1295,7 +1332,9 @@ impl SimState {
             let tx = (front_tx - dir) * t;
             let ty = entries[0].1 * t;
             let tid = self.spawn_unit(team, trn, tx, ty, vet);
+            stamp_platoon(self, tid, Some(s));
             let pid = self.spawn_unit(team, ut, tx, ty, vet);
+            stamp_platoon(self, pid, Some(s));
             if tid >= 0 && pid >= 0 && (mode == 1 || mode == 2 || mode == 4) {
                 self.embark_unit(pid as usize, tid as usize);
             }
@@ -1304,32 +1343,38 @@ impl SimState {
         // 7. Forward-Deployed Recon (36% Belt) & Deep Infiltrators (43% Belt)!
         let uav_slot = find_slot(self, None, &|d, _| d.tab == TAB_REC && d.is_air);
         if let Some(s) = uav_slot {
-            self.spawn_unit(team, self.deck_unit[t_idx][s], recon_tx * t, entries[1].1 * t, self.deck_vet[t_idx][s]);
+            let id = self.spawn_unit(team, self.deck_unit[t_idx][s], recon_tx * t, entries[1].1 * t, self.deck_vet[t_idx][s]);
+            stamp_platoon(self, id, Some(s));
         }
 
         let rec1_slot = find_slot(self, None, &|d, _| d.tab == TAB_REC && !d.is_air && d.can_garrison)
             .or_else(|| find_slot(self, None, &|d, _| d.tab == TAB_REC && !d.is_air));
         let rec1_ut = rec1_slot.map(|s| self.deck_unit[t_idx][s]);
         if let Some(s) = rec1_slot {
-            self.spawn_unit(team, self.deck_unit[t_idx][s], recon_tx * t, (entries[0].1 + 4) * t, self.deck_vet[t_idx][s].max(1));
+            let id = self.spawn_unit(team, self.deck_unit[t_idx][s], recon_tx * t, (entries[0].1 + 4) * t, self.deck_vet[t_idx][s].max(1));
+            stamp_platoon(self, id, Some(s));
         }
 
         let rec2_slot = find_slot(self, rec1_ut, &|d, _| d.tab == TAB_REC && !d.is_air)
             .or_else(|| find_slot(self, rec1_ut, &|d, _| d.deploy_tier == DEPLOY_RECON && !d.is_air && !d.is_command));
         let rec2_ut = rec2_slot.map(|s| self.deck_unit[t_idx][s]);
         if let Some(s) = rec2_slot {
-            self.spawn_unit(team, self.deck_unit[t_idx][s], (recon_tx + dir * 2) * t, (entries[2].1 - 4) * t, self.deck_vet[t_idx][s]);
+            let id = self.spawn_unit(team, self.deck_unit[t_idx][s], (recon_tx + dir * 2) * t, (entries[2].1 - 4) * t, self.deck_vet[t_idx][s]);
+            stamp_platoon(self, id, Some(s));
         }
 
         let inf_fwd1 = find_slot(self, None, &|d, _| d.deploy_tier == DEPLOY_INFILTRATE && !d.is_air);
         if let Some(s) = inf_fwd1 {
             let u1 = self.deck_unit[t_idx][s];
-            self.spawn_unit(team, u1, infil_tx * t, (entries[0].1 + 8) * t, self.deck_vet[t_idx][s].max(1));
+            let id1 = self.spawn_unit(team, u1, infil_tx * t, (entries[0].1 + 8) * t, self.deck_vet[t_idx][s].max(1));
+            stamp_platoon(self, id1, Some(s));
             if let Some(s2) = find_slot(self, Some(u1), &|d, _| d.deploy_tier == DEPLOY_INFILTRATE && !d.is_air) {
-                self.spawn_unit(team, self.deck_unit[t_idx][s2], infil_tx * t, (entries[1].1 + 8) * t, self.deck_vet[t_idx][s2].max(1));
+                let id2 = self.spawn_unit(team, self.deck_unit[t_idx][s2], infil_tx * t, (entries[1].1 + 8) * t, self.deck_vet[t_idx][s2].max(1));
+                stamp_platoon(self, id2, Some(s2));
             }
         } else if let Some(s) = find_slot(self, rec2_ut, &|d, _| d.deploy_tier == DEPLOY_RECON && !d.is_air && !d.is_command) {
-            self.spawn_unit(team, self.deck_unit[t_idx][s], recon_tx * t, (entries[1].1 + 8) * t, self.deck_vet[t_idx][s]);
+            let id = self.spawn_unit(team, self.deck_unit[t_idx][s], recon_tx * t, (entries[1].1 + 8) * t, self.deck_vet[t_idx][s]);
+            stamp_platoon(self, id, Some(s));
         }
     }
 }
