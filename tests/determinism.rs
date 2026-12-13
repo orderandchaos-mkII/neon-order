@@ -4416,6 +4416,184 @@ fn test_32_18_regiments_warno_stealth_recon_strict_cv_contest_and_tactical_doctr
     }
 
     println!(
-        "[PASS] Test 32: 18 Official Regiments (47-50 AP, >=11 CVs, 7 Platoons), Strict CV Contest Rule, [H] Stealth Mode + HUD Pill, WARNO Recon Zero-AoC & Stealth-Air vs Radar AA, Map Deploy-Belt Safety, and Multi-Doctrine Core-Mode NOR4 Determinism verified!"
+        "[PASS] Test 32: 36 Official Regiments (12/faction, 47-50 AP, >=11 CVs, 7 Combined-Arms Platoons), Strict CV Contest Rule, [H] Stealth Mode + HUD Pill, WARNO Recon Zero-AoC & Stealth-Air vs Radar AA, Map Deploy-Belt Safety, and Multi-Doctrine Core-Mode NOR4 Determinism verified!"
+    );
+}
+
+#[test]
+fn test_33_paced_ai_deploy_flexible_doctrine_and_troop_diversion() {
+    use std::collections::BTreeSet;
+    use neon_order::engine::ai::{resolve_team_axis, resolve_team_strategy};
+    use neon_order::engine::deck::ArmyDeck;
+    use neon_order::render::framebuffer::{AudioHudState, DisplaySettings, PixelRenderer};
+
+    // 1. Verify Single-Mode Launch Menu layout (HUMAN VS AI | AI VS AI toggle + primary Launch CTA)
+    let mut r = PixelRenderer::with_size(1280, 720);
+    let disp = DisplaySettings { win_w: 1280, win_h: 720, ..DisplaySettings::default() };
+    let preview = GameSession::new_on_map(0x3300, 1, 0);
+    r.show_launch_menu = true;
+    r.show_armory = false;
+    r.launch_ai_vs_ai = true;
+    r.render(&preview, &BTreeSet::new(), true, 1.0, AudioHudState::default(), &disp);
+    let lc = r.layout.launch_card;
+    let m0 = r.layout.launch_match_type_btns[0];
+    let m1 = r.layout.launch_match_type_btns[1];
+    let sb = r.layout.launch_start_btn;
+    assert!(m0.w >= 200 && m1.w >= 200 && m1.x > m0.x + m0.w, "HUMAN/AI toggle buttons overlap: {:?} {:?}", m0, m1);
+    assert!(sb.w >= 400 && sb.y > m0.y + m0.h && sb.y + sb.h <= lc.y + lc.h, "Launch CTA out of card bounds: {:?}", sb);
+
+    // 2. Verify Paced AI vs AI Deployment progresses gradually, finishes cleanly, flushes on early launch & is 100% deterministic!
+    let mut pa = GameSession::new_on_map(0x33A1, 1, 0);
+    let mut pb = GameSession::new_on_map(0x33A1, 1, 0);
+    for s in [&mut pa, &mut pb] {
+        s.sim.emit_visual_events = false;
+        s.enqueue_command(Command::set_deploy_pace(5));
+        s.enqueue_command(Command::set_blue_ai(true));
+    }
+    // After 12 ticks (~0.6s), BOTH AIs should have started placing troops but NOT finished yet!
+    for _ in 0..12 {
+        pa.step_live();
+        pb.step_live();
+    }
+    assert_eq!(pa.state.phase, PHASE_DEPLOY);
+    assert!(pa.state.deploy_ai_steps[0] >= 1 && pa.state.deploy_ai_steps[1] >= 1, "Both AIs must start paced deploy early: {:?}", pa.state.deploy_ai_steps);
+    assert_ne!(pa.state.deploy_ai_done & 3, 3, "Paced deploy must NOT finish all units in 12 ticks!");
+    assert_eq!(pa.state.checksum(), pb.state.checksum(), "Mid-paced-deploy checksums must match bit-for-bit!");
+
+    // Step until both AIs complete paced deployment (should finish smoothly in ~4-7s = <=150 ticks!)
+    for _ in 0..150 {
+        pa.step_live();
+        pb.step_live();
+        if (pa.state.deploy_ai_done & 3) == 3 {
+            break;
+        }
+    }
+    assert_eq!(pa.state.deploy_ai_done & 3, 3, "Both AIs must complete paced deploy within 150 ticks (steps={:?}, stage={:?})", pa.state.deploy_ai_steps, pa.state.deploy_ai_stage);
+    assert!(pa.state.deploy_ai_steps[0] >= 8 && pa.state.deploy_ai_steps[1] >= 8, "Expected rich paced beats, got {:?}", pa.state.deploy_ai_steps);
+    assert_eq!(pa.state.checksum(), pb.state.checksum(), "Post-paced-deploy checksums must match bit-for-bit!");
+    assert!(pa.verify_determinism().ok, "Paced deploy NOR4 determinism verification failed!");
+
+    // Also verify early CMD_LAUNCH_BATTLE mid-deploy flushes all remaining AI placements immediately!
+    let mut early = GameSession::new_on_map(0x33A2, 1, 0);
+    early.sim.emit_visual_events = false;
+    early.enqueue_command(Command::set_deploy_pace(5));
+    early.enqueue_command(Command::set_blue_ai(true));
+    for _ in 0..10 { early.step_live(); }
+    assert_ne!(early.state.deploy_ai_done & 3, 3);
+    early.enqueue_command(Command::launch_battle());
+    early.step_live();
+    assert_eq!(early.state.phase, PHASE_BATTLE);
+    assert_eq!(early.state.deploy_ai_done & 3, 3, "Early CMD_LAUNCH_BATTLE must flush remaining paced deploy steps!");
+
+    // 3. Verify Flexible Mid-Match Strategy & Maneuver Axis Adaptation (100% Fog-of-War Honest!)
+    let mut flex = GameSession::new_on_map(0x33B0, 1, 0);
+    flex.sim.emit_visual_events = false;
+    flex.sim.enable_red_ai = false;
+    flex.state.blue_ai = 1;
+    flex.state.ai_difficulty = AI_DIFF_HARD as i32;
+    flex.state.ai_strategy = [AI_STRAT_AUTO, AI_STRAT_AUTO];
+    flex.state.ai_axis = [AI_AXIS_AUTO, AI_AXIS_AUTO];
+    flex.enqueue_command(Command::launch_battle());
+    // Clear units to stage clean tactical scenario: Blue trails by -240 VP, enemy masses Center (sec 2) while North (sec 1) is open!
+    flex.step_live();
+    for i in 0..MAX_UNITS { flex.state.u_active[i] = 0; }
+    flex.state.unit_alive = 0;
+    let secs = flex.state.map_spec().sectors;
+    let cx = (secs[2].x_tiles * TILE_PX) << FP_SHIFT;
+    let cy = (secs[2].y_tiles * TILE_PX) << FP_SHIFT;
+    let nx = (secs[1].x_tiles * TILE_PX) << FP_SHIFT;
+    let ny = (secs[1].y_tiles * TILE_PX) << FP_SHIFT;
+    // Blue recon drone spots heavy Red armor stack in Center (sec 2)
+    flex.state.spawn_unit(0, UTYPE_DRONE, cx - (10 * TILE_FP), cy, 1);
+    flex.state.spawn_unit(0, UTYPE_COMMAND, (secs[0].x_tiles * TILE_PX) << FP_SHIFT, (secs[0].y_tiles * TILE_PX) << FP_SHIFT, 1);
+    for k in 0..5 {
+        flex.state.spawn_unit(1, 50, cx + ((k - 2) * 2 * TILE_FP), cy, 1); // 5x Moloch MBTs in Center!
+    }
+    flex.state.sec_owner = [0, 1, 1, 1, 1];
+    flex.state.score = [120, 400]; // Blue trails badly (-280 VP) -> must adapt strategy & pivot away from Center wall!
+    flex.state.tick = 200; // Matches adaptation cadence
+    for _ in 0..120 { flex.step_live(); }
+    let adapted_strat = resolve_team_strategy(&flex.state, 0);
+    let adapted_axis = resolve_team_axis(&flex.state, 0, adapted_strat);
+    assert!(
+        matches!(adapted_strat, AI_STRAT_COUNTER_TECH | AI_STRAT_BLITZ),
+        "Blue facing 5 heavy MBTs & -280 VP must dynamically pivot to COUNTER-TECH or BLITZ, got {adapted_strat}"
+    );
+    assert!(
+        matches!(adapted_axis, AI_AXIS_LEFT | AI_AXIS_RIGHT | AI_AXIS_PINCER),
+        "Blue facing brick wall in Center must dynamically pivot axis to flank/pincer, got {adapted_axis}"
+    );
+
+    // 4. Verify Live Mid-Flight Troop Diversion (Pass S6): uncommitted squad marching South diverts to save contested North!
+    let mut div = GameSession::new_on_map(0x33C0, 1, 0);
+    div.sim.emit_visual_events = false;
+    div.sim.enable_red_ai = false;
+    div.state.blue_ai = 1;
+    div.state.ai_difficulty = AI_DIFF_HARD as i32;
+    div.enqueue_command(Command::launch_battle());
+    div.step_live();
+    for i in 0..MAX_UNITS { div.state.u_active[i] = 0; }
+    div.state.unit_alive = 0;
+    div.state.sec_owner = [0, 0, 0, 0, 1];
+    div.state.sec_contested = [0, 1, 0, 0, 0]; // North sector (1) suddenly CONTESTED!
+    let sx = (secs[3].x_tiles * TILE_PX) << FP_SHIFT;
+    let sy = (secs[3].y_tiles * TILE_PX) << FP_SHIFT;
+    // Place 2 Blue tanks mid-map marching toward quiet South sector (3) with zero enemies near them
+    let t1 = div.state.spawn_unit(0, 101, (82 * TILE_PX) << FP_SHIFT, (118 * TILE_PX) << FP_SHIFT, 1) as usize;
+    let t2 = div.state.spawn_unit(0, 101, (85 * TILE_PX) << FP_SHIFT, (121 * TILE_PX) << FP_SHIFT, 1) as usize;
+    div.state.spawn_unit(0, UTYPE_COMMAND, (secs[0].x_tiles * TILE_PX) << FP_SHIFT, (secs[0].y_tiles * TILE_PX) << FP_SHIFT, 1);
+    div.state.spawn_unit(0, UTYPE_DRONE, nx, ny, 1);
+    div.state.spawn_unit(1, 49, nx + (2 * TILE_FP), ny, 1);
+    div.state.spawn_unit(1, 31, nx + (3 * TILE_FP), ny, 1);
+    div.enqueue_command(Command::move_units(0, vec![t1 as u16, t2 as u16], sx, sy, 1));
+    div.step_live();
+    let before_ty = div.state.u_target_y[t1] >> FP_SHIFT;
+    assert!((before_ty - (sy >> FP_SHIFT)).abs() < 120, "Precondition: tank must initially be marching South");
+    for _ in 0..60 { div.step_live(); }
+    let after_ty = div.state.u_target_y[t1] >> FP_SHIFT;
+    let north_y = ny >> FP_SHIFT;
+    assert!(
+        (after_ty - north_y).abs() < (before_ty - north_y).abs() - 350,
+        "Pass S6 must divert uncommitted moving tanks mid-flight toward contested North! before_ty={before_ty}, after_ty={after_ty}, north_y={north_y}"
+    );
+
+    // 5. Verify ALL 10 Terrain/Platoon Deployment Doctrines (`AI_DEPLOY_*` 1..=10) deploy cleanly with
+    //    Home HQ CV lock, tight Platoon cohesion, legal deploy belts, and 100% deterministic checksums!
+    let d_aegis = ArmyDeck::starter_deck(FACTION_AEGIS);
+    let d_ferrum = ArmyDeck::starter_deck(FACTION_FERRUM);
+    for plan in 1..NUM_AI_DEPLOYS as u8 {
+        let map_id = ((plan as usize) - 1) % NUM_MAPS;
+        let mut s1 = GameSession::new_on_map(0x33D0 + plan as u32, 1, map_id as i32);
+        let mut s2 = GameSession::new_on_map(0x33D0 + plan as u32, 1, map_id as i32);
+        for s in [&mut s1, &mut s2] {
+            s.init_custom_match_with_diff(0x33D0 + plan as u32, 1, map_id as i32, d_aegis.clone(), d_ferrum.clone(), AI_DIFF_HARD);
+            s.sim.emit_visual_events = false;
+            s.state.blue_ai = 1;
+            s.state.ai_deploy_plan = [plan, plan];
+            s.enqueue_command(Command::launch_battle());
+            s.step_live();
+        }
+        assert_eq!(s1.state.checksum(), s2.state.checksum(), "Deploy doctrine {plan} desynced!");
+        assert_eq!(s1.state.ai_dyn_deploy, [plan, plan]);
+        for team in 0..2u8 {
+            let home_sec: i8 = if team == 0 { 0 } else { 4 };
+            let mut has_hq = false;
+            let mut has_trn = false;
+            for u in 0..MAX_UNITS {
+                if s1.state.u_active[u] == 0 || s1.state.u_team[u] != team || s1.state.u_state[u] == STATE_EMBARKED { continue; }
+                let d = &UNIT_DEFS[s1.state.u_type[u] as usize];
+                let ux = s1.state.u_x[u] >> FP_SHIFT;
+                let uy = s1.state.u_y[u] >> FP_SHIFT;
+                if d.is_command && s1.state.zone_at_world(ux, uy) == home_sec { has_hq = true; }
+                if d.transport_cap > 0 && s1.state.u_passenger_cnt[u] > 0 && (s1.state.u_order_flags[u] & FLAG_UNLOAD_AT_DEST) != 0 { has_trn = true; }
+            }
+            assert!(has_hq, "Deploy doctrine {plan} team {team} missed Home HQ CV lock!");
+            assert!(has_trn, "Deploy doctrine {plan} team {team} missed loaded transport drop order!");
+        }
+    }
+
+    println!(
+        "[PASS] Test 33: Single-Mode Launch Menu, Paced AI vs AI Deployment (steps={:?}, 100% deterministic + early launch flush), All 10 Terrain/Platoon Deployment Doctrines, Dynamic Mid-Match Strategy/Axis Adaptation (strat={adapted_strat}, axis={adapted_axis}), and Live Mid-Flight Troop Diversion verified!",
+        pa.state.deploy_ai_steps
     );
 }

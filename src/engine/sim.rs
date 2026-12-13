@@ -126,7 +126,7 @@ impl Simulation {
 
     #[inline]
     #[allow(clippy::too_many_arguments)]
-    fn push_event(&mut self, kind: u8, team: u8, x0: i32, y0: i32, x1: i32, y1: i32, val: i16, text: &'static str) {
+    pub(crate) fn push_event(&mut self, kind: u8, team: u8, x0: i32, y0: i32, x1: i32, y1: i32, val: i16, text: &'static str) {
         if !self.emit_visual_events || self.ev_count >= MAX_EVENTS {
             return;
         }
@@ -829,6 +829,9 @@ impl Simulation {
             }
             CMD_SET_AI_DIFF => {
                 s.ai_difficulty = (cmd.flags as i32).clamp(0, (NUM_AI_DIFFS - 1) as i32);
+            }
+            CMD_SET_DEPLOY_PACE => {
+                s.deploy_pace_ticks = (cmd.flags as i32).clamp(0, 40);
             }
             CMD_MOVE => {
                 if cmd.unit_ids.is_empty() { return; }
@@ -1592,6 +1595,7 @@ impl Simulation {
                         let (px, py) = s.nearest_building_perimeter_fp(tb as usize, cmd.x_fp, cmd.y_fp, MOVE_INFANTRY);
                         let uid = s.spawn_unit(team, ut, px, py, vet);
                         if uid >= 0 {
+                            s.u_platoon[uid as usize] = s.deck_platoon[t_idx][slot];
                             s.garrison_unit_into_building(uid as usize, tb as usize);
                             s.req[t_idx] -= total_cost;
                             s.deck_rem[t_idx][slot] -= 1;
@@ -2218,18 +2222,35 @@ impl Simulation {
 
         if s.phase == PHASE_DEPLOY {
             if s.tick >= 1 && s.winner == -1 {
-                if s.blue_ai == 1 && (s.deploy_ai_done & 1) == 0 {
-                    crate::engine::ai::run_deploy_phase_ai(self, s, 0);
-                    s.deploy_ai_done |= 1;
-                }
-                if self.enable_red_ai && (s.deploy_ai_done & 2) == 0 {
-                    crate::engine::ai::run_deploy_phase_ai(self, s, 1);
-                    s.deploy_ai_done |= 2;
+                let pace = s.deploy_pace_ticks;
+                if pace <= 0 {
+                    // Instantaneous headless/test deploy path (100% backward-compatible!)
+                    if s.blue_ai == 1 && (s.deploy_ai_done & 1) == 0 {
+                        crate::engine::ai::run_deploy_phase_ai(self, s, 0);
+                        s.deploy_ai_done |= 1;
+                    }
+                    if self.enable_red_ai && (s.deploy_ai_done & 2) == 0 {
+                        crate::engine::ai::run_deploy_phase_ai(self, s, 1);
+                        s.deploy_ai_done |= 2;
+                    }
+                } else {
+                    // Paced-out live AI deployment! Blue & Red alternate smoothly by half-pace stagger!
+                    let stagger = (pace / 2).max(1);
+                    if s.blue_ai == 1 && (s.deploy_ai_done & 1) == 0 && (s.tick - 1) % pace == 0 {
+                        crate::engine::ai::step_deploy_phase_ai(self, s, 0);
+                    }
+                    if self.enable_red_ai
+                        && (s.deploy_ai_done & 2) == 0
+                        && s.tick >= 1 + stagger
+                        && (s.tick - 1 - stagger) % pace == 0
+                    {
+                        crate::engine::ai::step_deploy_phase_ai(self, s, 1);
+                    }
                 }
             }
             self.rebuild_spatial_grid(s);
             self.update_spotting(s, s.tick);
-            if s.tick <= 2 || s.tick % 10 == 0 {
+            if s.tick <= 2 || s.tick % 5 == 0 {
                 Self::update_aoc_frontline_active(s, &self.active_units[..self.active_count]);
             }
             s.tick = s.tick.wrapping_add(1);
@@ -5473,20 +5494,23 @@ mod warno_rps_tests {
         let mut sess = GameSession::new_on_map(0x1a08_0001, 1, 0); // Deploy phase, Blue = Aegis starter deck
         sess.sim.emit_visual_events = false;
         sess.sim.enable_red_ai = false;
-        // Card slot 4 in Aegis starter deck: Sylvan Jaegers (94, cost 48) + Bulwark APC (10, cost 40), vet 1 -> total 88 REQ!
-        let exp_ut = sess.state.deck_unit[0][4];
-        let exp_trn = sess.state.deck_trn[0][4];
+        // Find Sylvan Jaegers (94, cost 48) + Bulwark APC (10, cost 40), vet 1 -> total 88 REQ in Aegis starter deck!
+        let slot = (0..sess.state.deck_card_cnt[0] as usize)
+            .find(|&s| sess.state.deck_unit[0][s] == 94 && sess.state.deck_trn[0][s] == 10)
+            .expect("Sylvan Jaegers + Bulwark APC card in Aegis starter deck");
+        let exp_ut = sess.state.deck_unit[0][slot];
+        let exp_trn = sess.state.deck_trn[0][slot];
         assert_eq!(exp_ut, 94);
         assert_eq!(exp_trn, 10);
         let exp_cost = UNIT_DEFS[exp_ut as usize].cost + UNIT_DEFS[exp_trn as usize].cost;
         let req0 = sess.state.req[0];
-        let rem0 = sess.state.deck_rem[0][4];
+        let rem0 = sess.state.deck_rem[0][slot];
         let alive0 = sess.state.unit_alive;
         let deploy_y = sess.state.map_spec().blue_entry[1].1;
-        sess.enqueue_command(Command::spawn_card(0, 4, (36 * TILE_PX) << FP_SHIFT, (deploy_y * TILE_PX) << FP_SHIFT));
+        sess.enqueue_command(Command::spawn_card(0, slot as u8, (36 * TILE_PX) << FP_SHIFT, (deploy_y * TILE_PX) << FP_SHIFT));
         sess.step_live();
         assert_eq!(sess.state.req[0], req0 - exp_cost, "CMD_SPAWN_CARD must deduct combined unit+transport REQ");
-        assert_eq!(sess.state.deck_rem[0][4], rem0 - 1, "CMD_SPAWN_CARD must decrement deck_rem by 1");
+        assert_eq!(sess.state.deck_rem[0][slot], rem0 - 1, "CMD_SPAWN_CARD must decrement deck_rem by 1");
         assert_eq!(sess.state.unit_alive, alive0 + 2, "Paired transport card must spawn transport + infantry");
         let mut found_embarked_inf = false;
         for u in 0..MAX_UNITS {
@@ -5500,9 +5524,9 @@ mod warno_rps_tests {
         assert!(found_embarked_inf, "CMD_SPAWN_CARD must auto-embark infantry inside paired transport");
 
         // Zero availability rejects spawning!
-        sess.state.deck_rem[0][4] = 0;
+        sess.state.deck_rem[0][slot] = 0;
         let alive_after = sess.state.unit_alive;
-        sess.enqueue_command(Command::spawn_card(0, 4, (38 * TILE_PX) << FP_SHIFT, (deploy_y * TILE_PX) << FP_SHIFT));
+        sess.enqueue_command(Command::spawn_card(0, slot as u8, (38 * TILE_PX) << FP_SHIFT, (deploy_y * TILE_PX) << FP_SHIFT));
         sess.step_live();
         assert_eq!(sess.state.unit_alive, alive_after, "CMD_SPAWN_CARD must reject spawning when deck_rem == 0");
 

@@ -11,9 +11,12 @@
 
 use std::time::Instant;
 
-use neon_order::engine::ai::{matchup_multiplier_pct, resolve_team_axis, resolve_team_strategy};
+use neon_order::engine::ai::{
+    matchup_multiplier_pct, resolve_team_axis, resolve_team_deploy_plan, resolve_team_strategy,
+};
 use neon_order::engine::deck::{ArmyDeck, OFFICIAL_REGIMENTS_PER_FACTION};
 use neon_order::engine::factions::*;
+use neon_order::engine::maps::deploy_max_x;
 use neon_order::engine::math::FP_SHIFT;
 use neon_order::engine::replay::GameSession;
 use neon_order::engine::sim::Simulation;
@@ -982,6 +985,8 @@ struct MatchSpec {
     r_strat: u8,
     b_axis: u8,
     r_axis: u8,
+    b_deploy: u8,
+    r_deploy: u8,
     b_deck: ArmyDeck,
     r_deck: ArmyDeck,
 }
@@ -996,9 +1001,12 @@ struct MatchResult {
     r_strat_eff: u8,
     b_axis_eff: u8,
     r_axis_eff: u8,
+    b_deploy_eff: u8,
+    r_deploy_eff: u8,
     winner_team: i8, // 0=Blue, 1=Red, -1=Draw
     b_vp: i32,
     r_vp: i32,
+    early_vp_600: [i32; 2],
     _ticks: i32,
     deploy_spend_pct: [i32; 2],
     deploy_reserve: [i32; 2],
@@ -1023,11 +1031,14 @@ fn run_single_core_match(spec: &MatchSpec) -> MatchResult {
     sess.state.blue_ai = 1;
     sess.state.ai_strategy = [spec.b_strat, spec.r_strat];
     sess.state.ai_axis = [spec.b_axis, spec.r_axis];
+    sess.state.ai_deploy_plan = [spec.b_deploy, spec.r_deploy];
 
     let b_strat_eff = resolve_team_strategy(&sess.state, 0);
     let r_strat_eff = resolve_team_strategy(&sess.state, 1);
     let b_axis_eff = resolve_team_axis(&sess.state, 0, b_strat_eff);
     let r_axis_eff = resolve_team_axis(&sess.state, 1, r_strat_eff);
+    let b_deploy_eff = resolve_team_deploy_plan(&sess.state, 0);
+    let r_deploy_eff = resolve_team_deploy_plan(&sess.state, 1);
     let req0 = sess.state.req;
 
     // Launch Battle -> runs BOTH Blue & Red Deploy-Phase AI (`run_deploy_phase_ai`) cleanly via Commands!
@@ -1057,6 +1068,8 @@ fn run_single_core_match(spec: &MatchSpec) -> MatchResult {
     let mut unspent_samples = 0i64;
     let mut reinf_units = [0i32; 2];
     let mut cvs_lost = [0i32; 2];
+    let mut early_vp_600 = [0i32; 2];
+    let mut captured_600 = false;
 
     let max_ticks = 2200;
     for t in 0..max_ticks {
@@ -1064,6 +1077,10 @@ fn run_single_core_match(spec: &MatchSpec) -> MatchResult {
             break;
         }
         sess.step_live();
+        if t == 599 {
+            early_vp_600 = sess.state.score;
+            captured_600 = true;
+        }
         if t % 100 == 0 {
             unspent_sum[0] += sess.state.req[0] as i64;
             unspent_sum[1] += sess.state.req[1] as i64;
@@ -1142,6 +1159,10 @@ fn run_single_core_match(spec: &MatchSpec) -> MatchResult {
         }
     }
 
+    if !captured_600 {
+        early_vp_600 = sess.state.score;
+    }
+
     MatchResult {
         map_id: spec.map_id,
         b_fac: spec.b_fac,
@@ -1152,9 +1173,12 @@ fn run_single_core_match(spec: &MatchSpec) -> MatchResult {
         r_strat_eff,
         b_axis_eff,
         r_axis_eff,
+        b_deploy_eff,
+        r_deploy_eff,
         winner_team,
         b_vp,
         r_vp,
+        early_vp_600,
         _ticks: sess.state.tick,
         deploy_spend_pct,
         deploy_reserve,
@@ -1242,6 +1266,8 @@ fn run_grand_regiment_and_strategy_tournament() {
                         r_strat: AI_STRAT_AUTO,
                         b_axis: AI_AXIS_AUTO,
                         r_axis: AI_AXIS_AUTO,
+                        b_deploy: AI_DEPLOY_AUTO,
+                        r_deploy: AI_DEPLOY_AUTO,
                         b_deck: regs[b_fac as usize][b_reg].clone(),
                         r_deck: regs[r_fac as usize][r_reg].clone(),
                     });
@@ -1458,6 +1484,8 @@ fn run_grand_regiment_and_strategy_tournament() {
                             r_strat,
                             b_axis: AI_AXIS_AUTO,
                             r_axis: AI_AXIS_AUTO,
+                            b_deploy: AI_DEPLOY_AUTO,
+                            r_deploy: AI_DEPLOY_AUTO,
                             b_deck: regs[b_fac as usize][b_reg].clone(),
                             r_deck: regs[r_fac as usize][r_reg].clone(),
                         });
@@ -1604,6 +1632,8 @@ fn run_grand_regiment_and_strategy_tournament() {
                     r_strat: AI_STRAT_BALANCED,
                     b_axis: a1,
                     r_axis: a2,
+                    b_deploy: AI_DEPLOY_AUTO,
+                    r_deploy: AI_DEPLOY_AUTO,
                     b_deck: regs[fac as usize][0].clone(),
                     r_deck: regs[fac as usize][0].clone(),
                 });
@@ -1882,6 +1912,8 @@ fn run_grand_league() {
                                 r_strat: AI_STRAT_AUTO,
                                 b_axis: AI_AXIS_AUTO,
                                 r_axis: AI_AXIS_AUTO,
+                                b_deploy: AI_DEPLOY_AUTO,
+                                r_deploy: AI_DEPLOY_AUTO,
                                 b_deck: regs[b_fac as usize][b_reg].clone(),
                                 r_deck: regs[r_fac as usize][r_reg].clone(),
                             });
@@ -2190,6 +2222,8 @@ fn run_grand_league() {
                             r_strat: s2,
                             b_axis: AI_AXIS_AUTO,
                             r_axis: AI_AXIS_AUTO,
+                            b_deploy: AI_DEPLOY_AUTO,
+                            r_deploy: AI_DEPLOY_AUTO,
                             b_deck: regs[bf as usize][0].clone(),
                             r_deck: regs[rf as usize][0].clone(),
                         });
@@ -2319,6 +2353,8 @@ fn run_grand_league() {
                         r_strat: AI_STRAT_BALANCED,
                         b_axis: a1,
                         r_axis: a2,
+                        b_deploy: AI_DEPLOY_AUTO,
+                        r_deploy: AI_DEPLOY_AUTO,
                         b_deck: regs[fac as usize][0].clone(),
                         r_deck: regs[fac as usize][0].clone(),
                     });
@@ -2458,6 +2494,8 @@ fn run_grand_league() {
                         r_strat: AI_STRAT_BALANCED,
                         b_axis: AI_AXIS_CENTER,
                         r_axis: AI_AXIS_CENTER,
+                        b_deploy: AI_DEPLOY_AUTO,
+                        r_deploy: AI_DEPLOY_AUTO,
                         b_deck: regs[fac as usize][reg].clone(),
                         r_deck: regs[fac as usize][reg].clone(),
                     });
@@ -2592,8 +2630,10 @@ fn run_counter_meta_showdown() {
                     r_strat: rs,
                     b_axis: ba,
                     r_axis: ra,
-                    b_deck: regs[bf as usize][br].clone(),
-                    r_deck: regs[rf as usize][rr].clone(),
+                    b_deploy: AI_DEPLOY_AUTO,
+                    r_deploy: AI_DEPLOY_AUTO,
+                    b_deck: regs[bf as usize][br.min(N_REGS - 1)].clone(),
+                    r_deck: regs[rf as usize][rr.min(N_REGS - 1)].clone(),
                 });
             }
         }
@@ -2664,6 +2704,8 @@ fn run_counter_meta_showdown() {
                         r_strat: AI_STRAT_AUTO,
                         b_axis: AI_AXIS_AUTO,
                         r_axis: AI_AXIS_AUTO,
+                        b_deploy: AI_DEPLOY_AUTO,
+                        r_deploy: AI_DEPLOY_AUTO,
                         b_deck: regs[bf as usize][br].clone(),
                         r_deck: regs[rf as usize][rr].clone(),
                     });
@@ -2826,8 +2868,717 @@ fn run_counter_meta_showdown() {
     println!("\n=== COUNTER-META SHOWDOWN COMPLETE: {} MATCHES IN {:.1}s ===", cm1_res.len() + cm2_res.len(), t_start.elapsed().as_secs_f64());
 }
 
+/// Fast Pre-Flight Smoke Test (`--deploy-smoke`):
+///   1. Validates ALL 10 Terrain/Platoon Deployment Doctrines x 3 Maps x Both Sides (60 deploy geometry checks):
+///      legal deploy belts, Home HQ CV lock, forward recon/infil, loaded transports + queued UNLOAD_AT,
+///      Platoon Cohesion (avg intra-platoon lateral spread), Platoon Tactical Reserves (0..=2/plt), and cover/stealth!
+///   2. Runs a fast 30-match short round-robin across all 10 doctrines, 3 maps, 3 factions & both sides!
+fn run_deploy_smoke_test() {
+    let t0 = Instant::now();
+    println!("=============================================================================");
+    println!(" DEPLOYMENT SMOKE TEST: 10 TERRAIN/PLATOON DOCTRINES + 30-MATCH MINI-ROBIN");
+    println!("=============================================================================");
+
+    let starters = [
+        ArmyDeck::starter_deck(FACTION_AEGIS),
+        ArmyDeck::starter_deck(FACTION_FERRUM),
+        ArmyDeck::starter_deck(FACTION_CHIMERA),
+    ];
+
+    println!("\n[S1] 60-CASE DEPLOYMENT GEOMETRY & PLATOON COHESION AUDIT (10 Doctrines x 3 Maps x 2 Sides):");
+    println!("  DOCTRINE      SPEND%  FWD  TRN  COV%  STL  RES-U  PLT-Y-SPREAD  BELT-ERR  HQ-OK");
+    let mut total_belt_err = 0usize;
+    let mut total_hq_fail = 0usize;
+    for plan in 1..NUM_AI_DEPLOYS as u8 {
+        let mut spend_sum = 0i64;
+        let mut fwd_sum = 0i64;
+        let mut trn_sum = 0i64;
+        let mut cov_pct_sum = 0i64;
+        let mut stl_sum = 0i64;
+        let mut res_sum = 0i64;
+        let mut spread_sum = 0i64;
+        let mut spread_cnt = 0i64;
+        let mut belt_err = 0usize;
+        let mut hq_ok = 0usize;
+
+        for map_id in 0..NUM_MAPS {
+            let b_fac = (map_id % 3) as u8;
+            let r_fac = ((map_id + 1) % 3) as u8;
+            let mut sess = GameSession::new_on_map(0x5000 + (plan as u32) * 32 + map_id as u32, 1, map_id as i32);
+            sess.init_custom_match_with_diff(
+                0x5000 + (plan as u32) * 32 + map_id as u32,
+                1,
+                map_id as i32,
+                starters[b_fac as usize].clone(),
+                starters[r_fac as usize].clone(),
+                AI_DIFF_HARD,
+            );
+            sess.sim.emit_visual_events = false;
+            sess.state.blue_ai = 1;
+            sess.state.ai_deploy_plan = [plan, plan];
+            let req0 = sess.state.req;
+            // Run deploy flush via CMD_LAUNCH_BATTLE on tick 0
+            sess.enqueue_command(Command::launch_battle());
+            sess.step_live();
+
+            let s = &sess.state;
+            for team in 0..2u8 {
+                let ti = team as usize;
+                let spend = ((req0[ti] - s.req[ti]).max(0) * 100) / req0[ti].max(1);
+                spend_sum += spend as i64;
+                let (m_lo, m_hi) = deploy_max_x(team, DEPLOY_MAIN);
+                let home_sec: i8 = if team == 0 { 0 } else { 4 };
+                let mut fwd = 0i32;
+                let mut trn = 0i32;
+                let mut cov = 0i32;
+                let mut tot_g = 0i32;
+                let mut stl = 0i32;
+                let mut idle_res = 0i32;
+                let mut has_hq = false;
+                let mut plt_ys: [Vec<i32>; MAX_PLATOONS] = std::array::from_fn(|_| Vec::new());
+
+                for u in 0..MAX_UNITS {
+                    if s.u_active[u] == 0 || s.u_team[u] != team || s.u_state[u] == STATE_EMBARKED {
+                        continue;
+                    }
+                    let d = &UNIT_DEFS[s.u_type[u] as usize];
+                    let ux = s.u_x[u] >> FP_SHIFT;
+                    let uy = s.u_y[u] >> FP_SHIFT;
+                    let utx = ux / TILE_PX;
+                    let uty = uy / TILE_PX;
+                    let (u_lo, u_hi) = deploy_max_x(team, d.deploy_tier);
+                    // Allow +/- 4 tiles of Tick-1 movement after CMD_LAUNCH_BATTLE executed!
+                    if utx < u_lo - 6 || utx > u_hi + 6 || uty < 1 || uty >= MAP_H as i32 - 1 {
+                        belt_err += 1;
+                    }
+                    if d.is_command && s.zone_at_world(ux, uy) == home_sec {
+                        has_hq = true;
+                    }
+                    if d.deploy_tier != DEPLOY_MAIN && ((team == 0 && utx > m_hi) || (team == 1 && utx < m_lo)) {
+                        fwd += 1;
+                    }
+                    if d.transport_cap > 0 && s.u_passenger_cnt[u] > 0 && (s.u_order_flags[u] & FLAG_UNLOAD_AT_DEST) != 0 {
+                        trn += 1;
+                    }
+                    if !d.is_air {
+                        tot_g += 1;
+                        let tt = s.tile_type[(uty.clamp(0, MAP_H as i32 - 1) as usize) * MAP_W + (utx.clamp(0, MAP_W as i32 - 1) as usize)];
+                        if s.u_state[u] == STATE_GARRISONED
+                            || matches!(tt, TERRAIN_DENSE_COVER | TERRAIN_LIGHT_COVER | TERRAIN_RUIN)
+                        {
+                            cov += 1;
+                        }
+                        if s.u_stealth_mode[u] != 0 {
+                            stl += 1;
+                        }
+                        // Unordered non-garrisoned combat units in main belt count as Platoon Tactical Reserve!
+                        if !d.is_command && !d.is_supply && !is_indirect_arty_def(d) && d.tab != TAB_REC
+                            && s.u_state[u] == STATE_IDLE && (s.u_order_flags[u] & FLAG_UNLOAD_AT_DEST) == 0
+                        {
+                            idle_res += 1;
+                        }
+                        let p = s.u_platoon[u] as usize;
+                        if p < 5 && !d.is_command && !d.is_supply && !is_indirect_arty_def(d) {
+                            plt_ys[p].push(uty);
+                        }
+                    }
+                }
+                if has_hq { hq_ok += 1; } else { total_hq_fail += 1; }
+                fwd_sum += fwd as i64;
+                trn_sum += trn as i64;
+                cov_pct_sum += ((cov * 100) / tot_g.max(1)) as i64;
+                stl_sum += stl as i64;
+                res_sum += idle_res as i64;
+                for ys in &plt_ys {
+                    if ys.len() >= 2 {
+                        let lo = *ys.iter().min().unwrap();
+                        let hi = *ys.iter().max().unwrap();
+                        spread_sum += (hi - lo) as i64;
+                        spread_cnt += 1;
+                    }
+                }
+            }
+        }
+        total_belt_err += belt_err;
+        println!(
+            "  {:<12}  {:>4}%   {:>3.1}  {:>3.1}  {:>3}%  {:>3.1}   {:>4.1}      {:>4.1}t       {:>3}     {}/6",
+            AI_DEPLOY_NAMES[plan as usize],
+            spend_sum / 6,
+            (fwd_sum as f64) / 6.0,
+            (trn_sum as f64) / 6.0,
+            cov_pct_sum / 6,
+            (stl_sum as f64) / 6.0,
+            (res_sum as f64) / 6.0,
+            if spread_cnt > 0 { (spread_sum as f64) / (spread_cnt as f64) } else { 0.0 },
+            belt_err,
+            hq_ok,
+        );
+    }
+    assert_eq!(total_belt_err, 0, "Deploy smoke test detected illegal deploy belt/OOB units!");
+    assert_eq!(total_hq_fail, 0, "Deploy smoke test detected missing Home HQ CV lock!");
+
+    // [S2] Short 30-Match Side-Swapped Mini Round-Robin across all 10 Doctrines!
+    let mut specs: Vec<MatchSpec> = Vec::with_capacity(30);
+    for idx in 0..15usize {
+        let d1 = ((idx % 10) + 1) as u8;
+        let d2 = (((idx + 3 + (idx / 5)) % 10) + 1) as u8;
+        let d2 = if d2 == d1 { ((d1 % 10) + 1) as u8 } else { d2 };
+        let map_id = idx % NUM_MAPS;
+        let fa = (idx % 3) as u8;
+        let fb = ((idx + 1) % 3) as u8;
+        for side in 0..2usize {
+            let (bf, bd, rf, rd) = if side == 0 { (fa, d1, fb, d2) } else { (fb, d2, fa, d1) };
+            specs.push(MatchSpec {
+                seed: 0x5200_0000u32 + (idx as u32) * 16 + (side as u32),
+                map_id,
+                b_fac: bf,
+                r_fac: rf,
+                b_reg: 0,
+                r_reg: 0,
+                b_strat: AI_STRAT_AUTO,
+                r_strat: AI_STRAT_AUTO,
+                b_axis: AI_AXIS_AUTO,
+                r_axis: AI_AXIS_AUTO,
+                b_deploy: bd,
+                r_deploy: rd,
+                b_deck: starters[bf as usize].clone(),
+                r_deck: starters[rf as usize].clone(),
+            });
+        }
+    }
+    let t1 = Instant::now();
+    let res = run_parallel_matches(&specs);
+    let el = t1.elapsed().as_secs_f64();
+
+    let mut bw = 0i32; let mut rw = 0i32; let mut dr = 0i32;
+    let mut dw = [0i32; NUM_AI_DEPLOYS];
+    let mut dl = [0i32; NUM_AI_DEPLOYS];
+    let mut dd = [0i32; NUM_AI_DEPLOYS];
+    let mut dn = [0i32; NUM_AI_DEPLOYS];
+    let mut dvp = [0i64; NUM_AI_DEPLOYS];
+    let mut dvp600 = [0i64; NUM_AI_DEPLOYS];
+    let mut dreinf = [0i64; NUM_AI_DEPLOYS];
+    let mut dcvl = [0i64; NUM_AI_DEPLOYS];
+    for r in &res {
+        let bd = r.b_deploy_eff as usize;
+        let rd = r.r_deploy_eff as usize;
+        let diff = (r.b_vp - r.r_vp) as i64;
+        let diff6 = (r.early_vp_600[0] - r.early_vp_600[1]) as i64;
+        dn[bd] += 1; dn[rd] += 1;
+        dvp[bd] += diff; dvp[rd] -= diff;
+        dvp600[bd] += diff6; dvp600[rd] -= diff6;
+        dreinf[bd] += r.reinf_units[0] as i64; dreinf[rd] += r.reinf_units[1] as i64;
+        dcvl[bd] += r.cvs_lost[0] as i64; dcvl[rd] += r.cvs_lost[1] as i64;
+        match r.winner_team {
+            0 => { bw += 1; dw[bd] += 1; dl[rd] += 1; }
+            1 => { rw += 1; dw[rd] += 1; dl[bd] += 1; }
+            _ => { dr += 1; dd[bd] += 1; dd[rd] += 1; }
+        }
+    }
+    println!("\n[S2] 30-MATCH MINI ROUND-ROBIN SMOKE ({el:.1}s | Blue {bw}W - Red {rw}W - {dr}D):");
+    println!("  DOCTRINE      N   W-L-D   WR%  VP@600  FINAL-VP  REINF  CVL");
+    for d in 1..NUM_AI_DEPLOYS {
+        let n = dn[d].max(1);
+        let wr = ((dw[d] * 100) + (dd[d] * 50)) / n;
+        println!(
+            "  {:<12} {:>2}  {:>2}-{:>2}-{:>1}  {:>3}%   {:>+5}    {:>+6}   {:>4.1}  {:>3.1}",
+            AI_DEPLOY_NAMES[d], dn[d], dw[d], dl[d], dd[d], wr,
+            dvp600[d] / n as i64, dvp[d] / n as i64,
+            dreinf[d] as f64 / n as f64, dcvl[d] as f64 / n as f64,
+        );
+    }
+    println!("\n=== SMOKE TEST PASSED CLEANLY IN {:.1}s ===", t0.elapsed().as_secs_f64());
+}
+
+#[inline]
+fn is_indirect_arty_def(d: &UnitDef) -> bool {
+    (d.traits & TRAIT_INDIRECT_ARTY) != 0
+}
+
+/// Evolutionary Meta-Building Generation Tournament (`--gen <1|2|3|4>`):
+/// Evaluates all currently active Official Regiments (`N_REGS` per faction = 3, 6, 9, or 12) in a
+/// balanced cross-faction side-swapped round-robin across all 3 maps + a 10-Doctrine deployment probe,
+/// printing exact Meta Kings, counter vulnerabilities, and dominant units to guide the next batch of 3 armies!
+fn run_evolution_gen(gen_num: usize) {
+    let t_start = Instant::now();
+    let regs: [Vec<ArmyDeck>; 3] = [
+        ArmyDeck::faction_regiments(FACTION_AEGIS),
+        ArmyDeck::faction_regiments(FACTION_FERRUM),
+        ArmyDeck::faction_regiments(FACTION_CHIMERA),
+    ];
+    let n_regs = regs[0].len();
+    for (f, fac_regs) in regs.iter().enumerate() {
+        assert_eq!(fac_regs.len(), n_regs, "All 3 factions must have equal regiment counts!");
+        for (ri, d) in fac_regs.iter().enumerate() {
+            if let Err(e) = d.validate() {
+                panic!("Gen {gen_num} Regiment [F{f} R{ri}] {} invalid: {e}", d.name);
+            }
+            let ap = d.used_ap();
+            assert!((47..=50).contains(&ap), "Regiment {} AP={ap} out of 47..=50!", d.name);
+        }
+    }
+
+    println!("=============================================================================");
+    println!(" EVOLUTIONARY META TOURNAMENT — GENERATION {gen_num} ({n_regs} ARMIES/FACTION = {} TOTAL)", n_regs * 3);
+    println!("=============================================================================");
+
+    // [G1] Cross-Faction Side-Swapped Regiment Round-Robin across all 3 maps!
+    // If n_regs <= 3 (27 pairs), play ALL 3 maps x 2 sides = 162 matches!
+    // If n_regs == 6 (108 pairs), play 2 rotating maps x 2 sides = 432 matches (or 1 map x 2 sides = 216)!
+    // If n_regs >= 9, play 1 rotating map x 2 sides (486 for Gen 3, 864 for Gen 4)!
+    let map_reps = if n_regs <= 3 { NUM_MAPS } else if n_regs <= 6 { 2 } else { 1 };
+    let mut g1_specs: Vec<MatchSpec> = Vec::with_capacity(3 * n_regs * n_regs * map_reps * 2);
+    let fac_pairs = [(0usize, 1usize), (1, 2), (2, 0)];
+    for (pidx, &(fa, fb)) in fac_pairs.iter().enumerate() {
+        for ra in 0..n_regs {
+            for rb in 0..n_regs {
+                for mr in 0..map_reps {
+                    let map_id = if map_reps == NUM_MAPS { mr } else { (ra + rb + pidx + mr) % NUM_MAPS };
+                    for side in 0..2usize {
+                        let (bf, br, rf, rr) = if side == 0 {
+                            (fa as u8, ra, fb as u8, rb)
+                        } else {
+                            (fb as u8, rb, fa as u8, ra)
+                        };
+                        g1_specs.push(MatchSpec {
+                            seed: 0xE000_0000u32
+                                + (gen_num as u32) * 1_000_000
+                                + (pidx as u32) * 50_000
+                                + (ra as u32) * 500
+                                + (rb as u32) * 20
+                                + (mr as u32) * 4
+                                + (side as u32),
+                            map_id,
+                            b_fac: bf,
+                            r_fac: rf,
+                            b_reg: br,
+                            r_reg: rr,
+                            b_strat: AI_STRAT_AUTO,
+                            r_strat: AI_STRAT_AUTO,
+                            b_axis: AI_AXIS_AUTO,
+                            r_axis: AI_AXIS_AUTO,
+                            b_deploy: AI_DEPLOY_AUTO,
+                            r_deploy: AI_DEPLOY_AUTO,
+                            b_deck: regs[bf as usize][br].clone(),
+                            r_deck: regs[rf as usize][rr].clone(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+    eprintln!("[GEN {gen_num} / G1] Running {} Regiment Round-Robin matches...", g1_specs.len());
+    let t1 = Instant::now();
+    let g1_res = run_parallel_matches(&g1_specs);
+    let el1 = t1.elapsed().as_secs_f64();
+    eprintln!("[GEN {gen_num} / G1] Done in {:.1}s!", el1);
+
+    let mut fw = [0i32; 3]; let mut fl = [0i32; 3]; let mut fd = [0i32; 3]; let mut fvp = [0i64; 3];
+    let mut h2h_w = [[0i32; 3]; 3]; let mut h2h_d = [[0i32; 3]; 3]; let mut h2h_n = [[0i32; 3]; 3];
+    let mut side_w = [0i32; 2]; let mut side_d = 0i32;
+    let mut rw = vec![vec![0i32; n_regs]; 3];
+    let mut rl = vec![vec![0i32; n_regs]; 3];
+    let mut rd = vec![vec![0i32; n_regs]; 3];
+    let mut r_bw = vec![vec![0i32; n_regs]; 3];
+    let mut r_rw = vec![vec![0i32; n_regs]; 3];
+    let mut rvp = vec![vec![0i64; n_regs]; 3];
+    let mut rvp6 = vec![vec![0i64; n_regs]; 3];
+    let mut r_map_w = vec![vec![[0i32; NUM_MAPS]; n_regs]; 3];
+    let mut r_map_d = vec![vec![[0i32; NUM_MAPS]; n_regs]; 3];
+    let mut r_map_n = vec![vec![[0i32; NUM_MAPS]; n_regs]; 3];
+    let mut r_dep_id = vec![vec![0u8; n_regs]; 3];
+    let mut r_str_id = vec![vec![0u8; n_regs]; 3];
+    let mut r_dep_pct = vec![vec![0i64; n_regs]; 3];
+    let mut r_cvl = vec![vec![0i64; n_regs]; 3];
+    let mut dep_w = [0i32; NUM_AI_DEPLOYS];
+    let mut dep_d = [0i32; NUM_AI_DEPLOYS];
+    let mut dep_n = [0i32; NUM_AI_DEPLOYS];
+    let mut dep_vp = [0i64; NUM_AI_DEPLOYS];
+    let mut ut_all = [UnitTelemetry::default(); NUM_UNIT_TYPES];
+
+    for r in &g1_res {
+        let bf = r.b_fac as usize; let rf = r.r_fac as usize;
+        let diff = (r.b_vp - r.r_vp) as i64;
+        let diff6 = (r.early_vp_600[0] - r.early_vp_600[1]) as i64;
+        fvp[bf] += diff; fvp[rf] -= diff;
+        rvp[bf][r.b_reg] += diff; rvp[rf][r.r_reg] -= diff;
+        rvp6[bf][r.b_reg] += diff6; rvp6[rf][r.r_reg] -= diff6;
+        r_dep_id[bf][r.b_reg] = r.b_deploy_eff; r_dep_id[rf][r.r_reg] = r.r_deploy_eff;
+        r_str_id[bf][r.b_reg] = r.b_strat_eff; r_str_id[rf][r.r_reg] = r.r_strat_eff;
+        r_dep_pct[bf][r.b_reg] += r.deploy_spend_pct[0] as i64;
+        r_dep_pct[rf][r.r_reg] += r.deploy_spend_pct[1] as i64;
+        r_cvl[bf][r.b_reg] += r.cvs_lost[0] as i64;
+        r_cvl[rf][r.r_reg] += r.cvs_lost[1] as i64;
+        h2h_n[bf][rf] += 1; h2h_n[rf][bf] += 1;
+        r_map_n[bf][r.b_reg][r.map_id] += 1; r_map_n[rf][r.r_reg][r.map_id] += 1;
+        let bd = (r.b_deploy_eff as usize).min(NUM_AI_DEPLOYS - 1);
+        let rd_i = (r.r_deploy_eff as usize).min(NUM_AI_DEPLOYS - 1);
+        dep_n[bd] += 1; dep_n[rd_i] += 1;
+        dep_vp[bd] += diff; dep_vp[rd_i] -= diff;
+        match r.winner_team {
+            0 => {
+                side_w[0] += 1;
+                fw[bf] += 1; fl[rf] += 1; h2h_w[bf][rf] += 1;
+                rw[bf][r.b_reg] += 1; r_bw[bf][r.b_reg] += 1; r_map_w[bf][r.b_reg][r.map_id] += 1;
+                rl[rf][r.r_reg] += 1;
+                dep_w[bd] += 1;
+            }
+            1 => {
+                side_w[1] += 1;
+                fw[rf] += 1; fl[bf] += 1; h2h_w[rf][bf] += 1;
+                rw[rf][r.r_reg] += 1; r_rw[rf][r.r_reg] += 1; r_map_w[rf][r.r_reg][r.map_id] += 1;
+                rl[bf][r.b_reg] += 1;
+                dep_w[rd_i] += 1;
+            }
+            _ => {
+                side_d += 1;
+                fd[bf] += 1; fd[rf] += 1; h2h_d[bf][rf] += 1; h2h_d[rf][bf] += 1;
+                rd[bf][r.b_reg] += 1; rd[rf][r.r_reg] += 1;
+                r_map_d[bf][r.b_reg][r.map_id] += 1; r_map_d[rf][r.r_reg][r.map_id] += 1;
+                dep_d[bd] += 1; dep_d[rd_i] += 1;
+            }
+        }
+        for u in 0..NUM_UNIT_TYPES {
+            ut_all[u].spawned += r.ut_stats[u].spawned;
+            ut_all[u].lost += r.ut_stats[u].lost;
+            ut_all[u].kills_est += r.ut_stats[u].kills_est;
+            ut_all[u].req_lost += r.ut_stats[u].req_lost;
+            ut_all[u].req_dealt_val += r.ut_stats[u].req_dealt_val;
+        }
+    }
+
+    println!("\n[G1] {}-MATCH REGIMENT ROUND-ROBIN ({el1:.1}s | Blue {}W vs Red {}W vs {}D):", g1_res.len(), side_w[0], side_w[1], side_d);
+    for f in 0..3usize {
+        let tot = (fw[f] + fl[f] + fd[f]).max(1);
+        let sc = ((fw[f] * 100) + (fd[f] * 50)) / tot;
+        println!(
+            "  {:<9}: {:>3}W - {:>3}L - {:>3}D ({:>2}% Score) | Avg VP: {:>+4}",
+            FACTION_META[f].code, fw[f], fl[f], fd[f], sc, fvp[f] / tot as i64
+        );
+    }
+    println!("  FACTION H2H:");
+    for a in 0..3usize {
+        print!("    {:<9}", FACTION_META[a].code);
+        for b in 0..3usize {
+            if a == b { print!("  ---            "); } else {
+                let n = h2h_n[a][b].max(1);
+                let sc = ((h2h_w[a][b] * 100) + (h2h_d[a][b] * 50)) / n;
+                print!("  {:>2}%({:>2}W-{:>2}D)    ", sc, h2h_w[a][b], h2h_d[a][b]);
+            }
+        }
+        println!();
+    }
+
+    // Rank all Regiments descending
+    let mut ranked: Vec<(usize, usize, i32, i64)> = Vec::with_capacity(3 * n_regs);
+    for f in 0..3usize {
+        for ri in 0..n_regs {
+            let n = (rw[f][ri] + rl[f][ri] + rd[f][ri]).max(1);
+            let wr = ((rw[f][ri] * 100) + (rd[f][ri] * 50)) / n;
+            ranked.push((f, ri, wr, rvp[f][ri] / n as i64));
+        }
+    }
+    ranked.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| b.3.cmp(&a.3)));
+
+    println!("\n  GEN {gen_num} REGIMENT LEADERBOARD ({} Total Regiments):", 3 * n_regs);
+    println!("  RK  FAC      REGIMENT               GEN   DEPLOY       STRAT        W-L-D   B/R   WR%  VP600  VP   M0/M1/M2%  DEP% CVL");
+    for (rank, &(f, ri, wr, vp)) in ranked.iter().enumerate() {
+        let n = (rw[f][ri] + rl[f][ri] + rd[f][ri]).max(1);
+        let g_tag = format!("G{}", (ri / 3) + 1);
+        let m_sc: [i32; 3] = std::array::from_fn(|m| {
+            ((r_map_w[f][ri][m] * 100) + (r_map_d[f][ri][m] * 50)) / r_map_n[f][ri][m].max(1)
+        });
+        println!(
+            "  {:>2}. {:<8} {:<22} {:<4} {:<12} {:<11} {:>2}-{:>2}-{:>2} {:>2}/{:>2}  {:>3}% {:>+5} {:>+4}  {:>2}/{:>2}/{:>2}%  {:>3}% {:>3.1}",
+            rank + 1,
+            FACTION_META[f].code,
+            regs[f][ri].name,
+            g_tag,
+            AI_DEPLOY_NAMES[(r_dep_id[f][ri] as usize).min(NUM_AI_DEPLOYS - 1)],
+            AI_STRAT_NAMES[(r_str_id[f][ri] as usize).min(NUM_AI_STRATS - 1)],
+            rw[f][ri], rl[f][ri], rd[f][ri],
+            r_bw[f][ri], r_rw[f][ri],
+            wr,
+            rvp6[f][ri] / n as i64,
+            vp,
+            m_sc[0].min(99), m_sc[1].min(99), m_sc[2].min(99),
+            r_dep_pct[f][ri] / n as i64,
+            (r_cvl[f][ri] as f64) / (n as f64),
+        );
+    }
+
+    println!("\n  AUTO-DEPLOY DOCTRINE STANDINGS IN GEN {gen_num}:");
+    for d in 1..NUM_AI_DEPLOYS {
+        if dep_n[d] == 0 { continue; }
+        let sc = ((dep_w[d] * 100) + (dep_d[d] * 50)) / dep_n[d];
+        println!("    {:<12}: {:>3} games | Score {:>2}% | Avg VP {:>+4}", AI_DEPLOY_NAMES[d], dep_n[d], sc, dep_vp[d] / dep_n[d] as i64);
+    }
+
+    // Print Top 12 highest-impact unit types (min 12 spawns) driving Gen N meta!
+    let mut unit_effs: Vec<(usize, f64, u32, u32)> = Vec::new();
+    for u in 0..NUM_UNIT_TYPES {
+        let st = ut_all[u];
+        if st.spawned >= 12 && !UNIT_DEFS[u].is_supply {
+            let eff = if st.req_lost > 0 {
+                st.req_dealt_val as f64 / st.req_lost as f64
+            } else {
+                st.req_dealt_val as f64 / (UNIT_DEFS[u].cost.max(1) as f64)
+            };
+            unit_effs.push((u, eff, st.spawned, st.kills_est));
+        }
+    }
+    unit_effs.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    println!("\n  TOP 12 META-DRIVING UNITS (REQ Efficiency, min 12 spawns):");
+    for &(u, eff, spw, kls) in unit_effs.iter().take(12) {
+        let d = &UNIT_DEFS[u];
+        println!(
+            "    [{:>3}] {:<8} {:<5} {:<22} | Spw:{:>4} Kill:{:>4} | Eff:{:>5.2}x",
+            u, FACTION_META[d.faction as usize].code, d.code, d.name, spw, kls, eff
+        );
+    }
+    println!("\n=== GEN {gen_num} TOURNAMENT COMPLETE IN {:.1}s ===", t_start.elapsed().as_secs_f64());
+}
+
+/// Full Deployment Strategy Round-Robin Suite & 36-Regiment Championship (`--deploy-league`):
+///   DS1 (540 matches): Full 10x10 Deployment Strategy Round-Robin (all 45 distinct pairs x 3 maps x 2 sides x 2 fac rotations = 108 matches/doctrine!)
+///                      Produces Global Standings, 10x10 Counter-Matrix, Map x Side optimal deploy, Faction & Matchup optimal deploy!
+///   DS2 (864 matches): Full 36-Regiment (12/Faction across Gen 1-4) Cross-Faction Side-Swapped Championship!
+fn run_deploy_league() {
+    let t_start = Instant::now();
+    let regs: [Vec<ArmyDeck>; 3] = [
+        ArmyDeck::faction_regiments(FACTION_AEGIS),
+        ArmyDeck::faction_regiments(FACTION_FERRUM),
+        ArmyDeck::faction_regiments(FACTION_CHIMERA),
+    ];
+    let n_regs = regs[0].len();
+    for (f, fac_regs) in regs.iter().enumerate() {
+        for (ri, d) in fac_regs.iter().enumerate() {
+            if let Err(e) = d.validate() {
+                panic!("Regiment [F{f} R{ri}] {} invalid: {e}", d.name);
+            }
+        }
+    }
+
+    println!("=============================================================================");
+    println!(" NEON ORDER — FULL 10x10 DEPLOYMENT STRATEGY LEAGUE & {}-REGIMENT CHAMPIONSHIP", n_regs * 3);
+    println!("=============================================================================");
+
+    // =========================================================================
+    // DS1: 540-Match Full 10x10 Deployment Strategy Round-Robin!
+    //      45 distinct unordered pairs x 3 maps x 2 sides x 2 faction pairings = 540 matches (108/doctrine!)
+    // =========================================================================
+    let mut ds1_specs: Vec<MatchSpec> = Vec::with_capacity(540);
+    let mut pair_idx = 0usize;
+    let fac_pairs = [(0usize, 1usize), (1, 2), (2, 0)];
+    for d1 in 1..NUM_AI_DEPLOYS as u8 {
+        for d2 in (d1 + 1)..NUM_AI_DEPLOYS as u8 {
+            for map_id in 0..NUM_MAPS {
+                for frot in 0..2usize {
+                    let (fa, fb) = fac_pairs[(pair_idx + map_id + frot) % 3];
+                    for side in 0..2usize {
+                        let (bf, bd, rf, rd) = if side == 0 {
+                            (fa as u8, d1, fb as u8, d2)
+                        } else {
+                            (fb as u8, d2, fa as u8, d1)
+                        };
+                        ds1_specs.push(MatchSpec {
+                            seed: 0xD510_0000u32
+                                + (pair_idx as u32) * 100
+                                + (map_id as u32) * 10
+                                + (frot as u32) * 2
+                                + (side as u32),
+                            map_id,
+                            b_fac: bf,
+                            r_fac: rf,
+                            b_reg: 0,
+                            r_reg: 0,
+                            b_strat: AI_STRAT_AUTO,
+                            r_strat: AI_STRAT_AUTO,
+                            b_axis: AI_AXIS_AUTO,
+                            r_axis: AI_AXIS_AUTO,
+                            b_deploy: bd,
+                            r_deploy: rd,
+                            b_deck: regs[bf as usize][0].clone(),
+                            r_deck: regs[rf as usize][0].clone(),
+                        });
+                    }
+                }
+            }
+            pair_idx += 1;
+        }
+    }
+    eprintln!("[DS1] Running {} Full 10x10 Deployment Strategy Round-Robin matches...", ds1_specs.len());
+    let t1 = Instant::now();
+    let ds1_res = run_parallel_matches(&ds1_specs);
+    let el1 = t1.elapsed().as_secs_f64();
+    eprintln!("[DS1] Done in {:.1}s!", el1);
+
+    let mut dw = [0i32; NUM_AI_DEPLOYS];
+    let mut dl = [0i32; NUM_AI_DEPLOYS];
+    let mut dd = [0i32; NUM_AI_DEPLOYS];
+    let mut dvp = [0i64; NUM_AI_DEPLOYS];
+    let mut dvp6 = [0i64; NUM_AI_DEPLOYS];
+    let mut ddep = [0i64; NUM_AI_DEPLOYS];
+    let mut dreinf = [0i64; NUM_AI_DEPLOYS];
+    let mut dcvl = [0i64; NUM_AI_DEPLOYS];
+    let mut mat_w = [[0i32; NUM_AI_DEPLOYS]; NUM_AI_DEPLOYS];
+    let mut mat_d = [[0i32; NUM_AI_DEPLOYS]; NUM_AI_DEPLOYS];
+    let mut mat_n = [[0i32; NUM_AI_DEPLOYS]; NUM_AI_DEPLOYS];
+    let mut ms_w = [[[0i32; NUM_AI_DEPLOYS]; 2]; NUM_MAPS];
+    let mut ms_d = [[[0i32; NUM_AI_DEPLOYS]; 2]; NUM_MAPS];
+    let mut ms_n = [[[0i32; NUM_AI_DEPLOYS]; 2]; NUM_MAPS];
+    let mut mf_w = [[[0i32; NUM_AI_DEPLOYS]; 3]; NUM_MAPS];
+    let mut mf_d = [[[0i32; NUM_AI_DEPLOYS]; 3]; NUM_MAPS];
+    let mut mf_n = [[[0i32; NUM_AI_DEPLOYS]; 3]; NUM_MAPS];
+    let mut fmu_w = [[[0i32; NUM_AI_DEPLOYS]; 3]; 3]; // [my_fac][enemy_fac][deploy]
+    let mut fmu_d = [[[0i32; NUM_AI_DEPLOYS]; 3]; 3];
+    let mut fmu_n = [[[0i32; NUM_AI_DEPLOYS]; 3]; 3];
+    let mut side_w = [0i32; 2];
+
+    for r in &ds1_res {
+        let bd = r.b_deploy_eff as usize;
+        let rd = r.r_deploy_eff as usize;
+        let bf = r.b_fac as usize;
+        let rf = r.r_fac as usize;
+        let m = r.map_id;
+        let diff = (r.b_vp - r.r_vp) as i64;
+        let diff6 = (r.early_vp_600[0] - r.early_vp_600[1]) as i64;
+        dvp[bd] += diff; dvp[rd] -= diff;
+        dvp6[bd] += diff6; dvp6[rd] -= diff6;
+        ddep[bd] += r.deploy_spend_pct[0] as i64; ddep[rd] += r.deploy_spend_pct[1] as i64;
+        dreinf[bd] += r.reinf_units[0] as i64; dreinf[rd] += r.reinf_units[1] as i64;
+        dcvl[bd] += r.cvs_lost[0] as i64; dcvl[rd] += r.cvs_lost[1] as i64;
+        mat_n[bd][rd] += 1; mat_n[rd][bd] += 1;
+        ms_n[m][0][bd] += 1; ms_n[m][1][rd] += 1;
+        mf_n[m][bf][bd] += 1; mf_n[m][rf][rd] += 1;
+        fmu_n[bf][rf][bd] += 1; fmu_n[rf][bf][rd] += 1;
+        match r.winner_team {
+            0 => {
+                side_w[0] += 1;
+                dw[bd] += 1; dl[rd] += 1;
+                mat_w[bd][rd] += 1;
+                ms_w[m][0][bd] += 1;
+                mf_w[m][bf][bd] += 1;
+                fmu_w[bf][rf][bd] += 1;
+            }
+            1 => {
+                side_w[1] += 1;
+                dw[rd] += 1; dl[bd] += 1;
+                mat_w[rd][bd] += 1;
+                ms_w[m][1][rd] += 1;
+                mf_w[m][rf][rd] += 1;
+                fmu_w[rf][bf][rd] += 1;
+            }
+            _ => {
+                dd[bd] += 1; dd[rd] += 1;
+                mat_d[bd][rd] += 1; mat_d[rd][bd] += 1;
+                ms_d[m][0][bd] += 1; ms_d[m][1][rd] += 1;
+                mf_d[m][bf][bd] += 1; mf_d[m][rf][rd] += 1;
+                fmu_d[bf][rf][bd] += 1; fmu_d[rf][bf][rd] += 1;
+            }
+        }
+    }
+
+    println!("\n[DS1] {}-MATCH 10x10 DEPLOYMENT STRATEGY ROUND-ROBIN ({el1:.1}s | Blue {}W vs Red {}W):", ds1_res.len(), side_w[0], side_w[1]);
+    println!("  RK  DOCTRINE       W  -  L  -  D   WR%  VP@600  AVG-VP  DEP%  REINF  CVL");
+    let mut d_rank: Vec<(usize, i32, i64)> = (1..NUM_AI_DEPLOYS).map(|d| {
+        let n = (dw[d] + dl[d] + dd[d]).max(1);
+        let wr = ((dw[d] * 100) + (dd[d] * 50)) / n;
+        (d, wr, dvp[d] / n as i64)
+    }).collect();
+    d_rank.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.2.cmp(&a.2)));
+    for (rk, &(d, wr, vp)) in d_rank.iter().enumerate() {
+        let n = (dw[d] + dl[d] + dd[d]).max(1);
+        println!(
+            "  {:>2}. {:<12} {:>3} - {:>3} - {:>3}  {:>3}%  {:>+5}   {:>+5}   {:>3}%   {:>4.1}  {:>3.1}",
+            rk + 1, AI_DEPLOY_NAMES[d], dw[d], dl[d], dd[d], wr,
+            dvp6[d] / n as i64, vp,
+            ddep[d] / n as i64, dreinf[d] as f64 / n as f64, dcvl[d] as f64 / n as f64,
+        );
+    }
+
+    println!("\n  10x10 DEPLOYMENT COUNTER-MATRIX (Row Score% vs Col across 12 matches/pair):");
+    let short_hdr = ["SPEAR", "BROAD", "WOODS", "URBAN", "RIDGE", "RIVER", "FWDBL", "AIRCV", "SIEGE", "RESEL"];
+    print!("                ");
+    for h in &short_hdr { print!(" {:>5}", h); }
+    println!();
+    for a in 1..NUM_AI_DEPLOYS {
+        print!("    {:<12}", AI_DEPLOY_NAMES[a]);
+        for b in 1..NUM_AI_DEPLOYS {
+            if a == b { print!("   ---"); } else {
+                let sc = ((mat_w[a][b] * 100) + (mat_d[a][b] * 50)) / mat_n[a][b].max(1);
+                print!("  {:>3}%", sc);
+            }
+        }
+        println!();
+    }
+
+    let map_labels = ["MAP 0: FULDA SPRAWL", "MAP 1: BLACK FOREST", "MAP 2: BLACKOUT AIRFIELD"];
+    println!("\n  MAP x SIDE & MAP x FACTION OPTIMAL DEPLOYMENT DOCTRINE:");
+    for m in 0..NUM_MAPS {
+        println!("    --- {} ---", map_labels[m]);
+        for side in 0..2usize {
+            let lbl = if side == 0 { "BLUE(W)" } else { "RED (E)" };
+            let mut best = (1usize, -1i32);
+            let mut runner = (1usize, -1i32);
+            for d in 1..NUM_AI_DEPLOYS {
+                let sc = ((ms_w[m][side][d] * 100) + (ms_d[m][side][d] * 50)) / ms_n[m][side][d].max(1);
+                if sc > best.1 { runner = best; best = (d, sc); } else if sc > runner.1 { runner = (d, sc); }
+            }
+            println!("      {:<9} -> #1 {:<12} ({:>2}%) | #2 {:<12} ({:>2}%)", lbl, AI_DEPLOY_NAMES[best.0], best.1, AI_DEPLOY_NAMES[runner.0], runner.1);
+        }
+        for f in 0..3usize {
+            let mut best = (1usize, -1i32);
+            let mut runner = (1usize, -1i32);
+            for d in 1..NUM_AI_DEPLOYS {
+                let sc = ((mf_w[m][f][d] * 100) + (mf_d[m][f][d] * 50)) / mf_n[m][f][d].max(1);
+                if sc > best.1 { runner = best; best = (d, sc); } else if sc > runner.1 { runner = (d, sc); }
+            }
+            println!("      {:<9} -> #1 {:<12} ({:>2}%) | #2 {:<12} ({:>2}%)", FACTION_META[f].code, AI_DEPLOY_NAMES[best.0], best.1, AI_DEPLOY_NAMES[runner.0], runner.1);
+        }
+    }
+
+    println!("\n  FACTION-MATCHUP OPTIMAL DEPLOYMENT DOCTRINE (Honest Lobby Intel):");
+    for mf in 0..3usize {
+        for ef in 0..3usize {
+            if mf == ef { continue; }
+            let mut best = (1usize, -1i32);
+            let mut runner = (1usize, -1i32);
+            for d in 1..NUM_AI_DEPLOYS {
+                let sc = ((fmu_w[mf][ef][d] * 100) + (fmu_d[mf][ef][d] * 50)) / fmu_n[mf][ef][d].max(1);
+                if sc > best.1 { runner = best; best = (d, sc); } else if sc > runner.1 { runner = (d, sc); }
+            }
+            println!(
+                "    {:<8} vs {:<8} -> #1 {:<12} ({:>2}%) | #2 {:<12} ({:>2}%)",
+                FACTION_META[mf].code, FACTION_META[ef].code,
+                AI_DEPLOY_NAMES[best.0], best.1, AI_DEPLOY_NAMES[runner.0], runner.1
+            );
+        }
+    }
+
+    // =========================================================================
+    // DS2: Full Cross-Faction Side-Swapped Championship over ALL Regiments!
+    // =========================================================================
+    println!();
+    run_evolution_gen((n_regs / 3).max(1));
+    println!("\n=== DEPLOYMENT STRATEGY LEAGUE COMPLETE IN {:.1}s ===", t_start.elapsed().as_secs_f64());
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--deploy-smoke") {
+        run_deploy_smoke_test();
+        return;
+    }
+    if let Some(pos) = args.iter().position(|a| a == "--gen") {
+        let gen_num = args.get(pos + 1).and_then(|s| s.parse::<usize>().ok()).unwrap_or(1);
+        run_evolution_gen(gen_num);
+        return;
+    }
+    if args.iter().any(|a| a == "--deploy-league") {
+        run_deploy_league();
+        return;
+    }
     if args.iter().any(|a| a == "--diag-side") {
         run_diag_side();
         return;

@@ -345,6 +345,33 @@ pub const AI_AXIS_NAMES: [&str; NUM_AI_AXES] = [
     "FLANK-DENY",
 ];
 
+// AI Pre-Battle Deployment Doctrines (10 Terrain-Driven, Platoon-Cohesive Combined-Arms Playbooks!)
+pub const AI_DEPLOY_AUTO: u8          = 0;  // Adaptive Map x Faction x Opponent-Faction x Deck Auto-Deploy!
+pub const AI_DEPLOY_SPEARHEAD: u8     = 1;  // Armored Highway Fist (Open Road MBT + Flak AA + Armored CV, 0-1 res/plt)
+pub const AI_DEPLOY_BROAD_FRONT: u8   = 2;  // Terrain-Matched Combined Arms (Every Platoon matched to [WDS]/[URB]/[OPN]/[AMP])
+pub const AI_DEPLOY_WOODS_STALK: u8   = 3;  // Woodland Treeline Ambush ([WDS] Inf + ATGM + Sniper + MANPADS in stealth trees!)
+pub const AI_DEPLOY_URBAN_FORT: u8    = 4;  // Urban Strongpoint & City Anchor (Multi-story town garrisons + flanking armor/AA!)
+pub const AI_DEPLOY_RIDGE_OVW: u8     = 5;  // High-Ground & Choke Killbox (3F Spires/Ridges/Bridges + KE-TD/ATGM/EW crossfire!)
+pub const AI_DEPLOY_RIVER_HOOK: u8    = 6;  // Amphibious & Outer Flank Hook ([AMP] Hover/Cav + Infil + Scout wrap outer wing!)
+pub const AI_DEPLOY_FWD_BLITZ: u8     = 7;  // Airborne & Motorized Sector Seizure (Max FWD + all loaded APC/IFV rushes + CVs!)
+pub const AI_DEPLOY_AIR_CAV: u8       = 8;  // Air-Mobile & Recon Strike Screen (Dense GSR/UAV eyes + VTOL/SEAD/CAP + IADS net!)
+pub const AI_DEPLOY_SIEGE_PREP: u8    = 9;  // Recon-Corrected Artillery & Breach (Rear Arty/Supply/SAM firebase + 3F spotters!)
+pub const AI_DEPLOY_RESERVE_ELAST: u8 = 10; // Elastic Platoon Reserves (Lean forward eyes + 1-2 reserve units/plt + 35% REQ bank!)
+pub const NUM_AI_DEPLOYS: usize = 11;
+pub const AI_DEPLOY_NAMES: [&str; NUM_AI_DEPLOYS] = [
+    "AUTO",
+    "SPEARHEAD",
+    "BROAD-FRONT",
+    "WOODS-STALK",
+    "URBAN-FORT",
+    "RIDGE-OVW",
+    "RIVER-HOOK",
+    "FWD-BLITZ",
+    "AIR-CAV",
+    "SIEGE-PREP",
+    "RES-ELASTIC",
+];
+
 // Tactical formation shapes (used by CMD_MOVE_FORM & CMD_DEPLOY_PLACE)
 pub const FORM_AUTO: u8 = 0;
 pub const FORM_LINE: u8 = 1;
@@ -524,6 +551,7 @@ pub const CMD_FIRE_POS: u8 = 19;      // Ground/indirect artillery fire-position
 pub const CMD_SET_AI_DIFF: u8 = 20;   // Set deterministic AI difficulty tier (0=EASY..3=BRUTAL in `flags`)!
 pub const CMD_SPAWN_PLATOON: u8 = 21; // 1-Click Regiment Platoon Wave call-in (`flags` = platoon 0..9)!
 pub const CMD_TOGGLE_STEALTH: u8 = 22; // Toggle Stealth Mode ([H]): hold fire, 0 AoC/zone influence, close-spot only (`flags`: 0=toggle, 1=on, 2=off)!
+pub const CMD_SET_DEPLOY_PACE: u8 = 23; // Set paced AI deployment cadence in ticks/step (`flags`: 0=instant, 6=0.30s/step)!
 
 impl Command {
     pub fn move_units(team: u8, unit_ids: Vec<u16>, x_fp: i32, y_fp: i32, flags: u8) -> Self {
@@ -592,6 +620,10 @@ impl Command {
     /// Toggle or set Stealth Mode (`mode`: `0 = toggle`, `1 = enable`, `2 = disable`).
     pub fn toggle_stealth(team: u8, unit_ids: Vec<u16>, mode: u8) -> Self {
         Self { op: CMD_TOGGLE_STEALTH, team, unit_ids, x_fp: 0, y_fp: 0, flags: mode.min(2), target_id: -1, unit_type: 0, count: 0 }
+    }
+    /// Set AI pre-battle deployment cadence (`0` = instant, `6` = ~0.30s per visual placement).
+    pub fn set_deploy_pace(pace_ticks: u8) -> Self {
+        Self { op: CMD_SET_DEPLOY_PACE, team: 0, unit_ids: Vec::new(), x_fp: 0, y_fp: 0, flags: pace_ticks, target_id: -1, unit_type: 0, count: 0 }
     }
 }
 

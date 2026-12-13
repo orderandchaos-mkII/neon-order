@@ -325,7 +325,8 @@ pub struct UiLayout {
     pub btn_launch_battle: Rect,
     pub launch_card: Rect,
     pub launch_map_tabs: [Rect; 3],
-    pub launch_modes: [Rect; 4],
+    pub launch_match_type_btns: [Rect; 2], // [0] = HUMAN VS AI, [1] = AI VS AI SPECTATOR
+    pub launch_start_btn: Rect,            // Primary single-mode CTA: LAUNCH CONQUEST SKIRMISH
     pub launch_btn_armory: Rect,
     pub launch_btn_video: Rect,
     pub launch_btn_keys: Rect,
@@ -792,14 +793,15 @@ impl UiLayout {
         let mode_y0 = if l_compact { diff_y + diff_h + 6 } else { diff_y + diff_h + 16 };
         let mode_gap = if l_compact { 6 } else { 10 };
         let footer_reserve = if l_compact { 26 } else { 42 };
-        let mh = (((lcy + lch - footer_reserve - mode_y0) - mode_gap) / 2).clamp(50, 84);
+        let avail_h = (lcy + lch - footer_reserve - mode_y0).max(94);
+        let toggle_h = ((avail_h - mode_gap) * 56 / 100).clamp(48, 76);
+        let start_h = (avail_h - toggle_h - mode_gap).clamp(38, 60);
         let mw = panel_w;
-        let launch_modes = [
-            Rect::new(lcx + 16, mode_y0, mw, mh),
-            Rect::new(lcx + 28 + mw, mode_y0, mw, mh),
-            Rect::new(lcx + 16, mode_y0 + mh + mode_gap, mw, mh),
-            Rect::new(lcx + 28 + mw, mode_y0 + mh + mode_gap, mw, mh),
+        let launch_match_type_btns = [
+            Rect::new(lcx + 16, mode_y0, mw, toggle_h),
+            Rect::new(lcx + 28 + mw, mode_y0, mw, toggle_h),
         ];
+        let launch_start_btn = Rect::new(lcx + 16, mode_y0 + toggle_h + mode_gap, lcw - 32, start_h);
 
         let armory = ArmoryLayout::compute(w, h);
 
@@ -856,7 +858,7 @@ impl UiLayout {
             inspector_rect, deck_rect, deck_btns, tab_btns, callin_card_rects, callin_card_cnt,
             btn_formation, controls_rect, minimap_rect,
             group_pills, btn_platoon_wave, btn_stealth_toggle, btn_radar_toggle, btn_fire_pos, btn_fire_smoke,
-            btn_launch_battle, launch_card, launch_map_tabs, launch_modes,
+            btn_launch_battle, launch_card, launch_map_tabs, launch_match_type_btns, launch_start_btn,
             launch_btn_armory, launch_btn_video, launch_btn_keys,
             launch_blue_panel, launch_red_panel,
             launch_blue_fac_btns, launch_red_fac_btns,
@@ -1815,6 +1817,7 @@ pub struct PixelRenderer {
 
     pub selected_map_id: i32,
     pub selected_ai_diff: u8,
+    pub launch_ai_vs_ai: bool, // false = HUMAN VS AI, true = AI VS AI (both use unified Conquest Skirmish!)
     pub fog_of_war: bool,
     pub zone_fill_on: bool, // WARNO "Fill Command Zones with Colors" translucent tint + contested stripes!
     pub rain_fx: bool,
@@ -1928,6 +1931,7 @@ impl PixelRenderer {
             cam_glide_target: None,
             selected_map_id: 0,
             selected_ai_diff: AI_DIFF_MEDIUM,
+            launch_ai_vs_ai: false,
             fog_of_war: true, // Authentic WARNO 3-state Fog of War ON by default (toggle w/ [F]!)
             zone_fill_on: true, // Authentic WARNO translucent Command Zone fill + diagonal contested stripes!
             rain_fx: true,    // Blade Runner diagonal acid-rain atmosphere pass
@@ -3961,7 +3965,7 @@ impl PixelRenderer {
                 || s.u_state[i] == STATE_ATTACK_MOVE
                 || (s.u_order_flags[i] & FLAG_UNLOAD_AT_DEST) != 0
                 || s.u_target_bldg[i] != BLDG_NONE;
-            let show_order = has_order && (is_sel || (s.phase == PHASE_DEPLOY && team == 0));
+            let show_order = has_order && (is_sel || (s.phase == PHASE_DEPLOY && (team == 0 || !self.fog_of_war)));
             if show_order {
                 let (ux, uy) = self.world3_to_fb(wx, wy, ez);
                 let twx = s.u_target_x[i] >> FP_SHIFT;
@@ -5067,15 +5071,35 @@ impl PixelRenderer {
         if s.phase == PHASE_DEPLOY && !modal_open {
             let b = lay.btn_launch_battle;
             let hov = b.contains(self.mouse_fb_x, self.mouse_fb_y);
+            let ai_vs_ai = s.blue_ai == 1;
+            let blue_done = (s.deploy_ai_done & 1) != 0;
+            let red_done = (s.deploy_ai_done & 2) != 0;
+            let border_col = if ai_vs_ai && !(blue_done && red_done) { 0xfacc15 } else { 0x4ade80 };
             self.fill_rect_alpha(b.x, b.y, b.w, b.h, if hov { 0x103b2a } else { 0x091d17 }, 240);
-            self.stroke_rect(b.x, b.y, b.w, b.h, 0x4ade80);
-            draw_text_centered(&mut self.fb, fw, fh, b.x + b.w / 2, b.y + 5, "DEPLOY PHASE // [LAUNCH BATTLE (SPACE)]", 0x4ade80, 1);
-            let hint = if b.w >= 340 {
+            self.stroke_rect(b.x, b.y, b.w, b.h, border_col);
+            let title = if ai_vs_ai {
+                if blue_done && red_done {
+                    "ARMIES DEPLOYED! // LAUNCHING BATTLE [SPACE: NOW]".to_string()
+                } else {
+                    let b_st = if blue_done { "RDY".to_string() } else { format!("{}P", s.deploy_ai_steps[0]) };
+                    let r_st = if red_done { "RDY".to_string() } else { format!("{}P", s.deploy_ai_steps[1]) };
+                    format!("AI DEPLOYING (B:{} | R:{}) // [START NOW (SPACE)]", b_st, r_st)
+                }
+            } else if s.deploy_pace_ticks > 0 && !red_done {
+                format!("DEPLOY PHASE (OPFOR: {}P) // [LAUNCH (SPACE)]", s.deploy_ai_steps[1])
+            } else {
+                "DEPLOY PHASE (OPFOR READY) // [LAUNCH BATTLE (SPACE)]".to_string()
+            };
+            let max_bt = ((b.w - 14) / 6).max(20) as usize;
+            draw_text_centered(&mut self.fb, fw, fh, b.x + b.w / 2, b.y + 5, clip_str(&title, max_bt), border_col, 1);
+            let hint = if ai_vs_ai {
+                "WATCHING BOTH AIs DEPLOY LIVE | AUTO-LAUNCH WHEN READY"
+            } else if b.w >= 340 {
                 "RMB-DRAG:PLACE FORM | SHIFT+RMB:QUEUE | Y:DROP-AT | K:KEYS"
             } else {
                 "RMB-DRAG:FORM | SHIFT+RMB:QUEUE | SPACE:GO"
             };
-            draw_text_centered(&mut self.fb, fw, fh, b.x + b.w / 2, b.y + 17, hint, 0xcbd5e1, 1);
+            draw_text_centered(&mut self.fb, fw, fh, b.x + b.w / 2, b.y + 17, clip_str(hint, max_bt), 0xcbd5e1, 1);
         } else if self.toast_timer > 0 && !self.toast_text.is_empty() && !modal_open {
             let tw = (self.toast_text.len() as i32) * 6 + 20;
             let tx = (fw as i32 - tw) / 2;
@@ -8042,9 +8066,11 @@ impl PixelRenderer {
         let red_deck = self.armory.launch_deck_for(1);
         let blue_fac_id = self.armory.blue_faction;
         let red_fac_id = self.armory.red_faction;
+        let blue_hdr = if self.launch_ai_vs_ai { "BLUE FORCE (AI COMMANDER 1)" } else { "BLUE FORCE (YOU - PLAYER)" };
+        let red_hdr = if self.launch_ai_vs_ai { "RED FORCE (AI COMMANDER 2)" } else { "RED FORCE (ENEMY AI)" };
         let sides = [
-            (0u8, "BLUE FORCE (PLAYER / AI 1)", 0x38bdf8, blue_fac_id, &blue_deck, lay.launch_blue_panel, lay.launch_blue_fac_btns, lay.launch_blue_army_prev, lay.launch_blue_army_box, lay.launch_blue_army_next),
-            (1u8, "RED FORCE (ENEMY AI / AI 2)", 0xf87171, red_fac_id, &red_deck, lay.launch_red_panel, lay.launch_red_fac_btns, lay.launch_red_army_prev, lay.launch_red_army_box, lay.launch_red_army_next),
+            (0u8, blue_hdr, 0x38bdf8, blue_fac_id, &blue_deck, lay.launch_blue_panel, lay.launch_blue_fac_btns, lay.launch_blue_army_prev, lay.launch_blue_army_box, lay.launch_blue_army_next),
+            (1u8, red_hdr, 0xf87171, red_fac_id, &red_deck, lay.launch_red_panel, lay.launch_red_fac_btns, lay.launch_red_army_prev, lay.launch_red_army_box, lay.launch_red_army_next),
         ];
         for &(_team, header, team_col, fac_id, deck, panel, fbtns, prev_r, box_r, next_r) in &sides {
             let meta = &FACTION_META[(fac_id as usize) % NUM_LAUNCH_FACTIONS];
@@ -8157,53 +8183,84 @@ impl PixelRenderer {
             }
         }
 
-        // Section 4: Operation Modes (2x2) — ALL 4 modes use selected Map, Blue Army, Red Army & AI Difficulty!
+        // Section 4: Single Unified Mode — Match Type Toggle (HUMAN VS AI | AI VS AI) + Launch CTA!
         if !compact {
-            draw_text(&mut self.fb, fw, fh, card.x + 16, lay.launch_modes[0].y - 11, "4. LAUNCH OPERATION (USES SELECTED MAP, ARMIES & AI DIFFICULTY):", 0xfacc15, 1);
+            draw_text(
+                &mut self.fb,
+                fw,
+                fh,
+                card.x + 16,
+                lay.launch_match_type_btns[0].y - 11,
+                "4. MATCH TYPE (CONQUEST SKIRMISH - PACED DEPLOY + ADAPTIVE AI TO 2,000 VP):",
+                0xfacc15,
+                1,
+            );
         }
         let d_name = AI_DIFF_NAMES[(self.selected_ai_diff as usize) % NUM_AI_DIFFS];
         let m_code = MAPS[(self.selected_map_id as usize) % NUM_MAPS].code;
-        let b_deck_short = clip_str(&blue_deck.name, 18);
-        let r_deck_short = clip_str(&red_deck.name, 18);
-        let cards = [
+        let b_deck_short = clip_str(&blue_deck.name, 24);
+        let r_deck_short = clip_str(&red_deck.name, 24);
+        let match_opts = [
             (
-                "WARNO PRE-BATTLE DEPLOY",
-                "1. CONQUEST SKIRMISH [DEPLOY]",
-                format!("COMMAND {} VS {} [{} AI]", b_deck_short, r_deck_short, d_name),
-                format!("PAUSED 650 REQ DEPLOY BELTS + FORMATIONS ON {}", m_code),
+                false,
+                "[1] PLAYER COMMAND",
+                "HUMAN VS AI",
+                format!("PLAY {} VS {} [{} AI]", b_deck_short, r_deck_short, d_name),
+                "PRE-BATTLE DEPLOY BELTS | FOG OF WAR | ADAPTIVE OPFOR".to_string(),
+                0x38bdf8u32,
             ),
             (
-                "IMMEDIATE LIVE CONQUEST",
-                "2. INSTANT BATTLE (LIVE)",
-                format!("COMMAND {} VS {} [{} AI]", b_deck_short, r_deck_short, d_name),
-                format!("SKIP DEPLOY PHASE - JUMP STRAIGHT INTO {}", m_code),
-            ),
-            (
-                "LIVE 3-LANE AI VS AI SPECTATOR",
-                "3. AUTO-DEMO THEATER",
+                true,
+                "[2] LIVE THEATER SPECTATOR",
+                "AI VS AI",
                 format!("{} VS {} [{} AI]", b_deck_short, r_deck_short, d_name),
-                format!("AI VS AI ON {} - BOTH SELECTED ARMIES", m_code),
-            ),
-            (
-                "300+ UNIT MASS THEATER CLASH",
-                "4. MEGA-BATTLE (300+)",
-                format!("{} VS {} (300+ WAVES)", b_deck_short, r_deck_short),
-                format!("DECK-WEIGHTED AI VS AI CLASH ON {}", m_code),
+                "WATCH BOTH AIs DEPLOY IN REAL TIME & ADAPT MID-BATTLE!".to_string(),
+                0xfacc15u32,
             ),
         ];
-        for (i, (tag, title, d1, d2)) in cards.iter().enumerate() {
-            let r = lay.launch_modes[i];
+        for (i, &(is_ai_opt, tag, title, ref d1, ref d2, accent)) in match_opts.iter().enumerate() {
+            let r = lay.launch_match_type_btns[i];
+            let active = self.launch_ai_vs_ai == is_ai_opt;
             let hover = r.contains(self.mouse_fb_x, self.mouse_fb_y);
-            let is_primary_card = i == 0;
-            self.fill_rect(r.x, r.y, r.w, r.h, if hover { 0x132638 } else if is_primary_card { 0x091915 } else { 0x0a101b });
-            self.stroke_rect(r.x, r.y, r.w, r.h, if hover { 0x22d3ee } else if is_primary_card { 0x4ade80 } else { 0x26354d });
-            let max_mc = ((r.w - 20) / 6).max(16) as usize;
-            draw_text(&mut self.fb, fw, fh, r.x + 10, r.y + 8, clip_str(tag, max_mc), if is_primary_card { 0x4ade80 } else { 0xfacc15 }, 1);
-            draw_text_shadow(&mut self.fb, fw, fh, r.x + 10, r.y + 22, clip_str(title, max_mc), 0xffffff, 1);
-            if r.h >= 68 {
-                draw_text(&mut self.fb, fw, fh, r.x + 10, r.y + 40, clip_str(d1, max_mc), 0x94a3b8, 1);
-                draw_text(&mut self.fb, fw, fh, r.x + 10, r.y + 52, clip_str(d2, max_mc), 0x94a3b8, 1);
+            self.fill_rect(r.x, r.y, r.w, r.h, if active { 0x102234 } else if hover { 0x131d2c } else { 0x0a101b });
+            self.stroke_rect(r.x, r.y, r.w, r.h, if active { accent } else if hover { 0x64748b } else { 0x26354d });
+            if active {
+                self.fill_rect(r.x + 1, r.y + 1, r.w - 2, 3, accent);
             }
+            let max_mc = ((r.w - 20) / 6).max(16) as usize;
+            let badge = if active { format!("{}  [SELECTED]", tag) } else { tag.to_string() };
+            draw_text(&mut self.fb, fw, fh, r.x + 10, r.y + 8, clip_str(&badge, max_mc), if active { accent } else { 0x94a3b8 }, 1);
+            draw_text_shadow(&mut self.fb, fw, fh, r.x + 10, r.y + 22, clip_str(title, max_mc), if active { 0xffffff } else { 0xcbd5e1 }, 1);
+            if r.h >= 60 {
+                draw_text(&mut self.fb, fw, fh, r.x + 10, r.y + 38, clip_str(d1, max_mc), if active { 0xdce6f2 } else { 0x7c8ea6 }, 1);
+                draw_text(&mut self.fb, fw, fh, r.x + 10, r.y + 50, clip_str(d2, max_mc), if active { 0x94a3b8 } else { 0x64748b }, 1);
+            } else if r.h >= 46 {
+                draw_text(&mut self.fb, fw, fh, r.x + 10, r.y + 36, clip_str(d1, max_mc), if active { 0xdce6f2 } else { 0x7c8ea6 }, 1);
+            }
+        }
+
+        // Primary Single-Mode Launch Button
+        let sb = lay.launch_start_btn;
+        let sb_hov = sb.contains(self.mouse_fb_x, self.mouse_fb_y);
+        self.fill_rect(sb.x, sb.y, sb.w, sb.h, if sb_hov { 0x103b2a } else { 0x09241a });
+        self.stroke_rect(sb.x, sb.y, sb.w, sb.h, if sb_hov { 0x86efac } else { 0x4ade80 });
+        self.fill_rect(sb.x + 1, sb.y + 1, sb.w - 2, 2, 0x4ade80);
+        let cta_title = if self.launch_ai_vs_ai {
+            "LAUNCH CONQUEST SKIRMISH // AI VS AI SPECTATOR  [SPACE / ENTER]"
+        } else {
+            "LAUNCH CONQUEST SKIRMISH // HUMAN VS AI  [SPACE / ENTER]"
+        };
+        let cta_sub = format!(
+            "{}  |  {}  VS  {}  |  {} AI  |  PACED DEPLOY + FLEXIBLE AI",
+            m_code, b_deck_short, r_deck_short, d_name
+        );
+        let max_sc = ((sb.w - 20) / 6).max(24) as usize;
+        if sb.h >= 48 {
+            draw_text_shadow(&mut self.fb, fw, fh, sb.x + (sb.w - (clip_str(cta_title, max_sc).len() as i32) * 6) / 2, sb.y + 12, clip_str(cta_title, max_sc), 0x4ade80, 1);
+            draw_text_centered(&mut self.fb, fw, fh, sb.x + sb.w / 2, sb.y + 28, clip_str(&cta_sub, max_sc), 0xdce6f2, 1);
+        } else {
+            draw_text_centered(&mut self.fb, fw, fh, sb.x + sb.w / 2, sb.y + 8, clip_str(cta_title, max_sc), 0x4ade80, 1);
+            draw_text_centered(&mut self.fb, fw, fh, sb.x + sb.w / 2, sb.y + 22, clip_str(&cta_sub, max_sc), 0xdce6f2, 1);
         }
 
         let sel_sub = MAPS[(self.selected_map_id as usize) % NUM_MAPS].subtitle;

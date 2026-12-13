@@ -48,6 +48,11 @@ pub struct SimState {
     pub obj_flags: i32,
     pub deploy_ai_done: i32, // bitmask: bit 0 = Blue deploy AI done, bit 1 = Red deploy AI done
     pub ai_difficulty: i32,  // 0=EASY, 1=MEDIUM (default), 2=HARD, 3=BRUTAL
+    pub deploy_pace_ticks: i32, // 0=instant (headless/tests), >0=paced ticks per AI deploy beat!
+    pub deploy_ai_cursor: [u16; 2], // Per-team paced deploy scan cursor within current stage
+    pub deploy_ai_steps: [u16; 2],  // Per-team visual deploy placements completed so far
+    pub deploy_ai_stage: [u8; 2],   // Per-team paced deploy stage (0=Buy,1=Recon/Air,2=Trn,3=CV/Sup,4=Lanes,5=Done)
+    pub deploy_ai_bought: [u8; 2],  // Per-team reinforcements bought during deploy stage 0
 
     // Active Rogue-AI Factions & WARNO 50-AP Match Battlegroup Pools (zero implicit padding!)
     pub team_faction: [i32; 2],               // 0=AEGIS, 1=FERRUM-9, 2=CHIMERA
@@ -59,8 +64,12 @@ pub struct SimState {
     pub deck_max: [[u8; MAX_DECK_CARDS]; 2],  // initial availability per card
     pub deck_platoon: [[u8; MAX_DECK_CARDS]; 2], // card slot -> Regiment Platoon / Control Group 0..9 or NO_PLATOON
     pub platoon_form: [[u8; MAX_PLATOONS]; 2],   // Regiment Platoon 0..9 -> default formation shape!
-    pub ai_strategy: [u8; 2],                    // Per-team AI Strategic Doctrine (`AI_STRAT_*`, 0=AUTO from deck!)
-    pub ai_axis: [u8; 2],                        // Per-team AI Operational Maneuver/Defense Plan (`AI_AXIS_*`, 0=AUTO!)
+    pub ai_strategy: [u8; 2],                    // Per-team AI Strategic Doctrine (`AI_STRAT_*`, 0=AUTO flexible!)
+    pub ai_axis: [u8; 2],                        // Per-team AI Operational Maneuver/Defense Plan (`AI_AXIS_*`, 0=AUTO flexible!)
+    pub ai_dyn_strat: [u8; 2],                   // Dynamically adapted live strategy when `ai_strategy == AUTO`
+    pub ai_dyn_axis: [u8; 2],                    // Dynamically adapted live maneuver axis when `ai_axis == AUTO`
+    pub ai_deploy_plan: [u8; 2],                 // Pre-battle Deployment Doctrine (`AI_DEPLOY_*`, 0=AUTO!)
+    pub ai_dyn_deploy: [u8; 2],                  // Resolved active Deployment Doctrine for HUD/telemetry
 
     // Destructible terrain + 3-tier elevation + terrain-shaped Control Area masks + O(1) tile->building lookup
     // (57,600 tiles each; divisible by 4, zero implicit padding!)
@@ -829,9 +838,18 @@ impl SimState {
         self.winner = -1;
         self.terrain_ver = 1;
         self.deploy_ai_done = 0;
+        self.deploy_pace_ticks = 0;
+        self.deploy_ai_cursor = [0, 0];
+        self.deploy_ai_steps = [0, 0];
+        self.deploy_ai_stage = [0, 0];
+        self.deploy_ai_bought = [0, 0];
         self.ai_difficulty = AI_DIFF_MEDIUM as i32;
         self.ai_strategy = [AI_STRAT_AUTO, AI_STRAT_AUTO];
         self.ai_axis = [AI_AXIS_AUTO, AI_AXIS_AUTO];
+        self.ai_dyn_strat = [0, 0];
+        self.ai_dyn_axis = [0, 0];
+        self.ai_deploy_plan = [AI_DEPLOY_AUTO, AI_DEPLOY_AUTO];
+        self.ai_dyn_deploy = [0, 0];
         self.team_faction = [FACTION_AEGIS as i32, FACTION_FERRUM as i32];
         self.deck_card_cnt = [0, 0];
         self.deck_trn[0].fill(NO_TRANSPORT);

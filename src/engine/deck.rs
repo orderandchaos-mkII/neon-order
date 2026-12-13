@@ -21,10 +21,10 @@ use crate::engine::factions::{
 };
 use crate::engine::types::*;
 
-/// Number of curated official Regiments built into every Launch Faction (`10` x 3 = `30` total!).
-/// Indices `0..=5` are the 6 core doctrinal Regiments (`0` = canonical Starter);
-/// Indices `6..=9` are the 4 bespoke Anti-Meta Counter-Armies with custom tactical Platoons!
-pub const OFFICIAL_REGIMENTS_PER_FACTION: usize = 10;
+/// Number of curated official Regiments built into every Launch Faction (`12` x 3 = `36` total at Gen 4!).
+/// Forged across 4 evolutionary batches of 3 Regiments/faction (`3 -> 6 -> 9 -> 12`), where each new batch
+/// of 3 is empirically designed with bespoke Combined-Arms Terrain Platoons to counter the reigning meta!
+pub const OFFICIAL_REGIMENTS_PER_FACTION: usize = 12;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PlatoonDef {
@@ -38,41 +38,43 @@ impl PlatoonDef {
     }
 }
 
-/// Curated faction-authentic 10-Platoon Regiment templates (`0..9` -> hotkeys `1..9, 0`).
+/// Curated faction-authentic 10-Platoon Combined-Arms Terrain templates (`0..9` -> hotkeys `1..9, 0`).
+/// Every combat Platoon combines core fighters with organic support (Recon/Optics, AA/EW, CV/Supply)
+/// tailored to its advantageous terrain so placing a Platoon together forms an airtight fighting group!
 pub fn default_platoons_for(faction: u8) -> [PlatoonDef; MAX_PLATOONS] {
     let specs: [(&str, u8); MAX_PLATOONS] = match faction % (NUM_LAUNCH_FACTIONS as u8) {
         FACTION_FERRUM => [
             ("1ST SHOCK ARMOR", FORM_WEDGE),
-            ("2ND SWARM COY", FORM_LINE),
-            ("3RD SIEGE BREACH", FORM_WEDGE),
-            ("4TH TANK GUARD", FORM_LINE),
-            ("5TH RECON SCREEN", FORM_SPREAD),
-            ("6TH IRON ARTY HQ", FORM_SPREAD),
-            ("7TH AIR DEF & HQ", FORM_WEDGE),
+            ("2ND URBAN BREACH", FORM_LINE),
+            ("3RD WOODS AMBUSH", FORM_SPREAD),
+            ("4TH RIDGE OVERWATCH", FORM_LINE),
+            ("5TH FLANK CAVALRY", FORM_WEDGE),
+            ("6TH IRON FIREBASE", FORM_SPREAD),
+            ("7TH AIR & SAM WING", FORM_WEDGE),
             ("RESERVE PLT 8", FORM_LINE),
             ("RESERVE PLT 9", FORM_WEDGE),
             ("RESERVE PLT 0", FORM_PRESERVE),
         ],
         FACTION_CHIMERA => [
-            ("1ST KILLER CELL", FORM_WEDGE),
-            ("2ND TERROR CELL", FORM_LINE),
-            ("3RD PHANTOM CELL", FORM_SPREAD),
-            ("4TH AMBUSH & EW", FORM_LINE),
-            ("5TH SHADOW RECON", FORM_SPREAD),
-            ("6TH TOXIN & HQ", FORM_SPREAD),
-            ("7TH APEX AIR", FORM_WEDGE),
+            ("1ST GORGON FIST", FORM_WEDGE),
+            ("2ND TERROR URBAN", FORM_LINE),
+            ("3RD WOODS STALKERS", FORM_SPREAD),
+            ("4TH RIDGE KILLBOX", FORM_LINE),
+            ("5TH PHANTOM FLANK", FORM_WEDGE),
+            ("6TH TOXIN FIREBASE", FORM_SPREAD),
+            ("7TH APEX AIR & SAM", FORM_WEDGE),
             ("RESERVE PLT 8", FORM_LINE),
             ("RESERVE PLT 9", FORM_WEDGE),
             ("RESERVE PLT 0", FORM_PRESERVE),
         ],
         _ => [
-            ("1ST ARMOR COY", FORM_WEDGE),
-            ("2ND MECH INF COY", FORM_LINE),
-            ("3RD CAVALRY PLT", FORM_WEDGE),
-            ("4TH STRONGPOINT", FORM_LINE),
-            ("5TH RECON & SOF", FORM_SPREAD),
-            ("6TH ARTY & HQ", FORM_SPREAD),
-            ("7TH AIR & SAM", FORM_WEDGE),
+            ("1ST ARMOR FIST", FORM_WEDGE),
+            ("2ND URBAN ASSAULT", FORM_LINE),
+            ("3RD WOODS AMBUSH", FORM_SPREAD),
+            ("4TH RIDGE OVERWATCH", FORM_LINE),
+            ("5TH RIVER CAVALRY", FORM_WEDGE),
+            ("6TH ARTY FIREBASE", FORM_SPREAD),
+            ("7TH AIR & IADS WING", FORM_WEDGE),
             ("RESERVE PLT 8", FORM_LINE),
             ("RESERVE PLT 9", FORM_WEDGE),
             ("RESERVE PLT 0", FORM_PRESERVE),
@@ -81,7 +83,7 @@ pub fn default_platoons_for(faction: u8) -> [PlatoonDef; MAX_PLATOONS] {
     std::array::from_fn(|i| PlatoonDef::new(specs[i].0, specs[i].1))
 }
 
-/// Smart default Regiment Platoon assignment (`0..6`) for any unit type based on combined-arms role.
+/// Smart default Combined-Arms Terrain Platoon assignment (`0..6`) for any unit type.
 pub fn default_platoon_for_unit(unit_type: u8) -> u8 {
     if (unit_type as usize) >= NUM_UNIT_TYPES {
         return 0;
@@ -89,46 +91,60 @@ pub fn default_platoon_for_unit(unit_type: u8) -> u8 {
     let d = &UNIT_DEFS[unit_type as usize];
     match d.tab {
         TAB_ARM => {
-            if d.speed_fp >= 700 || (d.traits & TRAIT_AMPHIBIOUS) != 0 || d.dmg_family == DMG_THERMOBARIC {
-                2 // [3] Fast Cavalry / Siege Breach / Flank Armor
-            } else if d.range_px >= 340 && d.front_armor <= 10 {
-                3 // [4] Long-Range Tank Destroyer Overwatch
+            if d.chassis_kind == CHASSIS_VEH_TD || (d.range_px >= 370 && d.front_armor <= 10) {
+                3 // [4] Ridge & Choke Overwatch (KE Tank Destroyers / Standoff AT)
+            } else if d.terrain_affinity == AFFINITY_AMP || d.speed_fp >= 440 {
+                4 // [5] River & Flank Cavalry
+            } else if d.terrain_affinity == AFFINITY_URBAN || d.dmg_family == DMG_THERMOBARIC {
+                1 // [2] Urban Assault Support Armor
             } else {
-                0 // [1] Heavy Breakthrough Armor / Shock / Killer Cell
+                0 // [1] Highway Armor Breakthrough Fist
             }
         }
         TAB_INF => {
-            if d.target_domain == TARGET_AIR || d.range_px >= 320 || d.dmg_family == DMG_HEAT_AT || d.code == "HMG" || d.code == "AGS" || d.code == "FLSH" {
-                3 // [4] Strongpoint / AT & MANPADS Ambush
-            } else if matches!(d.special, SpecialKind::Jetpack | SpecialKind::Phase)
-                || d.dmg_family == DMG_THERMOBARIC
-            {
-                2 // [3] Cavalry / Siege Breach / Phantom Strike
+            if matches!(d.special, SpecialKind::Jetpack | SpecialKind::Phase | SpecialKind::Subterranean) {
+                4 // [5] Flank Infiltrators & Deep Raiders
+            } else if d.target_domain == TARGET_AIR || (d.terrain_affinity == AFFINITY_WOODS && d.dmg_family != DMG_THERMOBARIC) {
+                2 // [3] Woodland Treeline Ambush & Optical MANPADS
+            } else if d.range_px >= 230 || d.dmg_family == DMG_HEAT_AT || matches!(d.code, "HMG" | "AGS" | "FLSH") {
+                3 // [4] Ridge & Strongpoint Overwatch
             } else {
-                1 // [2] Core Mechanized Infantry / Swarm / Terror Coy
+                1 // [2] Urban Assault & Mechanized Line Company
             }
         }
-        TAB_REC => 4, // [5] Forward Recon & SOF / Screen / Shadow Recon
-        TAB_ART => 5, // [6] Artillery Battery & HQ
+        TAB_REC => {
+            if d.is_air {
+                6 // [7] Air-Cav Recon UAV Eyes
+            } else if d.terrain_affinity == AFFINITY_WOODS || (d.traits & (TRAIT_SNIPER | TRAIT_GSR)) != 0 {
+                2 // [3] Woodland Ambush Forward Eyes
+            } else {
+                4 // [5] Flank Cavalry Recon Scout
+            }
+        }
+        TAB_ART => 5, // [6] Artillery Firebase
         TAB_AA => {
             if d.is_jammer {
-                3 // [4] Strongpoint / Ambush & EW
-            } else if d.range_px >= 360 {
-                6 // [7] Long-Range SAM & Air Defense
+                3 // [4] Ridge Overwatch EW Jammer
+            } else if d.range_px >= 450 {
+                6 // [7] Long-Range IADS SAM Umbrella
+            } else if d.terrain_affinity == AFFINITY_WOODS {
+                2 // [3] Woodland Ambush Optical SAM
             } else {
-                0 // [1] Mobile Flak/Laser AA escorting 1st Armor!
+                0 // [1] Mobile Flak/Laser AA Escort for 1st Armor Fist!
             }
         }
-        TAB_VTL => 6, // [7] Air & SEAD Wing
+        TAB_VTL => 6, // [7] Air-Cav Strike & CAP Wing
         TAB_LOG => {
             if d.is_command && d.front_armor >= 8 {
-                0 // [1] Armored Command Unit leading 1st Armor!
+                0 // [1] Armored CMD CV leading 1st Armor Fist!
             } else if d.is_command {
-                1 // [2] Frontline Mechanized Command Unit!
+                1 // [2] Urban/Mechanized CMD CV!
             } else if (d.traits & TRAIT_SALVAGE) != 0 {
-                0 // [1] Salvage Crane backing 1st Shock Armor!
+                0 // [1] Salvage Crane backing 1st Armor Fist!
+            } else if d.is_air {
+                6 // [7] Air Supply Drone supporting Air-Cav!
             } else {
-                5 // [6] Logistics & Artillery Supply Train!
+                5 // [6] Artillery & Logistics Firebase Supply Train!
             }
         }
         _ => 0,
@@ -440,52 +456,55 @@ impl ArmyDeck {
     }
 
     /// Curated, balanced, battle-ready 48-50 AP Combined-Arms Starter Regiments for all 3 Launch Factions!
-    /// Every starter army is hand-arranged into 7 tactical Combined-Arms Platoons (`[1]..[7]`, hotkeys `1..7`)
-    /// with 13 reserve call-in Command Units (2x Light CV + 1x Heavy Armored CV) distributed across HQ & Assault Platoons!
+    /// Every Starter Regiment is organized into 7 self-contained Combined-Arms Terrain Platoons (`[1]..[7]`):
+    ///   [1] Highway Armor Fist (MBTs + Armored CV + Mobile AA + Field Supply/Salvage)
+    ///   [2] Urban Assault Coy (CQB/Line Inf in APC/IFVs + Mech CV + Urban Heavy Escort/Flusher)
+    ///   [3] Woodland Ambush Cell ([WDS] Stalkers + Forward Sniper/GSR Eyes + ATGM/Close-AT + Optical MANPADS)
+    ///   [4] Ridge & Choke Overwatch (KE Tank Destroyers + Standoff ATGM/HMG + EW Jammer/Spotter)
+    ///   [5] River & Flank Cavalry ([AMP] Hover/Fast Cav + Deep Infiltrators + Fast Scout)
+    ///   [6] Artillery & Logistics Firebase (Indirect Arty/Mortar/MLRS + Heavy Depot Supply)
+    ///   [7] Air-Cav & IADS Strike Wing (Gunships/SEAD/CAP + Recon UAV + Long-Range SAMs)
     pub fn starter_deck(faction: u8) -> Self {
         let mut d = match faction % (NUM_LAUNCH_FACTIONS as u8) {
             FACTION_AEGIS => {
-                let mut deck = ArmyDeck::new("PAX-0 REGIMENT", FACTION_AEGIS);
-                // Tuple: (unit_type, vet, transport_type, platoon_idx 0..6)
-                // Platoons: 0=1ST ARMOR COY, 1=2ND MECH INF COY, 2=3RD CAVALRY PLT,
-                //           3=4TH STRONGPOINT, 4=5TH RECON & SOF, 5=6TH ARTY & HQ, 6=7TH AIR & SAM
+                let mut deck = ArmyDeck::new("PAX-0 COMBINED", FACTION_AEGIS);
                 let picks: [(u8, u8, u8, u8); 29] = [
-                    // LOG (4 slots: 1+1+2+2 = 6 AP, 13 Reserve CVs — zero duplicate CMD cards!)
-                    (8, 1, 10, 1),            // [2] Praetor CMD CV + Bulwark APC x8 -> 2nd Mech Inf Coy HQ
-                    (11, 1, NO_TRANSPORT, 0), // [1] Warden Armored CMD Mech x5 -> 1st Armor Coy HQ
-                    (9, 0, NO_TRANSPORT, 0),  // [1] Mule-6 Supply x4 -> 1st Armor Field Supply
-                    (12, 0, NO_TRANSPORT, 5), // [6] Aegis Heavy Hauler x2 -> 6th Arty Battery Depot
-                    // INF (7 slots: 1+1+1+2+2+2+3 = 12 AP — 7 distinct infantry squads, zero duplicates!)
-                    (94, 1, 10, 1),           // [2] Sylvan Jaegers [WDS] + Bulwark APC x6
-                    (0, 1, 98, 1),            // [2] Enforcer Breachers + Striker Assault-IFV x6
-                    (95, 1, 6, 1),            // [2] Valkyr Grenadiers + Razorback IFV x6
-                    (14, 1, NO_TRANSPORT, 3), // [4] Sentinel Heavy ATGM x5
-                    (96, 1, NO_TRANSPORT, 3), // [4] Lance MANPADS Optical AA x4
-                    (1, 1, NO_TRANSPORT, 2),  // [3] Seraph Jumpers x5
-                    (2, 2, NO_TRANSPORT, 2),  // [3] Null-Sec Phase x4
-                    // REC (4 slots: 1+1+2+2 = 6 AP)
-                    (4, 1, NO_TRANSPORT, 4),  // [5] Kestrel Recon UAV x3
-                    (3, 1, NO_TRANSPORT, 4),  // [5] Eidolon Snipers x4
-                    (99, 1, NO_TRANSPORT, 2), // [3] Dragoon 90mm Recon-Tank x4 -> Cavalry Flank Eyes
-                    (18, 2, NO_TRANSPORT, 4), // [5] Specter Commandos x4
-                    // ARM (5 slots: 1+1+2+2+3 = 9 AP)
-                    (7, 1, NO_TRANSPORT, 1),  // [2] Vanguard Strider x3 -> Mech Inf River-Wading Anchor
-                    (101, 1, NO_TRANSPORT, 0),// [1] Centurion-II Workhorse MBT x4
-                    (19, 1, NO_TRANSPORT, 0), // [1] Paladin Heavy Rail-Tank x3
-                    (20, 1, NO_TRANSPORT, 2), // [3] Lancer Hover-Tank x4 -> Cavalry Flank Armor
-                    (22, 1, NO_TRANSPORT, 3), // [4] Javelin Rail-TD x4 -> Strongpoint Overwatch
-                    // ART (4 slots: 1+2+2+3 = 8 AP)
-                    (23, 0, NO_TRANSPORT, 5), // [6] Whisper 81mm Mortar x3
-                    (24, 0, NO_TRANSPORT, 5), // [6] Verdict 155mm SPH x2
-                    (25, 0, NO_TRANSPORT, 5), // [6] Shroud Smoke Projector x3
-                    (103, 0, NO_TRANSPORT, 5),// [6] Arrowhead GMLRS Precision Rockets x2
-                    // AA/EW (3 slots: 1+1+2 = 4 AP)
-                    (27, 1, NO_TRANSPORT, 0), // [1] Halcyon 35mm Radar Flak x3 -> 1st Armor Mobile AA
-                    (104, 1, NO_TRANSPORT, 6),// [7] Patriot-L 510px Radar SAM x2 -> 7th Air & SAM Umbrella
-                    (5, 1, NO_TRANSPORT, 3),  // [4] Siren EW Jammer x3 -> Strongpoint EW Screen
-                    // VTL (2 slots: 1+2 = 3 AP) -> Total 48/50 AP, 29 unique units, 13 Reserve CVs!
-                    (29, 1, NO_TRANSPORT, 6), // [7] Valkyrie Gunship x2
-                    (30, 1, NO_TRANSPORT, 6), // [7] Peregrine SEAD Drone x2
+                    // [1] 1ST ARMOR FIST (Highway Open Breakthrough + Organic AA, CV & Supply)
+                    (11, 1, NO_TRANSPORT, 0),  // Warden Armored CMD Mech
+                    (101, 1, NO_TRANSPORT, 0), // Centurion-II Workhorse MBT
+                    (19, 1, NO_TRANSPORT, 0),  // Paladin Heavy Rail-Tank
+                    (27, 1, NO_TRANSPORT, 0),  // Halcyon 35mm Flak AA Escort
+                    (9, 0, NO_TRANSPORT, 0),   // Mule-6 Field Supply
+                    // [2] 2ND URBAN ASSAULT (City Anchor + Mechanized CV + River-Wading Escort)
+                    (8, 1, 10, 1),             // Praetor CMD CV + Bulwark APC
+                    (0, 1, 98, 1),             // Enforcer Breachers + Striker Assault-IFV
+                    (95, 1, 6, 1),             // Valkyr Grenadiers + Razorback IFV
+                    (7, 1, NO_TRANSPORT, 1),   // Vanguard Strider Heavy Escort
+                    // [3] 3RD WOODS AMBUSH (Treeline Stealth Killbox + Organic Recon & Optical AA)
+                    (94, 1, 10, 2),            // Sylvan Jaegers [WDS] + Bulwark APC
+                    (3, 1, NO_TRANSPORT, 2),   // Eidolon Snipers (Treeline Optics!)
+                    (18, 2, NO_TRANSPORT, 2),  // Specter Commandos (Forward Stealth!)
+                    (96, 1, NO_TRANSPORT, 2),  // Lance MANPADS (SEAD-Immune Treeline AA!)
+                    // [4] 4TH RIDGE OVERWATCH (High-Ground & Bridge Crossfire + Organic EW!)
+                    (22, 1, NO_TRANSPORT, 3),  // Javelin KE-22 Rail-TD
+                    (14, 1, NO_TRANSPORT, 3),  // Sentinel Heavy ATGM
+                    (5, 1, NO_TRANSPORT, 3),   // Siren EW Jammer
+                    // [5] 5TH RIVER CAVALRY (Amphibious Flank & Deep Infiltration + Organic Recon-Tank!)
+                    (20, 1, NO_TRANSPORT, 4),  // Lancer Hover-Tank [AMP]
+                    (99, 1, NO_TRANSPORT, 4),  // Dragoon 90mm Recon-Tank (Flank Eyes!)
+                    (1, 1, NO_TRANSPORT, 4),   // Seraph Jumpers
+                    (2, 2, NO_TRANSPORT, 4),   // Null-Sec Phase
+                    // [6] 6TH ARTY FIREBASE (Rear Fire Support + Heavy Depot Supply!)
+                    (12, 0, NO_TRANSPORT, 5),  // Aegis Heavy Hauler Depot
+                    (23, 0, NO_TRANSPORT, 5),  // Whisper 81mm Mortar
+                    (24, 0, NO_TRANSPORT, 5),  // Verdict 155mm SPH
+                    (25, 0, NO_TRANSPORT, 5),  // Shroud Smoke Projector
+                    (103, 0, NO_TRANSPORT, 5), // Arrowhead GMLRS Precision Rockets
+                    // [7] 7TH AIR & IADS WING (Gunship + SEAD + Recon UAV + Long-Range SAM!)
+                    (4, 1, NO_TRANSPORT, 6),   // Kestrel Recon UAV
+                    (104, 1, NO_TRANSPORT, 6), // Patriot-L 510px Radar SAM
+                    (29, 1, NO_TRANSPORT, 6),  // Valkyrie Gunship
+                    (30, 1, NO_TRANSPORT, 6),  // Peregrine SEAD Drone
                 ];
                 for (ut, vet, trn, plt) in picks {
                     let _ = deck.add_card_to_platoon(ut, vet, trn, plt);
@@ -493,46 +512,44 @@ impl ArmyDeck {
                 deck
             }
             FACTION_FERRUM => {
-                let mut deck = ArmyDeck::new("79TH FOUNDRY REGT", FACTION_FERRUM);
-                // Platoons: 0=1ST SHOCK ARMOR, 1=2ND SWARM COY, 2=3RD SIEGE BREACH,
-                //           3=4TH TANK GUARD, 4=5TH RECON SCREEN, 5=6TH IRON ARTY HQ, 6=7TH AIR DEF CAS
+                let mut deck = ArmyDeck::new("79TH FOUNDRY COMBINED", FACTION_FERRUM);
                 let picks: [(u8, u8, u8, u8); 29] = [
-                    // LOG (4 slots: 1+1+1+2 = 5 AP, 13 Reserve CVs — zero duplicate CMD cards!)
-                    (31, 1, NO_TRANSPORT, 1), // [2] Foreman CMD Track x8 -> 2nd Swarm Coy HQ
-                    (32, 1, NO_TRANSPORT, 0), // [1] Foundry CMD Tank x5 -> 1st Shock Armor HQ
-                    (33, 0, NO_TRANSPORT, 5), // [6] Hopper Supply Rig x5 -> 6th Iron Arty Reload Rig
-                    (34, 0, NO_TRANSPORT, 0), // [1] Reclaimer Salvage Crane x3 -> 1st Shock Wreck Salvage
-                    // INF (7 slots: 1+1+1+2+2+2+3 = 12 AP — 7 distinct infantry squads, zero duplicates!)
-                    (35, 0, 42, 1),           // [2] Rivet-Husk Swarm + Box-Hauler APC
-                    (36, 1, 42, 1),           // [2] Overseer MP-Node + Box-Hauler APC
-                    (37, 1, 43, 1),           // [2] Slag-Cutters + Boar-2 IFV
-                    (109, 1, NO_TRANSPORT, 2),// [3] Desant Shock-VDV Forward Airborne [WDS]
-                    (38, 1, 44, 2),           // [3] Furnace Thermobaric + Mole Drill-APC
-                    (39, 0, NO_TRANSPORT, 3), // [4] Hammer AT-Crew -> 4th Tank Guard AT Wall
-                    (111, 1, NO_TRANSPORT, 3),// [4] Sting MANPADS Optical AA (SEAD-immune!)
-                    // REC (4 slots: 1+2+3+4 = 10 AP — all 4 distinct FERRUM recon units!)
-                    (45, 0, NO_TRANSPORT, 4), // [5] Moth Survey Drone
-                    (46, 0, NO_TRANSPORT, 4), // [5] Bore-Sight Spotter
-                    (47, 0, NO_TRANSPORT, 4), // [5] Jackal Scout Car
-                    (48, 0, NO_TRANSPORT, 4), // [5] Hound Seismic GSR
-                    // ARM (5 slots: 1+1+2+2+2 = 8 AP — all 5 distinct FERRUM armor units!)
-                    (49, 1, NO_TRANSPORT, 0), // [1] Crusher-72 MBT -> 1st Shock Armor
-                    (50, 1, NO_TRANSPORT, 0), // [1] Moloch-80U ERA -> 1st Shock Armor Lead
-                    (51, 1, NO_TRANSPORT, 2), // [3] Goliath Quad Siege Walker -> 3rd Siege Breach
-                    (116, 1, NO_TRANSPORT, 2),// [3] Terminator BMPT Urban Escort Brawler
-                    (115, 1, NO_TRANSPORT, 3),// [4] Viper-AT Shturm 415px ATGM Carrier
-                    // ART (4 slots: 1+1+2+2 = 6 AP)
-                    (54, 0, NO_TRANSPORT, 5), // [6] Sledge 120mm Mortar
-                    (55, 0, NO_TRANSPORT, 5), // [6] Vulcan 152mm SPH
-                    (56, 0, NO_TRANSPORT, 5), // [6] Brimstone 220mm MLRS
-                    (57, 0, NO_TRANSPORT, 5), // [6] Smelter TOS Thermobaric
-                    // AA/EW (3 slots: 1+1+2 = 4 AP)
-                    (58, 0, NO_TRANSPORT, 0), // [1] Shredder Quad-23 Flak -> 1st Shock Armor Escort
-                    (59, 1, NO_TRANSPORT, 6), // [7] Pike Radar SAM -> 7th Air Def
-                    (118, 1, NO_TRANSPORT, 6),// [7] Arrow-10 Optical SAM (SEAD-immune!)
-                    // VTL (2 slots: 2+3 = 5 AP) -> Total = 50/50 AP, 29 unique units, 13 Reserve CVs!
-                    (61, 1, NO_TRANSPORT, 6), // [7] Wasp Assault Gunship
-                    (120, 1, NO_TRANSPORT, 6),// [7] Ironclad SEAD-Rook Anti-Radar VTOL
+                    // [1] 1ST SHOCK ARMOR (Highway ERA Fist + Armored CV + Flak AA + Salvage Crane!)
+                    (32, 1, NO_TRANSPORT, 0),  // Foundry CMD Tank
+                    (49, 1, NO_TRANSPORT, 0),  // Crusher-72 MBT
+                    (50, 1, NO_TRANSPORT, 0),  // Moloch-80U ERA
+                    (58, 0, NO_TRANSPORT, 0),  // Shredder Quad-23 Flak Escort
+                    (34, 0, NO_TRANSPORT, 0),  // Reclaimer Salvage Crane
+                    // [2] 2ND URBAN BREACH (Overseer-Buffed City Assault + BMPT Heavy Escort!)
+                    (31, 1, NO_TRANSPORT, 1),  // Foreman CMD Track
+                    (35, 0, 42, 1),            // Rivet-Husk Swarm + Box-Hauler APC
+                    (36, 1, 42, 1),            // Overseer MP-Node + Box-Hauler APC
+                    (37, 1, 43, 1),            // Slag-Cutters + Boar-2 IFV
+                    (116, 1, NO_TRANSPORT, 1), // Terminator BMPT Urban Escort
+                    // [3] 3RD WOODS AMBUSH (Treeline VDV + Seismic GSR + Hammer AT + Optical MANPADS!)
+                    (109, 1, NO_TRANSPORT, 2), // Desant Shock-VDV [WDS]
+                    (48, 0, NO_TRANSPORT, 2),  // Hound Seismic GSR [WDS]
+                    (39, 0, NO_TRANSPORT, 2),  // Hammer AT-Crew [WDS]
+                    (111, 1, NO_TRANSPORT, 2), // Sting MANPADS Optical AA
+                    // [4] 4TH RIDGE OVERWATCH (415px Shturm ATGM + Spotter Eyes + Heavy Walker Anchor!)
+                    (115, 1, NO_TRANSPORT, 3), // Viper-AT Shturm 415px ATGM
+                    (46, 0, NO_TRANSPORT, 3),  // Bore-Sight Spotter
+                    (51, 1, NO_TRANSPORT, 3),  // Goliath Quad Siege Walker
+                    // [5] 5TH FLANK CAVALRY (Mole Subterranean Thermobaric + Fast Scout Car + Moth UAV!)
+                    (38, 1, 44, 4),            // Furnace Thermobaric + Mole Drill-APC
+                    (47, 0, NO_TRANSPORT, 4),  // Jackal Scout Car
+                    (45, 0, NO_TRANSPORT, 4),  // Moth Survey Drone (Flank Eyes!)
+                    // [6] 6TH IRON FIREBASE (Rear Arty Train + Supply Rig!)
+                    (33, 0, NO_TRANSPORT, 5),  // Hopper Supply Rig
+                    (54, 0, NO_TRANSPORT, 5),  // Sledge 120mm Mortar
+                    (55, 0, NO_TRANSPORT, 5),  // Vulcan 152mm SPH
+                    (56, 0, NO_TRANSPORT, 5),  // Brimstone 220mm MLRS
+                    (57, 0, NO_TRANSPORT, 5),  // Smelter TOS Thermobaric
+                    // [7] 7TH AIR & SAM WING (Layered Radar/Optical SAM + CAS/SEAD!)
+                    (59, 1, NO_TRANSPORT, 6),  // Pike Radar SAM
+                    (118, 1, NO_TRANSPORT, 6), // Arrow-10 Optical SAM
+                    (61, 1, NO_TRANSPORT, 6),  // Wasp Assault Gunship
+                    (120, 1, NO_TRANSPORT, 6), // Ironclad SEAD-Rook
                 ];
                 for (ut, vet, trn, plt) in picks {
                     let _ = deck.add_card_to_platoon(ut, vet, trn, plt);
@@ -540,46 +557,44 @@ impl ArmyDeck {
                 deck
             }
             _ => {
-                let mut deck = ArmyDeck::new("VELVET NULL REGT", FACTION_CHIMERA);
-                // Platoons: 0=1ST KILLER CELL, 1=2ND TERROR CELL, 2=3RD PHANTOM CELL,
-                //           3=4TH AMBUSH & EW, 4=5TH SHADOW RECON, 5=6TH TOXIN & HQ, 6=7TH APEX AIR
+                let mut deck = ArmyDeck::new("VELVET NULL COMBINED", FACTION_CHIMERA);
                 let picks: [(u8, u8, u8, u8); 29] = [
-                    // LOG (4 slots: 1+1+2+2 = 6 AP, 13 Reserve CVs — zero duplicate CMD cards!)
-                    (62, 1, NO_TRANSPORT, 1), // [2] Wraith Stealth CMD Bike x8 -> 2nd Terror Cell HQ
-                    (63, 1, NO_TRANSPORT, 0), // [1] Sovereign Spider CMD x5 -> 1st Killer Cell HQ
-                    (64, 0, NO_TRANSPORT, 5), // [6] Siphon Supply Skiff x4 -> 6th Toxin Arty Resupply
-                    (65, 0, NO_TRANSPORT, 6), // [7] Parasite Drop-Drone x3 -> 7th Apex Air Forward Resupply
-                    // INF (8 slots: 1+1+1+1+2+2+2+3 = 13 AP — 8 distinct INF units, zero duplicates!)
-                    (66, 1, 73, 1),           // [2] Replicant Husks + Fang Buggy
-                    (124, 1, 128, 1),         // [2] Chitin-Guard Armored Inf + Carapace Heavy-APC
-                    (67, 1, 73, 1),           // [2] Banshee Psy-Squad + Fang Buggy
-                    (68, 2, NO_TRANSPORT, 2), // [3] Mantis Phase-Stalkers -> 3rd Phantom Cell
-                    (69, 1, 74, 1),           // [2] Viper Neuro-Toxin + Shade Hover-IFV
-                    (70, 1, NO_TRANSPORT, 3), // [4] Razor Stealth ATGM -> 4th Ambush & EW
-                    (126, 1, NO_TRANSPORT, 3),// [4] Kraken ERA-Piercing Close-AT -> 4th Ambush & EW
-                    (71, 1, NO_TRANSPORT, 2), // [3] Harpy Jump-Raiders -> 3rd Phantom Cell
-                    // REC (4 slots: 1+1+1+2 = 5 AP — all 4 distinct CHIMERA recon units!)
-                    (75, 1, NO_TRANSPORT, 4), // [5] Owl Whisper-Drone
-                    (76, 2, NO_TRANSPORT, 4), // [5] Widow CV-Assassin
-                    (77, 1, NO_TRANSPORT, 4), // [5] Spider-Eye GSR Walker
-                    (78, 2, NO_TRANSPORT, 2), // [3] Phantom Saboteurs -> 3rd Phantom Cell
-                    // ARM (4 slots: 1+2+3+4 = 10 AP)
-                    (79, 1, NO_TRANSPORT, 0), // [1] Stalker Tri-Leg TD
-                    (80, 1, NO_TRANSPORT, 0), // [1] Mantis-Prime Strider
-                    (131, 1, NO_TRANSPORT, 0),// [1] Gorgon Heavy Obsidian Rail-Mech (Frontline MBT Anchor!)
-                    (132, 1, NO_TRANSPORT, 2),// [3] Hydra Twin-Rail Hover-MBT -> 3rd Phantom Cell
-                    // ART (3 slots: 1+2+3 = 6 AP)
-                    (83, 0, NO_TRANSPORT, 5), // [6] Stinger Mortar Buggy
-                    (84, 0, NO_TRANSPORT, 5), // [6] Venom Toxin Arty
-                    (133, 0, NO_TRANSPORT, 5),// [6] Reaper 155mm Rail-SPH (Lethal HE Artillery!)
-                    // AA/EW (3 slots: 1+1+2 = 4 AP)
-                    (86, 1, NO_TRANSPORT, 3), // [4] Needle Ambush-SAM -> 4th Ambush & EW
-                    (87, 1, NO_TRANSPORT, 0), // [1] Basilisk Laser AA -> 1st Killer Cell Mobile AA
-                    (134, 1, NO_TRANSPORT, 6),// [7] Medusa 500px Radar-SAM -> 7th Apex Air Umbrella
-                    // VTL (3 slots: 1+1+2 = 4 AP) -> Total 48/50 AP, 29 unique units, 13 Reserve CVs!
-                    (89, 1, NO_TRANSPORT, 6), // [7] Nightjar Stealth VTOL
-                    (135, 1, NO_TRANSPORT, 6),// [7] Raven Stealth Interceptor (Air-to-Air Hunter!)
-                    (91, 1, NO_TRANSPORT, 6), // [7] Harbinger SEAD-EW
+                    // [1] 1ST GORGON FIST (Heavy Obsidian Rail-Mechs + Spider CV + Laser AA!)
+                    (63, 1, NO_TRANSPORT, 0),  // Sovereign Spider CMD
+                    (131, 1, NO_TRANSPORT, 0), // Gorgon Heavy Rail-Mech
+                    (80, 1, NO_TRANSPORT, 0),  // Mantis-Prime Strider
+                    (87, 1, NO_TRANSPORT, 0),  // Basilisk Laser AA Escort
+                    // [2] 2ND TERROR URBAN (Heavy Chitin Carapace + Banshee + Viper Toxin + Stealth CV!)
+                    (62, 1, NO_TRANSPORT, 1),  // Wraith Stealth CMD Bike
+                    (124, 1, 128, 1),          // Chitin-Guard + Carapace Heavy-APC
+                    (67, 1, 73, 1),            // Banshee Psy-Squad + Fang Buggy
+                    (69, 1, 74, 1),            // Viper Neuro-Toxin + Shade Hover-IFV
+                    // [3] 3RD WOODS STALKERS (Treeline Stealth Killbox + Widow + GSR + Kraken + Needle SAM!)
+                    (66, 1, 73, 2),            // Replicant Husks [WDS] + Fang Buggy
+                    (76, 2, NO_TRANSPORT, 2),  // Widow CV-Assassin [WDS]
+                    (77, 1, NO_TRANSPORT, 2),  // Spider-Eye GSR [WDS]
+                    (126, 1, NO_TRANSPORT, 2), // Kraken ERA-Piercing Close-AT [WDS]
+                    (86, 1, NO_TRANSPORT, 2),  // Needle Ambush-SAM [WDS]
+                    // [4] 4TH RIDGE KILLBOX (KE-23 Stalker TD + Razor Stealth ATGM + Phantom Eyes!)
+                    (79, 1, NO_TRANSPORT, 3),  // Stalker Tri-Leg KE-23 TD
+                    (70, 1, NO_TRANSPORT, 3),  // Razor Stealth ATGM
+                    (78, 2, NO_TRANSPORT, 3),  // Phantom Saboteurs
+                    // [5] 5TH PHANTOM FLANK (Hydra Hover-MBT + Phase Stalkers + Harpy + Owl UAV!)
+                    (132, 1, NO_TRANSPORT, 4), // Hydra Twin-Rail Hover-MBT [AMP]
+                    (68, 2, NO_TRANSPORT, 4),  // Mantis Phase-Stalkers
+                    (71, 1, NO_TRANSPORT, 4),  // Harpy Jump-Raiders
+                    (75, 1, NO_TRANSPORT, 4),  // Owl Whisper-Drone UAV (Flank Eyes!)
+                    // [6] 6TH TOXIN FIREBASE (Reaper 155 SPH + Toxin Arty + Mortar + Supply Skiff!)
+                    (64, 0, NO_TRANSPORT, 5),  // Siphon Supply Skiff
+                    (83, 0, NO_TRANSPORT, 5),  // Stinger Mortar Buggy
+                    (84, 0, NO_TRANSPORT, 5),  // Venom Toxin Arty
+                    (133, 0, NO_TRANSPORT, 5), // Reaper 155mm Rail-SPH
+                    // [7] 7TH APEX AIR & SAM (Medusa SAM + Parasite Drop + Nightjar/Raven/SEAD!)
+                    (65, 0, NO_TRANSPORT, 6),  // Parasite Air-Supply Drone
+                    (134, 1, NO_TRANSPORT, 6), // Medusa 500px Radar-SAM
+                    (89, 1, NO_TRANSPORT, 6),  // Nightjar Stealth VTOL
+                    (135, 1, NO_TRANSPORT, 6), // Raven Stealth CAP Interceptor
+                    (91, 1, NO_TRANSPORT, 6),  // Harbinger SEAD-EW
                 ];
                 for (ut, vet, trn, plt) in picks {
                     let _ = deck.add_card_to_platoon(ut, vet, trn, plt);
@@ -615,446 +630,1018 @@ impl ArmyDeck {
         deck
     }
 
-    /// 10 Distinct, Battle-Ready 47-50 AP Combined-Arms Regiments per Launch Faction (30 Total!).
-    /// - Index `0`: Canonical `starter_deck(faction)`
-    /// - Indices `1..=5`: Doctrinal Specialists (Armor, Urban/Swarm, Air/Siege, Recon-SOF, Arty/Hover)
-    /// - Indices `6..=9`: Bespoke Anti-Meta Counter-Armies w/ 7 custom tactical Platoons built to beat
-    ///   the strongest empirical strategies (`BLITZ`, `DEF-DEPTH`, `FLANK-DENY`) & top meta armies
-    ///   (`3RD MOLOCH TANKS`, `7TH KESTREL AIR`, `1ST PALADIN ARMOR`, `11TH HUSK HORDE`, `VELVET NULL`)!
+    /// Evolutionary Official Combined-Arms Regiments per Launch Faction (4 batches of 3 -> 12/faction = 36 total!).
+    /// - Batch 1 (Gen 1, indices `0..=2`): Foundational Combined-Arms Terrain Doctrines
+    /// - Batch 2 (Gen 2, indices `3..=5`): Empirically forged to counter the strongest Gen 1 Meta!
+    /// - Batch 3 (Gen 3, indices `6..=8`): Empirically forged to counter the strongest Gen 2 Meta!
+    /// - Batch 4 (Gen 4, indices `9..=11`): Empirically forged to counter the strongest Gen 3 Meta!
     pub fn faction_regiments(faction: u8) -> Vec<Self> {
         let fac = faction % (NUM_LAUNCH_FACTIONS as u8);
         let mut list = Vec::with_capacity(OFFICIAL_REGIMENTS_PER_FACTION);
         list.push(Self::starter_deck(fac));
         match fac {
             FACTION_AEGIS => {
-                // 2. 1ST PALADIN ARMOR (48/50 AP | Heavy Armor Blitz w/ Centurion-II & Striker IFV | 14 Reserve CVs)
-                list.push(Self::build_regiment("1ST PALADIN ARMOR", FACTION_AEGIS, &[
-                    (11, 1, NO_TRANSPORT, 0), (92, 1, NO_TRANSPORT, 2), (8, 1, NO_TRANSPORT, 5), (9, 0, NO_TRANSPORT, 0), (12, 0, NO_TRANSPORT, 5),
-                    (94, 1, 10, 1), (0, 1, 98, 1), (14, 1, NO_TRANSPORT, 3), (95, 1, 6, 1), (16, 1, 6, 1),
-                    (100, 1, NO_TRANSPORT, 4), (99, 1, NO_TRANSPORT, 2), (17, 1, NO_TRANSPORT, 4), (3, 1, NO_TRANSPORT, 4),
-                    (19, 1, NO_TRANSPORT, 0), (101, 1, NO_TRANSPORT, 0), (7, 1, NO_TRANSPORT, 0), (102, 1, NO_TRANSPORT, 2), (20, 1, NO_TRANSPORT, 2), (22, 1, NO_TRANSPORT, 3),
-                    (23, 0, NO_TRANSPORT, 5), (25, 0, NO_TRANSPORT, 5), (103, 0, NO_TRANSPORT, 5),
-                    (27, 1, NO_TRANSPORT, 0), (104, 1, NO_TRANSPORT, 6), (28, 1, NO_TRANSPORT, 6), (5, 1, NO_TRANSPORT, 3),
-                    (29, 1, NO_TRANSPORT, 6), (30, 1, NO_TRANSPORT, 6),
-                ]));
-                // 3. 4TH URBAN SHIELD (48/50 AP | Urban & Forest Siege Fortress w/ Solaris Plasma & Crawler-Mech | 13 Reserve CVs)
-                list.push(Self::build_regiment("4TH URBAN SHIELD", FACTION_AEGIS, &[
-                    (8, 1, 10, 1), (11, 1, NO_TRANSPORT, 0), (9, 0, NO_TRANSPORT, 1), (12, 0, NO_TRANSPORT, 5),
-                    (0, 1, 98, 1), (97, 1, 98, 2), (94, 1, 10, 1), (95, 1, 6, 1), (14, 1, NO_TRANSPORT, 3), (96, 1, NO_TRANSPORT, 3), (1, 1, NO_TRANSPORT, 2),
-                    (3, 1, NO_TRANSPORT, 4), (18, 2, NO_TRANSPORT, 4), (99, 1, NO_TRANSPORT, 2), (100, 1, NO_TRANSPORT, 4),
-                    (21, 1, NO_TRANSPORT, 1), (102, 1, NO_TRANSPORT, 2), (19, 1, NO_TRANSPORT, 0), (101, 1, NO_TRANSPORT, 0), (22, 1, NO_TRANSPORT, 3),
-                    (23, 0, NO_TRANSPORT, 5), (24, 0, NO_TRANSPORT, 5), (25, 0, NO_TRANSPORT, 5), (103, 0, NO_TRANSPORT, 5),
-                    (27, 1, NO_TRANSPORT, 0), (28, 1, NO_TRANSPORT, 6), (104, 1, NO_TRANSPORT, 6), (5, 1, NO_TRANSPORT, 3),
-                    (105, 1, NO_TRANSPORT, 6),
-                ]));
-                // 4. 7TH KESTREL AIR (48/50 AP | Full Air Wing w/ Pelican, Seraphim CAS & Falcon Interceptor | 11 Reserve CVs)
-                list.push(Self::build_regiment("7TH KESTREL AIR", FACTION_AEGIS, &[
-                    (92, 0, NO_TRANSPORT, 2), (11, 1, NO_TRANSPORT, 0), (93, 0, NO_TRANSPORT, 6), (12, 0, NO_TRANSPORT, 5),
-                    (1, 1, NO_TRANSPORT, 2), (2, 2, NO_TRANSPORT, 2), (94, 1, 10, 1), (95, 1, 6, 1), (14, 1, NO_TRANSPORT, 3), (96, 1, NO_TRANSPORT, 3),
-                    (4, 1, NO_TRANSPORT, 4), (100, 1, NO_TRANSPORT, 6), (99, 1, NO_TRANSPORT, 0), (18, 2, NO_TRANSPORT, 4), (3, 1, NO_TRANSPORT, 4),
-                    (19, 1, NO_TRANSPORT, 0), (101, 1, NO_TRANSPORT, 0), (20, 1, NO_TRANSPORT, 2), (22, 1, NO_TRANSPORT, 3), (102, 1, NO_TRANSPORT, 1),
-                    (23, 0, NO_TRANSPORT, 5), (25, 0, NO_TRANSPORT, 5),
-                    (27, 1, NO_TRANSPORT, 0), (28, 1, NO_TRANSPORT, 6), (104, 1, NO_TRANSPORT, 6), (5, 1, NO_TRANSPORT, 3),
-                    (29, 1, NO_TRANSPORT, 6), (105, 1, NO_TRANSPORT, 6), (106, 1, NO_TRANSPORT, 6),
-                ]));
-                // 5. 9TH EIDOLON SOF (48/50 AP | Forward Woodland Stealth Recon, Jaegers & Ambush | 11 Reserve CVs)
-                list.push(Self::build_regiment("9TH EIDOLON SOF", FACTION_AEGIS, &[
-                    (92, 0, NO_TRANSPORT, 1), (11, 1, NO_TRANSPORT, 0), (93, 0, NO_TRANSPORT, 5), (9, 0, NO_TRANSPORT, 5),
-                    (94, 1, 10, 1), (97, 1, 6, 2), (2, 2, NO_TRANSPORT, 2), (1, 1, NO_TRANSPORT, 2), (14, 1, NO_TRANSPORT, 3), (96, 1, NO_TRANSPORT, 3), (0, 1, 98, 1),
-                    (3, 1, NO_TRANSPORT, 4), (18, 2, NO_TRANSPORT, 4), (99, 1, NO_TRANSPORT, 2), (100, 1, NO_TRANSPORT, 4), (17, 1, NO_TRANSPORT, 4),
-                    (101, 1, NO_TRANSPORT, 0), (102, 1, NO_TRANSPORT, 2), (22, 1, NO_TRANSPORT, 3), (7, 1, NO_TRANSPORT, 0),
-                    (24, 0, NO_TRANSPORT, 5), (103, 0, NO_TRANSPORT, 5), (25, 0, NO_TRANSPORT, 5),
-                    (5, 1, NO_TRANSPORT, 3), (28, 1, NO_TRANSPORT, 6), (104, 1, NO_TRANSPORT, 6), (27, 1, NO_TRANSPORT, 0),
-                    (106, 1, NO_TRANSPORT, 6), (29, 1, NO_TRANSPORT, 6),
-                ]));
-                // 6. 12TH VERDICT ARTY (48/50 AP | Precision Counter-Battery, GMLRS & Patriot Umbrella | 13 Reserve CVs)
-                list.push(Self::build_regiment("12TH VERDICT ARTY", FACTION_AEGIS, &[
-                    (8, 1, 10, 1), (11, 1, NO_TRANSPORT, 0), (12, 0, NO_TRANSPORT, 5), (9, 0, NO_TRANSPORT, 0),
-                    (13, 1, 10, 1), (94, 1, 10, 1), (95, 1, 6, 1), (15, 1, NO_TRANSPORT, 3), (14, 1, NO_TRANSPORT, 3), (96, 1, NO_TRANSPORT, 3),
-                    (100, 1, NO_TRANSPORT, 4), (3, 1, NO_TRANSPORT, 4), (17, 1, NO_TRANSPORT, 4), (18, 2, NO_TRANSPORT, 2),
-                    (19, 1, NO_TRANSPORT, 0), (101, 1, NO_TRANSPORT, 0), (22, 1, NO_TRANSPORT, 3), (21, 1, NO_TRANSPORT, 2), (7, 1, NO_TRANSPORT, 0),
-                    (24, 0, NO_TRANSPORT, 5), (26, 0, NO_TRANSPORT, 5), (103, 0, NO_TRANSPORT, 5), (23, 0, NO_TRANSPORT, 5),
-                    (27, 1, NO_TRANSPORT, 0), (104, 1, NO_TRANSPORT, 6), (28, 1, NO_TRANSPORT, 6), (5, 1, NO_TRANSPORT, 3),
-                    (105, 1, NO_TRANSPORT, 6), (30, 1, NO_TRANSPORT, 6),
-                ]));
-                // 7. IRON-BREAKER AT (48/50 AP | Anti-Moloch / Anti-BLITZ KE-22 Rail-TD & Phase EMP | 13 CVs)
+                // GEN 1 #2: 1ST PALADIN SPEARHEAD (48/50 AP | SPEARHEAD Highway Armor Fist + Organic Flak/GSR/Urban | 14 CVs)
                 list.push(Self::build_regiment_with_platoons(
-                    "IRON-BREAKER AT",
+                    "1ST PALADIN SPEARHEAD",
                     FACTION_AEGIS,
                     &[
-                        ("SABOT SPEARHEAD", FORM_WEDGE),
-                        ("STRIKER MECH COY", FORM_LINE),
-                        ("PHASE FLANKERS", FORM_WEDGE),
-                        ("RAIL-TD KILLBOX", FORM_LINE),
-                        ("OPTICS & LASER", FORM_SPREAD),
-                        ("SMOKE & GMLRS", FORM_SPREAD),
-                        ("SEAD & VALKYRIE", FORM_WEDGE),
+                        ("PALADIN HWY FIST", FORM_WEDGE),
+                        ("STRIKER URBAN COY", FORM_LINE),
+                        ("JAEGER WOODS CELL", FORM_SPREAD),
+                        ("JAVELIN RIDGE OVW", FORM_LINE),
+                        ("LANCER FLANK CAV", FORM_WEDGE),
+                        ("GMLRS & SMOKE HQ", FORM_SPREAD),
+                        ("KESTREL AIR & SAM", FORM_WEDGE),
                     ],
                     &[
-                        (92, 0, NO_TRANSPORT, 2), (11, 1, NO_TRANSPORT, 0), (9, 0, NO_TRANSPORT, 0), (12, 0, NO_TRANSPORT, 5),
-                        (14, 1, 10, 3), (2, 2, NO_TRANSPORT, 2), (94, 1, 10, 1), (0, 1, 98, 1), (95, 1, 6, 1), (96, 1, NO_TRANSPORT, 3),
-                        (99, 1, NO_TRANSPORT, 2), (3, 1, NO_TRANSPORT, 4), (100, 1, NO_TRANSPORT, 4), (17, 1, NO_TRANSPORT, 4),
-                        (22, 1, NO_TRANSPORT, 3), (22, 1, NO_TRANSPORT, 3), (19, 1, NO_TRANSPORT, 0), (101, 1, NO_TRANSPORT, 0), (101, 1, NO_TRANSPORT, 0), (20, 1, NO_TRANSPORT, 2),
-                        (25, 0, NO_TRANSPORT, 5), (103, 0, NO_TRANSPORT, 5), (23, 0, NO_TRANSPORT, 5),
-                        (27, 1, NO_TRANSPORT, 0), (104, 1, NO_TRANSPORT, 6), (28, 1, NO_TRANSPORT, 6),
-                        (29, 1, NO_TRANSPORT, 6), (30, 1, NO_TRANSPORT, 6), (106, 1, NO_TRANSPORT, 6),
+                        // [1] Highway Armor Fist: Paladin + Centurion-II + Warden CV + Halcyon Flak + Argus GSR + Mule Supply
+                        (11, 1, NO_TRANSPORT, 0), (19, 1, NO_TRANSPORT, 0), (101, 1, NO_TRANSPORT, 0), (7, 1, NO_TRANSPORT, 0), (27, 1, NO_TRANSPORT, 0), (17, 1, NO_TRANSPORT, 0), (9, 0, NO_TRANSPORT, 0),
+                        // [2] Urban Anchor: Praetor CV + Breachers/Striker + Grenadiers/Razorback + Pacifiers/Razorback
+                        (8, 1, NO_TRANSPORT, 1), (0, 1, 98, 1), (95, 1, 6, 1), (16, 1, 6, 1),
+                        // [3] Woodland Ambush: Jaegers/APC + Eidolon Sniper + Lance MANPADS + Crawler-Mech [WDS]
+                        (94, 1, 10, 2), (3, 1, NO_TRANSPORT, 2), (96, 1, NO_TRANSPORT, 2), (102, 1, NO_TRANSPORT, 2),
+                        // [4] Ridge Overwatch: Javelin KE-22 TD + Sentinel ATGM + Siren EW
+                        (22, 1, NO_TRANSPORT, 3), (14, 1, NO_TRANSPORT, 3), (5, 1, NO_TRANSPORT, 3),
+                        // [5] River Cavalry: Justicar Recon-CV + Lancer Hover-Tank + Dragoon Recon-Tank
+                        (92, 1, NO_TRANSPORT, 4), (20, 1, NO_TRANSPORT, 4), (99, 1, NO_TRANSPORT, 4),
+                        // [6] Arty Firebase: Heavy Hauler + Mortar + Smoke + GMLRS
+                        (12, 0, NO_TRANSPORT, 5), (23, 0, NO_TRANSPORT, 5), (25, 0, NO_TRANSPORT, 5), (103, 0, NO_TRANSPORT, 5),
+                        // [7] Air & SAM: Oracle UAV + Patriot-L + Optical SAM + Valkyrie + SEAD
+                        (100, 1, NO_TRANSPORT, 6), (104, 1, NO_TRANSPORT, 6), (28, 1, NO_TRANSPORT, 6), (29, 1, NO_TRANSPORT, 6), (30, 1, NO_TRANSPORT, 6),
                     ],
                 ));
-                // 8. SIEGE-CRACKER TF (50/50 AP | Anti-DEF-DEPTH & FLANK-DENY 4-Arty + Plasma Striker Breach | 13 CVs)
+                // GEN 1 #3: 4TH SYLVAN CITADEL (48/50 AP | WOODS-STALK & URBAN-FORT Combined Strongpoints | 13 CVs)
                 list.push(Self::build_regiment_with_platoons(
-                    "SIEGE-CRACKER TF",
+                    "4TH SYLVAN CITADEL",
                     FACTION_AEGIS,
                     &[
-                        ("BREACH ARMOR", FORM_WEDGE),
-                        ("STRIKER ASSAULT", FORM_LINE),
-                        ("PLASMA SAPPERS", FORM_WEDGE),
-                        ("OVERWATCH SCREEN", FORM_LINE),
-                        ("TARGET ACQ REC", FORM_SPREAD),
-                        ("SIEGE BATTERY HQ", FORM_SPREAD),
+                        ("CRAWLER & MBT FIST", FORM_WEDGE),
+                        ("CITADEL URBAN COY", FORM_LINE),
+                        ("SYLVAN WOODS CELL", FORM_SPREAD),
+                        ("SENTINEL RIDGE BOX", FORM_LINE),
+                        ("DRAGOON FLANK CAV", FORM_WEDGE),
+                        ("VERDICT SIEGE HQ", FORM_SPREAD),
+                        ("PATRIOT & CAS WING", FORM_WEDGE),
+                    ],
+                    &[
+                        // [1] Armor Support Fist: Warden CV + Centurion-II + Paladin + Halcyon Flak
+                        (11, 1, NO_TRANSPORT, 0), (101, 1, NO_TRANSPORT, 0), (19, 1, NO_TRANSPORT, 0), (27, 1, NO_TRANSPORT, 0),
+                        // [2] Urban Strongpoint: Praetor CV/APC + Breachers/Striker + Grenadiers/IFV + Bastion Siege-Mech + Mule
+                        (8, 1, 10, 1), (0, 1, 98, 1), (95, 1, 6, 1), (21, 1, NO_TRANSPORT, 1), (9, 0, NO_TRANSPORT, 1),
+                        // [3] Woodland Killbox: 2x Jaegers/APC + Solaris Plasma/Striker + Eidolon Sniper + Specter + Lance MANPADS + Crawler-Mech
+                        (94, 1, 10, 2), (97, 1, 98, 2), (3, 1, NO_TRANSPORT, 2), (18, 2, NO_TRANSPORT, 2), (96, 1, NO_TRANSPORT, 2), (102, 1, NO_TRANSPORT, 2),
+                        // [4] Ridge Crossfire: Javelin KE-22 TD + Sentinel ATGM + Arbiter HMG + Siren EW
+                        (22, 1, NO_TRANSPORT, 3), (14, 1, NO_TRANSPORT, 3), (15, 1, NO_TRANSPORT, 3), (5, 1, NO_TRANSPORT, 3),
+                        // [5] Flank Cav: Dragoon Recon-Tank + Seraph Jumpers
+                        (99, 1, NO_TRANSPORT, 4), (1, 1, NO_TRANSPORT, 4),
+                        // [6] Arty Firebase: Heavy Hauler + Mortar + Verdict 155 + Smoke + GMLRS
+                        (12, 0, NO_TRANSPORT, 5), (23, 0, NO_TRANSPORT, 5), (24, 0, NO_TRANSPORT, 5), (25, 0, NO_TRANSPORT, 5), (103, 0, NO_TRANSPORT, 5),
+                        // [7] Air & SAM: Oracle UAV + Optical SAM + Patriot-L + Seraphim CAS
+                        (100, 1, NO_TRANSPORT, 6), (28, 1, NO_TRANSPORT, 6), (104, 1, NO_TRANSPORT, 6), (105, 1, NO_TRANSPORT, 6),
+                    ],
+                ));
+                // === GEN 2 COUNTERS (Forged against Gen 1 Kings: 3RD MOLOCH, 11TH HUSK, 4TH SYLVAN CITADEL) ===
+                // GEN 2 #4: IRON-BREAKER KE-AT (48/50 AP | Anti-Moloch ERA-Piercing 2x Javelin KE-22 + 2x Centurion-II | 13 CVs)
+                list.push(Self::build_regiment_with_platoons(
+                    "IRON-BREAKER KE-AT",
+                    FACTION_AEGIS,
+                    &[
+                        ("SABOT HWY FIST", FORM_WEDGE),
+                        ("STRIKER URBAN COY", FORM_LINE),
+                        ("PHASE WOODS KILL", FORM_SPREAD),
+                        ("RAIL-TD RIDGE BOX", FORM_LINE),
+                        ("LANCER FLANK CAV", FORM_WEDGE),
+                        ("SMOKE & GMLRS HQ", FORM_SPREAD),
+                        ("VALKYRIE & SEAD", FORM_WEDGE),
+                    ],
+                    &[
+                        // [1] Sabot Armor Fist: Warden CV + Paladin + 2x Centurion-II + Halcyon Flak + Mule Supply
+                        (11, 1, NO_TRANSPORT, 0), (19, 1, NO_TRANSPORT, 0), (101, 1, NO_TRANSPORT, 0), (101, 1, NO_TRANSPORT, 0), (27, 1, NO_TRANSPORT, 0), (9, 0, NO_TRANSPORT, 0),
+                        // [2] Urban Anchor: Breachers/Striker + Grenadiers/Razorback
+                        (0, 1, 98, 1), (95, 1, 6, 1),
+                        // [3] Woods Ambush: Jaegers/APC + Null-Sec Phase EMP + Eidolon Sniper + Lance MANPADS
+                        (94, 1, 10, 2), (2, 2, NO_TRANSPORT, 2), (3, 1, NO_TRANSPORT, 2), (96, 1, NO_TRANSPORT, 2),
+                        // [4] Ridge KE-22 Killbox: 2x Javelin KE-22 TD + Sentinel ATGM/APC + Argus GSR + Optical SAM
+                        (22, 1, NO_TRANSPORT, 3), (22, 1, NO_TRANSPORT, 3), (14, 1, 10, 3), (17, 1, NO_TRANSPORT, 3), (28, 1, NO_TRANSPORT, 3),
+                        // [5] River Cav: Justicar Recon-CV + Lancer Hover-Tank + Dragoon Recon-Tank
+                        (92, 0, NO_TRANSPORT, 4), (20, 1, NO_TRANSPORT, 4), (99, 1, NO_TRANSPORT, 4),
+                        // [6] Arty Firebase: Heavy Hauler + Mortar + Smoke + GMLRS
+                        (12, 0, NO_TRANSPORT, 5), (23, 0, NO_TRANSPORT, 5), (25, 0, NO_TRANSPORT, 5), (103, 0, NO_TRANSPORT, 5),
+                        // [7] Air & SAM: Oracle UAV + Patriot-L + Valkyrie Gunship + Peregrine SEAD + Falcon CAP
+                        (100, 1, NO_TRANSPORT, 6), (104, 1, NO_TRANSPORT, 6), (29, 1, NO_TRANSPORT, 6), (30, 1, NO_TRANSPORT, 6), (106, 1, NO_TRANSPORT, 6),
+                    ],
+                ));
+                // GEN 2 #5: 7TH KESTREL AIR-CAV (48/50 AP | AIR-CAV 3-VTOL Strike + Pelican Air-Sup + Fast Recon | 13 CVs)
+                list.push(Self::build_regiment_with_platoons(
+                    "7TH KESTREL AIR-CAV",
+                    FACTION_AEGIS,
+                    &[
+                        ("PALADIN HWY FIST", FORM_WEDGE),
+                        ("CRAWLER URBAN COY", FORM_LINE),
+                        ("SPECTER WOODS NET", FORM_SPREAD),
+                        ("JAVELIN RIDGE OVW", FORM_LINE),
+                        ("SERAPH FLANK CAV", FORM_WEDGE),
+                        ("SMOKE & MORTAR HQ", FORM_SPREAD),
+                        ("KESTREL AIR WING", FORM_WEDGE),
+                    ],
+                    &[
+                        // [1] Armor Fist: Warden CV + Paladin + Centurion-II + Halcyon Flak + Dragoon Eyes
+                        (11, 1, NO_TRANSPORT, 0), (19, 1, NO_TRANSPORT, 0), (101, 1, NO_TRANSPORT, 0), (27, 1, NO_TRANSPORT, 0), (99, 1, NO_TRANSPORT, 0),
+                        // [2] Urban Anchor: Grenadiers/Razorback + Crawler-Mech + Jaegers/APC
+                        (95, 1, 6, 1), (102, 1, NO_TRANSPORT, 1), (94, 1, 10, 1),
+                        // [3] Woodland Eyes: Eidolon Sniper + Specter Commandos + Lance MANPADS
+                        (3, 1, NO_TRANSPORT, 2), (18, 2, NO_TRANSPORT, 2), (96, 1, NO_TRANSPORT, 2),
+                        // [4] Ridge Overwatch: Javelin KE-22 TD + Sentinel ATGM + Siren EW + Optical SAM
+                        (22, 1, NO_TRANSPORT, 3), (14, 1, NO_TRANSPORT, 3), (5, 1, NO_TRANSPORT, 3), (28, 1, NO_TRANSPORT, 3),
+                        // [5] Flank Cav: Justicar Recon-CV + Lancer Hover-Tank + Seraph Jumpers + Null-Sec Phase
+                        (92, 0, NO_TRANSPORT, 4), (20, 1, NO_TRANSPORT, 4), (1, 1, NO_TRANSPORT, 4), (2, 2, NO_TRANSPORT, 4),
+                        // [6] Arty Firebase: Heavy Hauler + Whisper Mortar + Shroud Smoke
+                        (12, 0, NO_TRANSPORT, 5), (23, 0, NO_TRANSPORT, 5), (25, 0, NO_TRANSPORT, 5),
+                        // [7] Full Air-Cav Strike Wing: Pelican Air-Sup + Kestrel UAV + Oracle UAV + Patriot-L + Valkyrie + Seraphim CAS + Falcon CAP
+                        (93, 0, NO_TRANSPORT, 6), (4, 1, NO_TRANSPORT, 6), (100, 1, NO_TRANSPORT, 6), (104, 1, NO_TRANSPORT, 6), (29, 1, NO_TRANSPORT, 6), (105, 1, NO_TRANSPORT, 6), (106, 1, NO_TRANSPORT, 6),
+                    ],
+                ));
+                // GEN 2 #6: SIEGE-CRACKER ARTY (50/50 AP | SIEGE-PREP 4-Arty Counter-Battery + Plasma/Bastion Breach | 13 CVs)
+                list.push(Self::build_regiment_with_platoons(
+                    "SIEGE-CRACKER ARTY",
+                    FACTION_AEGIS,
+                    &[
+                        ("BREACH ARMOR FIST", FORM_WEDGE),
+                        ("PLASMA URBAN ASSAULT", FORM_LINE),
+                        ("JAEGER WOODS SCREEN", FORM_SPREAD),
+                        ("JAVELIN RIDGE OVW", FORM_LINE),
+                        ("DRAGOON FLANK CAV", FORM_WEDGE),
+                        ("VERDICT CB FIREBASE", FORM_SPREAD),
                         ("CAS & SEAD WING", FORM_WEDGE),
                     ],
                     &[
-                        (92, 0, NO_TRANSPORT, 2), (11, 1, NO_TRANSPORT, 0), (12, 0, NO_TRANSPORT, 5), (9, 0, NO_TRANSPORT, 0),
-                        (97, 1, 98, 2), (0, 1, 98, 1), (16, 1, 6, 1), (94, 1, 10, 1), (14, 1, 10, 3), (96, 1, NO_TRANSPORT, 3),
-                        (100, 1, NO_TRANSPORT, 4), (3, 1, NO_TRANSPORT, 4), (18, 2, NO_TRANSPORT, 4), (99, 1, NO_TRANSPORT, 2),
-                        (19, 1, NO_TRANSPORT, 0), (101, 1, NO_TRANSPORT, 0), (21, 1, NO_TRANSPORT, 2), (102, 1, NO_TRANSPORT, 1), (22, 1, NO_TRANSPORT, 3),
-                        (103, 0, NO_TRANSPORT, 5), (24, 0, NO_TRANSPORT, 5), (26, 0, NO_TRANSPORT, 5), (25, 0, NO_TRANSPORT, 5),
-                        (27, 1, NO_TRANSPORT, 0), (104, 1, NO_TRANSPORT, 6), (28, 1, NO_TRANSPORT, 6), (5, 1, NO_TRANSPORT, 3),
-                        (105, 1, NO_TRANSPORT, 6), (30, 1, NO_TRANSPORT, 6), (106, 1, NO_TRANSPORT, 6),
+                        // [1] Breach Armor: Warden CV + Paladin + Centurion-II + Halcyon Flak + Mule Supply
+                        (11, 1, NO_TRANSPORT, 0), (19, 1, NO_TRANSPORT, 0), (101, 1, NO_TRANSPORT, 0), (27, 1, NO_TRANSPORT, 0), (9, 0, NO_TRANSPORT, 0),
+                        // [2] Urban Breachers: Breachers/Striker + Solaris Plasma/Striker + Pacifiers/IFV + Bastion Siege-Mech + Crawler-Mech
+                        (0, 1, 98, 1), (97, 1, 98, 1), (16, 1, 6, 1), (21, 1, NO_TRANSPORT, 1), (102, 1, NO_TRANSPORT, 1),
+                        // [3] Woodland Screen: Jaegers/APC + Eidolon Sniper + Specter Commandos + Lance MANPADS
+                        (94, 1, 10, 2), (3, 1, NO_TRANSPORT, 2), (18, 2, NO_TRANSPORT, 2), (96, 1, NO_TRANSPORT, 2),
+                        // [4] Ridge Overwatch: Javelin KE-22 TD + Sentinel ATGM/APC + Siren EW + Optical SAM
+                        (22, 1, NO_TRANSPORT, 3), (14, 1, 10, 3), (5, 1, NO_TRANSPORT, 3), (28, 1, NO_TRANSPORT, 3),
+                        // [5] Flank Cav: Justicar Recon-CV + Dragoon Recon-Tank
+                        (92, 0, NO_TRANSPORT, 4), (99, 1, NO_TRANSPORT, 4),
+                        // [6] 4-Arty Siege & CB Firebase: Heavy Hauler + Verdict 155 + Lance CB + GMLRS + Smoke + Oracle UAV
+                        (12, 0, NO_TRANSPORT, 5), (24, 0, NO_TRANSPORT, 5), (26, 0, NO_TRANSPORT, 5), (103, 0, NO_TRANSPORT, 5), (25, 0, NO_TRANSPORT, 5), (100, 1, NO_TRANSPORT, 5),
+                        // [7] Air & SAM: Patriot-L + Seraphim CAS + Peregrine SEAD + Falcon CAP
+                        (104, 1, NO_TRANSPORT, 6), (105, 1, NO_TRANSPORT, 6), (30, 1, NO_TRANSPORT, 6), (106, 1, NO_TRANSPORT, 6),
                     ],
                 ));
-                // 9. SYLVAN REAPER COY (48/50 AP | Anti-11TH HUSK HORDE & Black Forest Woodland Dominance | 13 CVs)
+                // === GEN 3 COUNTERS (Forged against Gen 2 Kings: IRON-BREAKER KE-AT, FORGE-BREAKER SIEGE, 24TH VDV AIR-RAID, APEX NIGHTJAR) ===
+                // GEN 3 #7: SKY-SHIELD IADS (48/50 AP | Anti-Air-Cav 4-Layer IADS + 2x Falcon CAP + 2x Centurion-II | 13 CVs)
                 list.push(Self::build_regiment_with_platoons(
-                    "SYLVAN REAPER COY",
+                    "SKY-SHIELD IADS",
                     FACTION_AEGIS,
                     &[
-                        ("CANOPY ARMOR", FORM_WEDGE),
-                        ("JAEGER LINE COY", FORM_LINE),
-                        ("PLASMA & CRAWLER", FORM_WEDGE),
-                        ("HMG & ATGM NEST", FORM_LINE),
-                        ("SNIPER HUNTERS", FORM_SPREAD),
-                        ("FOREST MORTARS", FORM_SPREAD),
-                        ("CAS SWEEP WING", FORM_WEDGE),
-                    ],
-                    &[
-                        (92, 0, NO_TRANSPORT, 2), (11, 1, NO_TRANSPORT, 0), (93, 0, NO_TRANSPORT, 5), (9, 0, NO_TRANSPORT, 0),
-                        (94, 1, 10, 1), (94, 1, 10, 1), (95, 1, 6, 1), (97, 1, 98, 2), (15, 1, 10, 3), (14, 1, NO_TRANSPORT, 3), (96, 1, NO_TRANSPORT, 3),
-                        (3, 1, NO_TRANSPORT, 4), (18, 2, NO_TRANSPORT, 4), (99, 1, NO_TRANSPORT, 2), (100, 1, NO_TRANSPORT, 4),
-                        (102, 1, NO_TRANSPORT, 2), (102, 1, NO_TRANSPORT, 0), (19, 1, NO_TRANSPORT, 0), (101, 1, NO_TRANSPORT, 0), (22, 1, NO_TRANSPORT, 3),
-                        (23, 0, NO_TRANSPORT, 5), (24, 0, NO_TRANSPORT, 5), (25, 0, NO_TRANSPORT, 5),
-                        (27, 1, NO_TRANSPORT, 0), (28, 1, NO_TRANSPORT, 6), (104, 1, NO_TRANSPORT, 6),
-                        (105, 1, NO_TRANSPORT, 6), (106, 1, NO_TRANSPORT, 6), (29, 1, NO_TRANSPORT, 6),
-                    ],
-                ));
-                // 10. SKY-SHIELD DENIAL (48/50 AP | Anti-7TH KESTREL AIR 4-Layer IADS + 2x Falcon CAP | 13 CVs)
-                list.push(Self::build_regiment_with_platoons(
-                    "SKY-SHIELD DENIAL",
-                    FACTION_AEGIS,
-                    &[
-                        ("IRON AEGIS MBT", FORM_WEDGE),
-                        ("MECHANIZED GUARD", FORM_LINE),
-                        ("MOBILE FLAK CAV", FORM_WEDGE),
-                        ("MANPADS & EW NET", FORM_LINE),
-                        ("GSR RADAR EYES", FORM_SPREAD),
-                        ("GMLRS & SUPPLY", FORM_SPREAD),
+                        ("AEGIS HWY FIST", FORM_WEDGE),
+                        ("STRIKER URBAN GUARD", FORM_LINE),
+                        ("MANPADS WOODS NET", FORM_SPREAD),
+                        ("JAVELIN RIDGE OVW", FORM_LINE),
+                        ("DRAGOON FLANK CAV", FORM_WEDGE),
+                        ("GMLRS & MORTAR HQ", FORM_SPREAD),
                         ("PATRIOT & FALCON", FORM_WEDGE),
                     ],
                     &[
-                        (92, 0, NO_TRANSPORT, 2), (11, 1, NO_TRANSPORT, 0), (9, 0, NO_TRANSPORT, 0), (12, 0, NO_TRANSPORT, 5),
-                        (96, 1, NO_TRANSPORT, 3), (96, 1, NO_TRANSPORT, 3), (94, 1, 10, 1), (0, 1, 98, 1), (95, 1, 6, 1), (14, 1, 10, 3),
-                        (100, 1, NO_TRANSPORT, 4), (17, 1, NO_TRANSPORT, 4), (99, 1, NO_TRANSPORT, 2), (3, 1, NO_TRANSPORT, 4),
-                        (19, 1, NO_TRANSPORT, 0), (101, 1, NO_TRANSPORT, 0), (101, 1, NO_TRANSPORT, 0), (22, 1, NO_TRANSPORT, 3), (102, 1, NO_TRANSPORT, 2),
-                        (23, 0, NO_TRANSPORT, 5), (103, 0, NO_TRANSPORT, 5),
-                        (104, 1, NO_TRANSPORT, 6), (28, 1, NO_TRANSPORT, 6), (28, 1, NO_TRANSPORT, 3), (27, 1, NO_TRANSPORT, 0), (5, 1, NO_TRANSPORT, 3),
-                        (106, 1, NO_TRANSPORT, 6), (106, 1, NO_TRANSPORT, 6), (30, 1, NO_TRANSPORT, 6),
+                        // [1] Armor Fist: Warden CV + Paladin + 2x Centurion-II + Halcyon Flak + Mule Supply
+                        (11, 1, NO_TRANSPORT, 0), (19, 1, NO_TRANSPORT, 0), (101, 1, NO_TRANSPORT, 0), (101, 1, NO_TRANSPORT, 0), (27, 1, NO_TRANSPORT, 0), (9, 0, NO_TRANSPORT, 0),
+                        // [2] Urban Guard: Breachers/Striker + Grenadiers/Razorback + Crawler-Mech
+                        (0, 1, 98, 1), (95, 1, 6, 1), (102, 1, NO_TRANSPORT, 1),
+                        // [3] Woodland AA Ambush: Jaegers/APC + 2x Lance MANPADS + Eidolon Sniper + Argus GSR
+                        (94, 1, 10, 2), (96, 1, NO_TRANSPORT, 2), (96, 1, NO_TRANSPORT, 2), (3, 1, NO_TRANSPORT, 2), (17, 1, NO_TRANSPORT, 2),
+                        // [4] Ridge Overwatch: Javelin KE-22 TD + Sentinel ATGM/APC + Optical SAM + Siren EW
+                        (22, 1, NO_TRANSPORT, 3), (14, 1, 10, 3), (28, 1, NO_TRANSPORT, 3), (5, 1, NO_TRANSPORT, 3),
+                        // [5] Flank Cav: Justicar Recon-CV + Dragoon Recon-Tank
+                        (92, 0, NO_TRANSPORT, 4), (99, 1, NO_TRANSPORT, 4),
+                        // [6] Arty Firebase: Heavy Hauler + Whisper Mortar + Arrowhead GMLRS
+                        (12, 0, NO_TRANSPORT, 5), (23, 0, NO_TRANSPORT, 5), (103, 0, NO_TRANSPORT, 5),
+                        // [7] Air Superiority & IADS: Oracle UAV + Patriot-L + Optical SAM + 2x Falcon CAP + Peregrine SEAD
+                        (100, 1, NO_TRANSPORT, 6), (104, 1, NO_TRANSPORT, 6), (28, 1, NO_TRANSPORT, 6), (106, 1, NO_TRANSPORT, 6), (106, 1, NO_TRANSPORT, 6), (30, 1, NO_TRANSPORT, 6),
+                    ],
+                ));
+                // GEN 3 #8: SYLVAN REAPER WOODS (48/50 AP | Anti-KE-AT & Anti-Siege Canopy Crawlers + 2x Jaegers + Plasma | 13 CVs)
+                list.push(Self::build_regiment_with_platoons(
+                    "SYLVAN REAPER WOODS",
+                    FACTION_AEGIS,
+                    &[
+                        ("CANOPY ARMOR FIST", FORM_WEDGE),
+                        ("PLASMA URBAN COY", FORM_LINE),
+                        ("REAPER WOODS PACK", FORM_SPREAD),
+                        ("HMG & ATGM RIDGE", FORM_LINE),
+                        ("DRAGOON FLANK CAV", FORM_WEDGE),
+                        ("FOREST MORTARS HQ", FORM_SPREAD),
+                        ("SERAPHIM CAS WING", FORM_WEDGE),
+                    ],
+                    &[
+                        // [1] Canopy Armor: Warden CV + Paladin + Centurion-II + Crawler-Mech + Halcyon Flak + Mule Supply
+                        (11, 1, NO_TRANSPORT, 0), (19, 1, NO_TRANSPORT, 0), (101, 1, NO_TRANSPORT, 0), (102, 1, NO_TRANSPORT, 0), (27, 1, NO_TRANSPORT, 0), (9, 0, NO_TRANSPORT, 0),
+                        // [2] Urban Anchor: Grenadiers/Razorback + Solaris Plasma/Striker + Crawler-Mech
+                        (95, 1, 6, 1), (97, 1, 98, 1), (102, 1, NO_TRANSPORT, 1),
+                        // [3] Woodland Killbox: 2x Sylvan Jaegers/APC + Eidolon Sniper + Specter Commandos + Lance MANPADS
+                        (94, 1, 10, 2), (94, 1, 10, 2), (3, 1, NO_TRANSPORT, 2), (18, 2, NO_TRANSPORT, 2), (96, 1, NO_TRANSPORT, 2),
+                        // [4] Ridge Crossfire: Javelin KE-22 TD + Sentinel ATGM + Arbiter HMG/APC + Optical SAM
+                        (22, 1, NO_TRANSPORT, 3), (14, 1, NO_TRANSPORT, 3), (15, 1, 10, 3), (28, 1, NO_TRANSPORT, 3),
+                        // [5] Flank Cav: Justicar Recon-CV + Dragoon Recon-Tank
+                        (92, 0, NO_TRANSPORT, 4), (99, 1, NO_TRANSPORT, 4),
+                        // [6] Arty Firebase: Pelican Air-Sup + Whisper Mortar + Verdict 155 + Shroud Smoke + Oracle UAV
+                        (93, 0, NO_TRANSPORT, 5), (23, 0, NO_TRANSPORT, 5), (24, 0, NO_TRANSPORT, 5), (25, 0, NO_TRANSPORT, 5), (100, 1, NO_TRANSPORT, 5),
+                        // [7] Air & SAM: Patriot-L + Seraphim CAS + Valkyrie Gunship + Falcon CAP
+                        (104, 1, NO_TRANSPORT, 6), (105, 1, NO_TRANSPORT, 6), (29, 1, NO_TRANSPORT, 6), (106, 1, NO_TRANSPORT, 6),
+                    ],
+                ));
+                // GEN 3 #9: LANCER BLITZ-CAV (48/50 AP | Anti-203mm Siege High-Speed 2x Lancer Hover + Phase + Counter-Battery | 13 CVs)
+                list.push(Self::build_regiment_with_platoons(
+                    "LANCER BLITZ-CAV",
+                    FACTION_AEGIS,
+                    &[
+                        ("PALADIN HWY FIST", FORM_WEDGE),
+                        ("STRIKER URBAN COY", FORM_LINE),
+                        ("JAEGER WOODS CELL", FORM_SPREAD),
+                        ("JAVELIN RIDGE OVW", FORM_LINE),
+                        ("LANCER HOVER RAID", FORM_WEDGE),
+                        ("LANCE CB FIREBASE", FORM_SPREAD),
+                        ("VALKYRIE AIR WING", FORM_WEDGE),
+                    ],
+                    &[
+                        // [1] Armor Fist: Warden CV + Paladin + Centurion-II + Halcyon Flak + Mule Supply
+                        (11, 1, NO_TRANSPORT, 0), (19, 1, NO_TRANSPORT, 0), (101, 1, NO_TRANSPORT, 0), (27, 1, NO_TRANSPORT, 0), (9, 0, NO_TRANSPORT, 0),
+                        // [2] Urban Anchor: Breachers/Striker + Grenadiers/Razorback
+                        (0, 1, 98, 1), (95, 1, 6, 1),
+                        // [3] Woods Ambush: Jaegers/APC + Eidolon Sniper + Lance MANPADS + Argus GSR
+                        (94, 1, 10, 2), (3, 1, NO_TRANSPORT, 2), (96, 1, NO_TRANSPORT, 2), (17, 1, NO_TRANSPORT, 2),
+                        // [4] Ridge Overwatch: Javelin KE-22 TD + Sentinel ATGM + Siren EW + Optical SAM
+                        (22, 1, NO_TRANSPORT, 3), (14, 1, NO_TRANSPORT, 3), (5, 1, NO_TRANSPORT, 3), (28, 1, NO_TRANSPORT, 3),
+                        // [5] High-Speed Amphib Flank Raid: Justicar Recon-CV + 2x Lancer Hover-Tank + Dragoon Recon-Tank + Seraph Jumpers + Null-Sec Phase
+                        (92, 0, NO_TRANSPORT, 4), (20, 1, NO_TRANSPORT, 4), (20, 1, NO_TRANSPORT, 4), (99, 1, NO_TRANSPORT, 4), (1, 1, NO_TRANSPORT, 4), (2, 2, NO_TRANSPORT, 4),
+                        // [6] Counter-Battery Firebase: Heavy Hauler + Lance Counter-Battery + Whisper Mortar + Shroud Smoke + Oracle UAV
+                        (12, 0, NO_TRANSPORT, 5), (26, 0, NO_TRANSPORT, 5), (23, 0, NO_TRANSPORT, 5), (25, 0, NO_TRANSPORT, 5), (100, 1, NO_TRANSPORT, 5),
+                        // [7] Air & SAM: Patriot-L + Valkyrie Gunship + Falcon CAP + Peregrine SEAD
+                        (104, 1, NO_TRANSPORT, 6), (29, 1, NO_TRANSPORT, 6), (106, 1, NO_TRANSPORT, 6), (30, 1, NO_TRANSPORT, 6),
+                    ],
+                ));
+                // === GEN 4 APEX COUNTERS (Forged against Gen 3 Bosses: SKY-IRON FLAK WALL 80%, VDV STORM BLITZ 77%, FORGE-BREAKER 72%!) ===
+                // GEN 4 #10: AEGIS TITAN-BREAKER (49/50 AP | Anti-Sky-Iron & Goliath Zero-Air-Feed 6-ARM + KE-22 + Counter-Battery | 13 CVs)
+                list.push(Self::build_regiment_with_platoons(
+                    "AEGIS TITAN-BREAKER",
+                    FACTION_AEGIS,
+                    &[
+                        ("TITAN HWY FIST", FORM_WEDGE),
+                        ("PLASMA URBAN BREACH", FORM_LINE),
+                        ("JAEGER WOODS CELL", FORM_SPREAD),
+                        ("KE-22 RIDGE KILLBOX", FORM_LINE),
+                        ("DRAGOON FLANK CAV", FORM_WEDGE),
+                        ("LANCE CB FIREBASE", FORM_SPREAD),
+                        ("SEAD & CAP UMBRELLA", FORM_WEDGE),
+                    ],
+                    &[
+                        // [1] Heavy Steel Fist: Warden CV + Paladin + 2x Centurion-II + Vanguard Strider + Halcyon Flak + Mule Supply
+                        (11, 1, NO_TRANSPORT, 0), (19, 1, NO_TRANSPORT, 0), (101, 1, NO_TRANSPORT, 0), (101, 1, NO_TRANSPORT, 0), (7, 1, NO_TRANSPORT, 0), (27, 1, NO_TRANSPORT, 0), (9, 0, NO_TRANSPORT, 0),
+                        // [2] Urban Breach: Praetor CV + Breachers/Striker + Solaris Plasma/Striker + Grenadiers/Razorback
+                        (8, 1, NO_TRANSPORT, 1), (0, 1, 98, 1), (97, 1, 98, 1), (95, 1, 6, 1),
+                        // [3] Woodland Ambush: Jaegers/APC + Eidolon Sniper + Lance MANPADS + Argus GSR
+                        (94, 1, 10, 2), (3, 1, NO_TRANSPORT, 2), (96, 1, NO_TRANSPORT, 2), (17, 1, NO_TRANSPORT, 2),
+                        // [4] Ridge KE-22 Killbox: 2x Javelin KE-22 TD + Sentinel ATGM + Optical SAM
+                        (22, 1, NO_TRANSPORT, 3), (22, 1, NO_TRANSPORT, 3), (14, 1, NO_TRANSPORT, 3), (28, 1, NO_TRANSPORT, 3),
+                        // [5] Flank Cav: Dragoon Recon-Tank + Null-Sec Phase EMP
+                        (99, 1, NO_TRANSPORT, 4), (2, 2, NO_TRANSPORT, 4),
+                        // [6] Counter-Battery Firebase: Heavy Hauler + Lance CB + Verdict 155 + Whisper Mortar + Oracle UAV
+                        (12, 0, NO_TRANSPORT, 5), (26, 0, NO_TRANSPORT, 5), (24, 0, NO_TRANSPORT, 5), (23, 0, NO_TRANSPORT, 5), (100, 1, NO_TRANSPORT, 5),
+                        // [7] Zero-Feed Air Umbrella: Patriot-L + Peregrine SEAD (snipes Pike!) + Falcon CAP
+                        (104, 1, NO_TRANSPORT, 6), (30, 1, NO_TRANSPORT, 6), (106, 1, NO_TRANSPORT, 6),
+                    ],
+                ));
+                // GEN 4 #11: VERDICT COUNTER-BATT (49/50 AP | SIEGE-PREP Anti-Forge-Breaker 4-Arty CB + Optical IADS + Heavy Armor | 13 CVs)
+                list.push(Self::build_regiment_with_platoons(
+                    "VERDICT COUNTER-BATT",
+                    FACTION_AEGIS,
+                    &[
+                        ("PALADIN HWY GUARD", FORM_WEDGE),
+                        ("STRIKER URBAN WALL", FORM_LINE),
+                        ("JAEGER WOODS NET", FORM_SPREAD),
+                        ("HMG & TD RIDGE BOX", FORM_LINE),
+                        ("DRAGOON FLANK CAV", FORM_WEDGE),
+                        ("VERDICT CB BATTERY", FORM_SPREAD),
+                        ("OPTICAL SAM & SEAD", FORM_WEDGE),
+                    ],
+                    &[
+                        // [1] Armor Fist: Warden CV + Paladin + Centurion-II + Crawler-Mech + Halcyon Flak + Mule Supply
+                        (11, 1, NO_TRANSPORT, 0), (19, 1, NO_TRANSPORT, 0), (101, 1, NO_TRANSPORT, 0), (102, 1, NO_TRANSPORT, 0), (27, 1, NO_TRANSPORT, 0), (9, 0, NO_TRANSPORT, 0),
+                        // [2] Urban Anchor: Praetor CV/APC + Breachers/Striker + Grenadiers/Razorback
+                        (8, 1, 10, 1), (0, 1, 98, 1), (95, 1, 6, 1),
+                        // [3] Woodland Screen: Jaegers/APC + Eidolon Sniper + Specter + Lance MANPADS + Argus GSR
+                        (94, 1, 10, 2), (3, 1, NO_TRANSPORT, 2), (18, 2, NO_TRANSPORT, 2), (96, 1, NO_TRANSPORT, 2), (17, 1, NO_TRANSPORT, 2),
+                        // [4] Ridge Crossfire: 2x Javelin KE-22 TD + Arbiter HMG + Sentinel ATGM + Siren EW
+                        (22, 1, NO_TRANSPORT, 3), (22, 1, NO_TRANSPORT, 3), (15, 1, NO_TRANSPORT, 3), (14, 1, NO_TRANSPORT, 3), (5, 1, NO_TRANSPORT, 3),
+                        // [5] Flank Cav: Dragoon Recon-Tank
+                        (99, 1, NO_TRANSPORT, 4),
+                        // [6] Full 4-Arty Precision CB Firebase: Heavy Hauler + Lance CB + Verdict 155 + GMLRS + Whisper Mortar + Oracle UAV
+                        (12, 0, NO_TRANSPORT, 5), (26, 0, NO_TRANSPORT, 5), (24, 0, NO_TRANSPORT, 5), (103, 0, NO_TRANSPORT, 5), (23, 0, NO_TRANSPORT, 5), (100, 1, NO_TRANSPORT, 5),
+                        // [7] Layered SAM & Counter-Air: Patriot-L + Optical SAM + Peregrine SEAD + Falcon CAP
+                        (104, 1, NO_TRANSPORT, 6), (28, 1, NO_TRANSPORT, 6), (30, 1, NO_TRANSPORT, 6), (106, 1, NO_TRANSPORT, 6),
+                    ],
+                ));
+                // GEN 4 #12: VANGUARD STORM-WALL (49/50 AP | SPEARHEAD Anti-VDV-Blitz & Anti-Husk 6/6 Heavy Steel + HMG/Plasma/Mortar | 13 CVs)
+                list.push(Self::build_regiment_with_platoons(
+                    "VANGUARD STORM-WALL",
+                    FACTION_AEGIS,
+                    &[
+                        ("VANGUARD STEEL FIST", FORM_WEDGE),
+                        ("BASTION URBAN WALL", FORM_LINE),
+                        ("JAEGER WOODS TRAP", FORM_SPREAD),
+                        ("HMG & TD OVERWATCH", FORM_LINE),
+                        ("LANCER FLANK CAV", FORM_WEDGE),
+                        ("MORTAR & SMOKE HQ", FORM_SPREAD),
+                        ("IADS & CAP WING", FORM_WEDGE),
+                    ],
+                    &[
+                        // [1] 6/6 Steel Wall Core: Warden CV + Paladin + 2x Centurion-II + Vanguard Strider + Halcyon Flak + Mule Supply
+                        (11, 1, NO_TRANSPORT, 0), (19, 1, NO_TRANSPORT, 0), (101, 1, NO_TRANSPORT, 0), (101, 1, NO_TRANSPORT, 0), (7, 1, NO_TRANSPORT, 0), (27, 1, NO_TRANSPORT, 0), (9, 0, NO_TRANSPORT, 0),
+                        // [2] Urban Grinder: Praetor CV/APC + Breachers/Striker + Solaris Plasma/Striker + Grenadiers/Razorback + Bastion Siege-Mech + Crawler-Mech
+                        (8, 1, 10, 1), (0, 1, 98, 1), (97, 1, 98, 1), (95, 1, 6, 1), (21, 1, NO_TRANSPORT, 1), (102, 1, NO_TRANSPORT, 1),
+                        // [3] Woodland Ambush: Jaegers/APC + Eidolon Sniper + Lance MANPADS + Argus GSR
+                        (94, 1, 10, 2), (3, 1, NO_TRANSPORT, 2), (96, 1, NO_TRANSPORT, 2), (17, 1, NO_TRANSPORT, 2),
+                        // [4] Ridge Crossfire: Arbiter HMG + Sentinel ATGM + Siren EW + Optical SAM
+                        (15, 1, NO_TRANSPORT, 3), (14, 1, NO_TRANSPORT, 3), (5, 1, NO_TRANSPORT, 3), (28, 1, NO_TRANSPORT, 3),
+                        // [5] Flank Cav: Dragoon Recon-Tank
+                        (99, 1, NO_TRANSPORT, 4),
+                        // [6] Arty Firebase: Heavy Hauler + Whisper Mortar + Shroud Smoke + Verdict 155 + Oracle UAV
+                        (12, 0, NO_TRANSPORT, 5), (23, 0, NO_TRANSPORT, 5), (25, 0, NO_TRANSPORT, 5), (24, 0, NO_TRANSPORT, 5), (100, 1, NO_TRANSPORT, 5),
+                        // [7] Air Denial: Patriot-L + Falcon CAP + Peregrine SEAD
+                        (104, 1, NO_TRANSPORT, 6), (106, 1, NO_TRANSPORT, 6), (30, 1, NO_TRANSPORT, 6),
                     ],
                 ));
             }
             FACTION_FERRUM => {
-                // 2. 3RD MOLOCH TANKS (48/50 AP | Heavy Armor Fist w/ Terminator BMPT & Arrow-10 | 13 Reserve CVs)
-                list.push(Self::build_regiment("3RD MOLOCH TANKS", FACTION_FERRUM, &[
-                    (32, 1, NO_TRANSPORT, 0), (31, 1, NO_TRANSPORT, 1), (34, 0, NO_TRANSPORT, 0), (107, 0, NO_TRANSPORT, 5),
-                    (112, 1, 42, 1), (37, 1, 43, 1), (39, 0, NO_TRANSPORT, 3), (111, 1, NO_TRANSPORT, 3), (40, 1, 43, 2),
-                    (45, 0, NO_TRANSPORT, 4), (114, 1, NO_TRANSPORT, 4), (48, 0, NO_TRANSPORT, 4),
-                    (50, 1, NO_TRANSPORT, 0), (49, 1, NO_TRANSPORT, 0), (116, 1, NO_TRANSPORT, 2), (115, 1, NO_TRANSPORT, 3), (51, 1, NO_TRANSPORT, 2), (53, 1, NO_TRANSPORT, 3), (52, 1, NO_TRANSPORT, 2),
-                    (54, 0, NO_TRANSPORT, 5), (55, 0, NO_TRANSPORT, 5), (57, 0, NO_TRANSPORT, 5),
-                    (58, 0, NO_TRANSPORT, 0), (118, 1, NO_TRANSPORT, 0), (59, 1, NO_TRANSPORT, 6), (60, 0, NO_TRANSPORT, 3),
-                    (119, 1, NO_TRANSPORT, 6), (120, 1, NO_TRANSPORT, 6),
-                ]));
-                // 3. 11TH HUSK HORDE (49/50 AP | Overseer Human-Wave Swarm w/ Commissar Inf-CV & AGS | 13 Reserve CVs)
-                list.push(Self::build_regiment("11TH HUSK HORDE", FACTION_FERRUM, &[
-                    (108, 1, 42, 1), (32, 1, NO_TRANSPORT, 0), (33, 0, NO_TRANSPORT, 5), (34, 0, NO_TRANSPORT, 0),
-                    (35, 0, 42, 1), (36, 1, 42, 1), (112, 0, 42, 2), (110, 1, NO_TRANSPORT, 3), (37, 1, 43, 1), (38, 1, 44, 2), (39, 0, NO_TRANSPORT, 3), (111, 1, NO_TRANSPORT, 3),
-                    (45, 0, NO_TRANSPORT, 4), (113, 2, NO_TRANSPORT, 4), (47, 0, NO_TRANSPORT, 4),
-                    (49, 0, NO_TRANSPORT, 0), (50, 1, NO_TRANSPORT, 0), (116, 1, NO_TRANSPORT, 2), (52, 1, NO_TRANSPORT, 2), (115, 1, NO_TRANSPORT, 3), (51, 1, NO_TRANSPORT, 0),
-                    (54, 0, NO_TRANSPORT, 5), (56, 0, NO_TRANSPORT, 5), (57, 0, NO_TRANSPORT, 5), (55, 0, NO_TRANSPORT, 5),
-                    (58, 0, NO_TRANSPORT, 0), (118, 1, NO_TRANSPORT, 6), (59, 1, NO_TRANSPORT, 6),
-                    (121, 1, NO_TRANSPORT, 6),
-                ]));
-                // 4. 5TH MOLE SIEGE (49/50 AP | Subterranean Drill, BMPT & 203mm Colossus Breach | 13 Reserve CVs)
-                list.push(Self::build_regiment("5TH MOLE SIEGE", FACTION_FERRUM, &[
-                    (108, 1, 44, 1), (32, 1, NO_TRANSPORT, 0), (107, 0, NO_TRANSPORT, 5), (34, 0, NO_TRANSPORT, 0),
-                    (38, 1, 44, 2), (40, 1, 43, 1), (109, 1, NO_TRANSPORT, 2), (37, 1, 43, 1), (41, 0, 42, 1), (110, 1, NO_TRANSPORT, 3), (39, 0, NO_TRANSPORT, 3),
-                    (113, 2, NO_TRANSPORT, 4), (48, 0, NO_TRANSPORT, 4), (45, 0, NO_TRANSPORT, 4),
-                    (51, 1, NO_TRANSPORT, 0), (116, 1, NO_TRANSPORT, 2), (52, 1, NO_TRANSPORT, 2), (50, 1, NO_TRANSPORT, 0), (49, 1, NO_TRANSPORT, 3), (115, 1, NO_TRANSPORT, 3),
-                    (57, 0, NO_TRANSPORT, 5), (117, 0, NO_TRANSPORT, 5), (54, 0, NO_TRANSPORT, 5), (55, 0, NO_TRANSPORT, 5),
-                    (58, 0, NO_TRANSPORT, 0), (118, 1, NO_TRANSPORT, 6), (59, 1, NO_TRANSPORT, 6),
-                    (61, 1, NO_TRANSPORT, 6), (120, 1, NO_TRANSPORT, 6),
-                ]));
-                // 5. 88TH FOUNDRY ARTY (49/50 AP | Full 203mm Pion + MLRS + Smelter Depot Barrage | 13 Reserve CVs)
-                list.push(Self::build_regiment("88TH FOUNDRY ARTY", FACTION_FERRUM, &[
-                    (31, 1, NO_TRANSPORT, 1), (32, 1, NO_TRANSPORT, 0), (107, 0, NO_TRANSPORT, 5), (33, 0, NO_TRANSPORT, 5),
-                    (112, 1, 42, 1), (110, 1, NO_TRANSPORT, 3), (39, 0, NO_TRANSPORT, 3), (111, 1, NO_TRANSPORT, 3), (37, 1, 43, 2), (109, 1, NO_TRANSPORT, 2),
-                    (46, 0, NO_TRANSPORT, 4), (113, 2, NO_TRANSPORT, 4), (45, 0, NO_TRANSPORT, 4),
-                    (115, 1, NO_TRANSPORT, 3), (53, 1, NO_TRANSPORT, 0), (49, 0, NO_TRANSPORT, 0), (50, 1, NO_TRANSPORT, 0),
-                    (117, 0, NO_TRANSPORT, 5), (56, 0, NO_TRANSPORT, 5), (57, 0, NO_TRANSPORT, 5), (55, 0, NO_TRANSPORT, 5), (54, 0, NO_TRANSPORT, 2),
-                    (59, 1, NO_TRANSPORT, 6), (118, 1, NO_TRANSPORT, 6), (58, 0, NO_TRANSPORT, 0), (60, 0, NO_TRANSPORT, 3),
-                    (120, 1, NO_TRANSPORT, 6), (121, 1, NO_TRANSPORT, 6),
-                ]));
-                // 6. 24TH JACKAL RAID (49/50 AP | Forward VDV, Caiman Amphib & Full VTOL Wing | 13 Reserve CVs)
-                list.push(Self::build_regiment("24TH JACKAL RAID", FACTION_FERRUM, &[
-                    (31, 1, NO_TRANSPORT, 1), (32, 1, NO_TRANSPORT, 0), (33, 0, NO_TRANSPORT, 5), (34, 0, NO_TRANSPORT, 0),
-                    (109, 1, NO_TRANSPORT, 2), (37, 1, 43, 1), (38, 1, 44, 2), (112, 1, 42, 1), (39, 0, NO_TRANSPORT, 3), (111, 1, NO_TRANSPORT, 3),
-                    (47, 0, NO_TRANSPORT, 4), (114, 1, NO_TRANSPORT, 2), (113, 2, NO_TRANSPORT, 4), (45, 0, NO_TRANSPORT, 4),
-                    (49, 1, NO_TRANSPORT, 0), (115, 1, NO_TRANSPORT, 3), (116, 1, NO_TRANSPORT, 2), (50, 1, NO_TRANSPORT, 0), (52, 1, NO_TRANSPORT, 2),
-                    (54, 0, NO_TRANSPORT, 5), (55, 0, NO_TRANSPORT, 5), (56, 0, NO_TRANSPORT, 5),
-                    (58, 0, NO_TRANSPORT, 0), (118, 1, NO_TRANSPORT, 6), (59, 1, NO_TRANSPORT, 6),
-                    (61, 1, NO_TRANSPORT, 6), (119, 1, NO_TRANSPORT, 6), (121, 1, NO_TRANSPORT, 6),
-                ]));
-                // 7. IRON-SPEAR ANTI-ARMOR (50/50 AP | Anti-1ST PALADIN & Gorgon 415px Shturm + Anvil KE-21 | 13 CVs)
+                // GEN 1 #2: 3RD MOLOCH SPEARHEAD (49/50 AP | SPEARHEAD Heavy ERA Highway Fist + Organic Flak/Salvage | 13 CVs)
                 list.push(Self::build_regiment_with_platoons(
-                    "IRON-SPEAR ANTI-ARMOR",
+                    "3RD MOLOCH SPEARHEAD",
+                    FACTION_FERRUM,
+                    &[
+                        ("MOLOCH HWY FIST", FORM_WEDGE),
+                        ("BMPT URBAN BREACH", FORM_LINE),
+                        ("HOUND WOODS AMBUSH", FORM_SPREAD),
+                        ("ANVIL RIDGE OVW", FORM_LINE),
+                        ("CAIMAN FLANK CAV", FORM_WEDGE),
+                        ("TOS & MORTAR HQ", FORM_SPREAD),
+                        ("SHARK AIR & SAM", FORM_WEDGE),
+                    ],
+                    &[
+                        // [1] Highway Armor Fist: Foundry CMD Tank + Moloch-80U + Crusher-72 + Shredder Flak + Arrow-10 Optical + Salvage Crane
+                        (32, 1, NO_TRANSPORT, 0), (50, 1, NO_TRANSPORT, 0), (49, 1, NO_TRANSPORT, 0), (58, 0, NO_TRANSPORT, 0), (118, 1, NO_TRANSPORT, 0), (34, 0, NO_TRANSPORT, 0),
+                        // [2] Urban Anchor: Foreman CV + Iron-Guard/APC + Slag-Cutters/Boar + Exosuits/Boar + Terminator BMPT + Kiln Flame-Tank
+                        (31, 1, NO_TRANSPORT, 1), (112, 1, 42, 1), (37, 1, 43, 1), (40, 1, 43, 1), (116, 1, NO_TRANSPORT, 1), (52, 1, NO_TRANSPORT, 1),
+                        // [3] Woodland Ambush: Hound GSR + Hammer AT-Crew + Sting MANPADS
+                        (48, 0, NO_TRANSPORT, 2), (39, 0, NO_TRANSPORT, 2), (111, 1, NO_TRANSPORT, 2),
+                        // [4] Ridge Overwatch: Anvil KE-21 TD + Viper-AT Shturm + Static-Mill Jammer
+                        (53, 1, NO_TRANSPORT, 3), (115, 1, NO_TRANSPORT, 3), (60, 0, NO_TRANSPORT, 3),
+                        // [5] River Cavalry: Caiman Amphib Recon-Tank + Goliath Quad-Mech [AMP]
+                        (114, 1, NO_TRANSPORT, 4), (51, 1, NO_TRANSPORT, 4),
+                        // [6] Arty Firebase: Bulk Depot + Mortar + Vulcan 152 + Smelter TOS
+                        (107, 0, NO_TRANSPORT, 5), (54, 0, NO_TRANSPORT, 5), (55, 0, NO_TRANSPORT, 5), (57, 0, NO_TRANSPORT, 5),
+                        // [7] Air & SAM: Moth UAV + Pike Radar SAM + Scorpion-50 Shark + SEAD-Rook
+                        (45, 0, NO_TRANSPORT, 6), (59, 1, NO_TRANSPORT, 6), (119, 1, NO_TRANSPORT, 6), (120, 1, NO_TRANSPORT, 6),
+                    ],
+                ));
+                // GEN 1 #3: 11TH HUSK URBAN-SWARM (49/50 AP | URBAN-FORT Overseer Swarm City Grinder + 4-Arty | 13 CVs)
+                list.push(Self::build_regiment_with_platoons(
+                    "11TH HUSK URBAN-SWARM",
+                    FACTION_FERRUM,
+                    &[
+                        ("FOUNDRY TANK GUARD", FORM_WEDGE),
+                        ("HUSK URBAN SWARM", FORM_LINE),
+                        ("SPETSNAZ WOODS", FORM_SPREAD),
+                        ("AGS & SHTURM OVW", FORM_LINE),
+                        ("MOLE FLANK BREACH", FORM_WEDGE),
+                        ("BRIMSTONE ARTY HQ", FORM_SPREAD),
+                        ("HORNET AIR & SAM", FORM_WEDGE),
+                    ],
+                    &[
+                        // [1] Armor Escort: Foundry CMD Tank + Crusher-72 + Moloch-80U + Goliath + Shredder Flak + Salvage Crane
+                        (32, 1, NO_TRANSPORT, 0), (49, 0, NO_TRANSPORT, 0), (50, 1, NO_TRANSPORT, 0), (51, 1, NO_TRANSPORT, 0), (58, 0, NO_TRANSPORT, 0), (34, 0, NO_TRANSPORT, 0),
+                        // [2] Urban Swarm Core: Commissar Inf-CV/APC + Rivet-Husks/APC + Overseer/APC + Iron-Guard/APC + Slag-Cutters/Boar + BMPT + Kiln Flame
+                        (108, 1, 42, 1), (35, 0, 42, 1), (36, 1, 42, 1), (112, 0, 42, 1), (37, 1, 43, 1), (116, 1, NO_TRANSPORT, 1), (52, 1, NO_TRANSPORT, 1),
+                        // [3] Woodland Ambush: Spetsnaz Razvedka [WDS] + Hammer AT + Sting MANPADS
+                        (113, 2, NO_TRANSPORT, 2), (39, 0, NO_TRANSPORT, 2), (111, 1, NO_TRANSPORT, 2),
+                        // [4] Ridge Overwatch: Kiln-AGS Grenadiers + Viper-AT Shturm
+                        (110, 1, NO_TRANSPORT, 3), (115, 1, NO_TRANSPORT, 3),
+                        // [5] Flank Breach: Furnace Thermobaric/Mole Drill + Jackal Scout Car
+                        (38, 1, 44, 4), (47, 0, NO_TRANSPORT, 4),
+                        // [6] Arty Firebase: Hopper Supply + Mortar + Brimstone MLRS + Smelter TOS + Vulcan 152
+                        (33, 0, NO_TRANSPORT, 5), (54, 0, NO_TRANSPORT, 5), (56, 0, NO_TRANSPORT, 5), (57, 0, NO_TRANSPORT, 5), (55, 0, NO_TRANSPORT, 5),
+                        // [7] Air & SAM: Moth UAV + Arrow-10 Optical + Pike Radar + Hornet Rocket-VTOL
+                        (45, 0, NO_TRANSPORT, 6), (118, 1, NO_TRANSPORT, 6), (59, 1, NO_TRANSPORT, 6), (121, 1, NO_TRANSPORT, 6),
+                    ],
+                ));
+                // === GEN 2 COUNTERS (Forged against Gen 1 Kings: 4TH SYLVAN CITADEL, 1ST PALADIN, 3RD MOLOCH) ===
+                // GEN 2 #4: IRON-SPEAR ANVIL-AT (50/50 AP | Anti-Paladin/Gorgon 2x Anvil KE-21 + 2x Shturm 415px | 13 CVs)
+                list.push(Self::build_regiment_with_platoons(
+                    "IRON-SPEAR ANVIL-AT",
                     FACTION_FERRUM,
                     &[
                         ("ANVIL SABOT FIST", FORM_WEDGE),
-                        ("BOAR-IFV RIFLES", FORM_LINE),
-                        ("VDV & BMPT BREACH", FORM_WEDGE),
-                        ("SHTURM ATGM WALL", FORM_LINE),
-                        ("SEISMIC RECON", FORM_SPREAD),
-                        ("COLOSSUS & DEPOT", FORM_SPREAD),
-                        ("SHARK & SEAD WING", FORM_WEDGE),
+                        ("BOAR URBAN GUARD", FORM_LINE),
+                        ("VDV WOODS AMBUSH", FORM_SPREAD),
+                        ("SHTURM RIDGE WALL", FORM_LINE),
+                        ("MOLE & CAIMAN CAV", FORM_WEDGE),
+                        ("COLOSSUS ARTY HQ", FORM_SPREAD),
+                        ("SHARK AIR & SAM", FORM_WEDGE),
                     ],
                     &[
-                        (32, 1, NO_TRANSPORT, 0), (108, 1, 42, 1), (34, 0, NO_TRANSPORT, 0), (107, 0, NO_TRANSPORT, 5),
-                        (39, 0, 43, 3), (109, 1, NO_TRANSPORT, 2), (112, 1, 42, 1), (37, 1, 43, 1), (111, 1, NO_TRANSPORT, 3), (38, 1, 44, 2),
-                        (48, 0, NO_TRANSPORT, 4), (114, 1, NO_TRANSPORT, 2), (45, 0, NO_TRANSPORT, 4),
-                        (115, 1, NO_TRANSPORT, 3), (115, 1, NO_TRANSPORT, 3), (53, 1, NO_TRANSPORT, 0), (53, 1, NO_TRANSPORT, 0), (50, 1, NO_TRANSPORT, 0), (49, 1, NO_TRANSPORT, 0), (116, 1, NO_TRANSPORT, 2),
-                        (54, 0, NO_TRANSPORT, 5), (55, 0, NO_TRANSPORT, 5), (117, 0, NO_TRANSPORT, 5),
-                        (58, 0, NO_TRANSPORT, 0), (118, 1, NO_TRANSPORT, 6), (59, 1, NO_TRANSPORT, 6), (60, 0, NO_TRANSPORT, 3),
-                        (119, 1, NO_TRANSPORT, 6), (120, 1, NO_TRANSPORT, 6),
+                        // [1] Sabot Armor Fist: Foundry CMD Tank + Moloch-80U + Crusher-72 + 2x Anvil KE-21 + Shredder Flak + Salvage Crane
+                        (32, 1, NO_TRANSPORT, 0), (50, 1, NO_TRANSPORT, 0), (49, 1, NO_TRANSPORT, 0), (53, 1, NO_TRANSPORT, 0), (53, 1, NO_TRANSPORT, 0), (58, 0, NO_TRANSPORT, 0), (34, 0, NO_TRANSPORT, 0),
+                        // [2] Urban Anchor: Commissar Inf-CV/APC + Iron-Guard/APC + Slag-Cutters/Boar + Terminator BMPT
+                        (108, 1, 42, 1), (112, 1, 42, 1), (37, 1, 43, 1), (116, 1, NO_TRANSPORT, 1),
+                        // [3] Woodland Ambush: Desant VDV + Hound GSR + Hammer AT/Boar + Sting MANPADS
+                        (109, 1, NO_TRANSPORT, 2), (48, 0, NO_TRANSPORT, 2), (39, 0, 43, 2), (111, 1, NO_TRANSPORT, 2),
+                        // [4] Ridge 415px ATGM Wall: 2x Viper-AT Shturm + Static-Mill Jammer
+                        (115, 1, NO_TRANSPORT, 3), (115, 1, NO_TRANSPORT, 3), (60, 0, NO_TRANSPORT, 3),
+                        // [5] Flank Breach: Furnace/Mole Drill + Caiman Amphib Recon-Tank
+                        (38, 1, 44, 4), (114, 1, NO_TRANSPORT, 4),
+                        // [6] Arty Firebase: Bulk Depot + Mortar + Vulcan 152 + Colossus 203mm Pion
+                        (107, 0, NO_TRANSPORT, 5), (54, 0, NO_TRANSPORT, 5), (55, 0, NO_TRANSPORT, 5), (117, 0, NO_TRANSPORT, 5),
+                        // [7] Air & SAM: Moth UAV + Arrow-10 Optical + Pike Radar + Scorpion-50 Shark + SEAD-Rook
+                        (45, 0, NO_TRANSPORT, 6), (118, 1, NO_TRANSPORT, 6), (59, 1, NO_TRANSPORT, 6), (119, 1, NO_TRANSPORT, 6), (120, 1, NO_TRANSPORT, 6),
                     ],
                 ));
-                // 8. FORGE-BREAKER SIEGE (49/50 AP | Anti-DEF-DEPTH & FLANK-DENY 5-Arty + Mole/BMPT Breach | 13 CVs)
+                // GEN 2 #5: FORGE-BREAKER SIEGE (49/50 AP | SIEGE-PREP 5-Arty 203mm Pion + MLRS + TOS + Mole/BMPT | 13 CVs)
                 list.push(Self::build_regiment_with_platoons(
                     "FORGE-BREAKER SIEGE",
                     FACTION_FERRUM,
                     &[
-                        ("MOLOCH & GOLIATH", FORM_WEDGE),
-                        ("IRON-GUARD LINE", FORM_LINE),
-                        ("MOLE & BMPT BREACH", FORM_WEDGE),
-                        ("AGS & ATGM GUARD", FORM_LINE),
-                        ("SPETSNAZ SPOTTERS", FORM_SPREAD),
+                        ("MOLOCH BREACH FIST", FORM_WEDGE),
+                        ("BMPT URBAN CRUSH", FORM_LINE),
+                        ("SPETSNAZ WOODS", FORM_SPREAD),
+                        ("AGS & SHTURM OVW", FORM_LINE),
+                        ("MOLE DRILL FLANK", FORM_WEDGE),
                         ("203MM SIEGE TRAIN", FORM_SPREAD),
-                        ("SEAD & WASP CAS", FORM_WEDGE),
+                        ("SEAD & WASP WING", FORM_WEDGE),
                     ],
                     &[
-                        (108, 1, 44, 1), (32, 1, NO_TRANSPORT, 0), (107, 0, NO_TRANSPORT, 5), (33, 0, NO_TRANSPORT, 5),
-                        (38, 1, 44, 2), (112, 1, 42, 1), (37, 1, 43, 1), (110, 1, 42, 3), (39, 0, NO_TRANSPORT, 3), (111, 1, NO_TRANSPORT, 3),
-                        (113, 2, NO_TRANSPORT, 4), (46, 0, NO_TRANSPORT, 4), (45, 0, NO_TRANSPORT, 4),
-                        (50, 1, NO_TRANSPORT, 0), (51, 1, NO_TRANSPORT, 0), (116, 1, NO_TRANSPORT, 2), (52, 1, NO_TRANSPORT, 2), (49, 1, NO_TRANSPORT, 0), (115, 1, NO_TRANSPORT, 3),
-                        (117, 0, NO_TRANSPORT, 5), (56, 0, NO_TRANSPORT, 5), (57, 0, NO_TRANSPORT, 5), (55, 0, NO_TRANSPORT, 5), (54, 0, NO_TRANSPORT, 5),
-                        (58, 0, NO_TRANSPORT, 0), (118, 1, NO_TRANSPORT, 6), (59, 1, NO_TRANSPORT, 6),
-                        (120, 1, NO_TRANSPORT, 6), (61, 1, NO_TRANSPORT, 6),
+                        // [1] Breach Armor Fist: Foundry CMD Tank + Moloch-80U + Goliath + Crusher-72 + Shredder Flak
+                        (32, 1, NO_TRANSPORT, 0), (50, 1, NO_TRANSPORT, 0), (51, 1, NO_TRANSPORT, 0), (49, 1, NO_TRANSPORT, 0), (58, 0, NO_TRANSPORT, 0),
+                        // [2] Urban Crush: Commissar CV/Mole + Iron-Guard/APC + Slag-Cutters/Boar + Terminator BMPT + Kiln Flame-Tank
+                        (108, 1, 44, 1), (112, 1, 42, 1), (37, 1, 43, 1), (116, 1, NO_TRANSPORT, 1), (52, 1, NO_TRANSPORT, 1),
+                        // [3] Woodland Spotters: Spetsnaz Razvedka + Bore-Sight Spotter + Hammer AT + Sting MANPADS
+                        (113, 2, NO_TRANSPORT, 2), (46, 0, NO_TRANSPORT, 2), (39, 0, NO_TRANSPORT, 2), (111, 1, NO_TRANSPORT, 2),
+                        // [4] Ridge Overwatch: Kiln-AGS/APC + Viper-AT Shturm
+                        (110, 1, 42, 3), (115, 1, NO_TRANSPORT, 3),
+                        // [5] Flank Mole Breach: Furnace Thermobaric/Mole Drill
+                        (38, 1, 44, 4),
+                        // [6] 5-Arty Heavy Siege Train: Bulk Depot + Hopper Supply + Colossus 203 + MLRS + TOS + Vulcan 152 + Mortar
+                        (107, 0, NO_TRANSPORT, 5), (33, 0, NO_TRANSPORT, 5), (117, 0, NO_TRANSPORT, 5), (56, 0, NO_TRANSPORT, 5), (57, 0, NO_TRANSPORT, 5), (55, 0, NO_TRANSPORT, 5), (54, 0, NO_TRANSPORT, 5),
+                        // [7] Air & SAM: Moth UAV + Arrow-10 Optical + Pike Radar + SEAD-Rook + Wasp Gunship
+                        (45, 0, NO_TRANSPORT, 6), (118, 1, NO_TRANSPORT, 6), (59, 1, NO_TRANSPORT, 6), (120, 1, NO_TRANSPORT, 6), (61, 1, NO_TRANSPORT, 6),
                     ],
                 ));
-                // 9. SKY-IRON FLAK WALL (48/50 AP | Anti-7TH KESTREL AIR 5-Card IADS + 2x Sting + 2x BMPT | 13 CVs)
+                // GEN 2 #6: 24TH VDV AIR-RAID (49/50 AP | AIR-CAV 3-VTOL Strike + 2x Desant VDV + Caiman Amphib | 13 CVs)
+                list.push(Self::build_regiment_with_platoons(
+                    "24TH VDV AIR-RAID",
+                    FACTION_FERRUM,
+                    &[
+                        ("MOLOCH HWY FIST", FORM_WEDGE),
+                        ("COMMISSAR URBAN", FORM_LINE),
+                        ("DESANT VDV WOODS", FORM_SPREAD),
+                        ("SHTURM RIDGE OVW", FORM_LINE),
+                        ("CAIMAN RIVER CAV", FORM_WEDGE),
+                        ("TOS & MORTAR HQ", FORM_SPREAD),
+                        ("SHARK & HORNET AIR", FORM_WEDGE),
+                    ],
+                    &[
+                        // [1] Armor Fist: Foundry CMD Tank + Moloch-80U + Crusher-72 + Shredder Flak + Salvage Crane
+                        (32, 1, NO_TRANSPORT, 0), (50, 1, NO_TRANSPORT, 0), (49, 1, NO_TRANSPORT, 0), (58, 0, NO_TRANSPORT, 0), (34, 0, NO_TRANSPORT, 0),
+                        // [2] Urban Anchor: Commissar CV/APC + Iron-Guard/APC + Slag-Cutters/Boar + Terminator BMPT + Kiln Flame
+                        (108, 1, 42, 1), (112, 1, 42, 1), (37, 1, 43, 1), (116, 1, NO_TRANSPORT, 1), (52, 1, NO_TRANSPORT, 1),
+                        // [3] Woodland VDV Blitz: 2x Desant Shock-VDV + Spetsnaz + Hammer AT + Sting MANPADS
+                        (109, 1, NO_TRANSPORT, 2), (109, 1, NO_TRANSPORT, 2), (113, 2, NO_TRANSPORT, 2), (39, 0, NO_TRANSPORT, 2), (111, 1, NO_TRANSPORT, 2),
+                        // [4] Ridge Overwatch: Viper-AT Shturm + Anvil KE-21 TD
+                        (115, 1, NO_TRANSPORT, 3), (53, 1, NO_TRANSPORT, 3),
+                        // [5] River Flank Cav: Caiman Amphib Recon-Tank + Jackal Scout Car + Furnace/Mole
+                        (114, 1, NO_TRANSPORT, 4), (47, 0, NO_TRANSPORT, 4), (38, 1, 44, 4),
+                        // [6] Arty Firebase: Hopper Supply + Mortar + Smelter TOS
+                        (33, 0, NO_TRANSPORT, 5), (54, 0, NO_TRANSPORT, 5), (57, 0, NO_TRANSPORT, 5),
+                        // [7] Full 3-VTOL Air Wing: Moth UAV + Arrow-10 + Pike Radar + Scorpion-50 Shark + Hornet Rocket-VTOL + Wasp Gunship
+                        (45, 0, NO_TRANSPORT, 6), (118, 1, NO_TRANSPORT, 6), (59, 1, NO_TRANSPORT, 6), (119, 1, NO_TRANSPORT, 6), (121, 1, NO_TRANSPORT, 6), (61, 1, NO_TRANSPORT, 6),
+                    ],
+                ));
+                // === GEN 3 COUNTERS (Forged against Gen 2 Kings: IRON-BREAKER KE-AT, 7TH KESTREL AIR-CAV, APEX NIGHTJAR, FORGE-BREAKER) ===
+                // GEN 3 #7: SKY-IRON FLAK WALL (48/50 AP | Anti-Air-Cav 5-Card IADS + 2x Sting + 2x BMPT + Colossus CB | 13 CVs)
                 list.push(Self::build_regiment_with_platoons(
                     "SKY-IRON FLAK WALL",
                     FACTION_FERRUM,
                     &[
-                        ("MOLOCH & FLAK FIST", FORM_WEDGE),
-                        ("IRON-GUARD SCREEN", FORM_LINE),
-                        ("BMPT SKY-BRAWL", FORM_WEDGE),
-                        ("MANPADS & SHTURM", FORM_LINE),
-                        ("HOUND GSR EYES", FORM_SPREAD),
-                        ("203MM COUNTER-BATT", FORM_SPREAD),
-                        ("PIKE & ARROW SAM", FORM_WEDGE),
+                        ("MOLOCH FLAK FIST", FORM_WEDGE),
+                        ("BMPT URBAN GUARD", FORM_LINE),
+                        ("STING WOODS WALL", FORM_SPREAD),
+                        ("SHTURM RIDGE OVW", FORM_LINE),
+                        ("CAIMAN FLANK CAV", FORM_WEDGE),
+                        ("COLOSSUS CB HQ", FORM_SPREAD),
+                        ("PIKE & ARROW IADS", FORM_WEDGE),
                     ],
                     &[
-                        (32, 1, NO_TRANSPORT, 0), (108, 1, 42, 1), (34, 0, NO_TRANSPORT, 0), (107, 0, NO_TRANSPORT, 5),
-                        (111, 1, NO_TRANSPORT, 3), (111, 1, NO_TRANSPORT, 3), (112, 1, 42, 1), (37, 1, 43, 1), (109, 1, NO_TRANSPORT, 2), (39, 0, 42, 3),
-                        (48, 0, NO_TRANSPORT, 4), (114, 1, NO_TRANSPORT, 2), (45, 0, NO_TRANSPORT, 4),
-                        (116, 1, NO_TRANSPORT, 2), (116, 1, NO_TRANSPORT, 0), (50, 1, NO_TRANSPORT, 0), (49, 1, NO_TRANSPORT, 0), (115, 1, NO_TRANSPORT, 3), (53, 1, NO_TRANSPORT, 3),
-                        (54, 0, NO_TRANSPORT, 5), (117, 0, NO_TRANSPORT, 5),
-                        (59, 1, NO_TRANSPORT, 6), (118, 1, NO_TRANSPORT, 6), (118, 1, NO_TRANSPORT, 0), (58, 0, NO_TRANSPORT, 0), (60, 0, NO_TRANSPORT, 3),
-                        (120, 1, NO_TRANSPORT, 6), (121, 1, NO_TRANSPORT, 6),
+                        // [1] Armored Flak Fist: Foundry CMD Tank + Moloch-80U + Crusher-72 + BMPT + Shredder Flak + Arrow-10 + Salvage Crane
+                        (32, 1, NO_TRANSPORT, 0), (50, 1, NO_TRANSPORT, 0), (49, 1, NO_TRANSPORT, 0), (116, 1, NO_TRANSPORT, 0), (58, 0, NO_TRANSPORT, 0), (118, 1, NO_TRANSPORT, 0), (34, 0, NO_TRANSPORT, 0),
+                        // [2] Urban Anchor: Commissar CV/APC + Iron-Guard/APC + Slag-Cutters/Boar + Terminator BMPT
+                        (108, 1, 42, 1), (112, 1, 42, 1), (37, 1, 43, 1), (116, 1, NO_TRANSPORT, 1),
+                        // [3] Woodland MANPADS Wall: Desant VDV + Hound GSR + 2x Sting MANPADS + Hammer AT/APC
+                        (109, 1, NO_TRANSPORT, 2), (48, 0, NO_TRANSPORT, 2), (111, 1, NO_TRANSPORT, 2), (111, 1, NO_TRANSPORT, 2), (39, 0, 42, 2),
+                        // [4] Ridge Overwatch: Viper-AT Shturm + Anvil KE-21 TD + Static-Mill EW
+                        (115, 1, NO_TRANSPORT, 3), (53, 1, NO_TRANSPORT, 3), (60, 0, NO_TRANSPORT, 3),
+                        // [5] Flank Cav: Caiman Amphib Recon-Tank
+                        (114, 1, NO_TRANSPORT, 4),
+                        // [6] Counter-Battery Firebase: Bulk Depot + Sledge Mortar + Colossus 203mm Pion
+                        (107, 0, NO_TRANSPORT, 5), (54, 0, NO_TRANSPORT, 5), (117, 0, NO_TRANSPORT, 5),
+                        // [7] Layered SAM & Counter-Air: Moth UAV + Pike Radar SAM + Arrow-10 Optical + SEAD-Rook + Hornet VTOL
+                        (45, 0, NO_TRANSPORT, 6), (59, 1, NO_TRANSPORT, 6), (118, 1, NO_TRANSPORT, 6), (120, 1, NO_TRANSPORT, 6), (121, 1, NO_TRANSPORT, 6),
                     ],
                 ));
-                // 10. VDV STORM SPEARHEAD (48/50 AP | Anti-FLANK-DENY & VELVET NULL T=0 VDV + 7-Armor Blitz | 13 CVs)
+                // GEN 3 #8: VDV STORM BLITZ (48/50 AP | Anti-Siege & Anti-KE-AT Fast T=0 VDV + 7-Armor Tempo Blitz | 13 CVs)
                 list.push(Self::build_regiment_with_platoons(
-                    "VDV STORM SPEARHEAD",
+                    "VDV STORM BLITZ",
                     FACTION_FERRUM,
                     &[
-                        ("MOLOCH & BMPT FIST", FORM_WEDGE),
-                        ("COMMISSAR MECH", FORM_LINE),
-                        ("DESANT VDV ASSAULT", FORM_WEDGE),
-                        ("ATGM & MANPADS", FORM_LINE),
-                        ("SPETSNAZ & PT-76", FORM_SPREAD),
+                        ("MOLOCH TEMPO FIST", FORM_WEDGE),
+                        ("COMMISSAR URBAN", FORM_LINE),
+                        ("DESANT VDV WOODS", FORM_SPREAD),
+                        ("ANVIL RIDGE OVW", FORM_LINE),
+                        ("MOLE & CAIMAN CAV", FORM_WEDGE),
                         ("TOS & MORTAR HQ", FORM_SPREAD),
-                        ("HORNET & SHARK AIR", FORM_WEDGE),
+                        ("SHARK & HORNET", FORM_WEDGE),
                     ],
                     &[
-                        (108, 1, 42, 1), (32, 1, NO_TRANSPORT, 0), (33, 0, NO_TRANSPORT, 5), (34, 0, NO_TRANSPORT, 0),
-                        (109, 1, NO_TRANSPORT, 2), (109, 1, NO_TRANSPORT, 2), (38, 1, 44, 2), (37, 1, 43, 1), (112, 1, 42, 1), (39, 0, 42, 3), (111, 1, NO_TRANSPORT, 3),
-                        (113, 2, NO_TRANSPORT, 4), (114, 1, NO_TRANSPORT, 2), (47, 0, NO_TRANSPORT, 4),
-                        (50, 1, NO_TRANSPORT, 0), (49, 1, NO_TRANSPORT, 0), (49, 1, NO_TRANSPORT, 0), (116, 1, NO_TRANSPORT, 0), (52, 1, NO_TRANSPORT, 2), (115, 1, NO_TRANSPORT, 3), (53, 1, NO_TRANSPORT, 3),
-                        (54, 0, NO_TRANSPORT, 5), (57, 0, NO_TRANSPORT, 5),
-                        (118, 1, NO_TRANSPORT, 6), (58, 0, NO_TRANSPORT, 0), (59, 1, NO_TRANSPORT, 6),
-                        (121, 1, NO_TRANSPORT, 6), (119, 1, NO_TRANSPORT, 6),
+                        // [1] Tempo Armor Fist: Foundry CMD Tank + Moloch-80U + 2x Crusher-72 + BMPT + Shredder Flak + Salvage Crane
+                        (32, 1, NO_TRANSPORT, 0), (50, 1, NO_TRANSPORT, 0), (49, 1, NO_TRANSPORT, 0), (49, 1, NO_TRANSPORT, 0), (116, 1, NO_TRANSPORT, 0), (58, 0, NO_TRANSPORT, 0), (34, 0, NO_TRANSPORT, 0),
+                        // [2] Urban Anchor: Commissar CV/APC + Iron-Guard/APC + Slag-Cutters/Boar + Kiln Flame-Tank
+                        (108, 1, 42, 1), (112, 1, 42, 1), (37, 1, 43, 1), (52, 1, NO_TRANSPORT, 1),
+                        // [3] Woodland VDV Surge: 2x Desant Shock-VDV + Spetsnaz + Hammer AT/APC + Sting MANPADS
+                        (109, 1, NO_TRANSPORT, 2), (109, 1, NO_TRANSPORT, 2), (113, 2, NO_TRANSPORT, 2), (39, 0, 42, 2), (111, 1, NO_TRANSPORT, 2),
+                        // [4] Ridge Overwatch: Viper-AT Shturm + Anvil KE-21 TD
+                        (115, 1, NO_TRANSPORT, 3), (53, 1, NO_TRANSPORT, 3),
+                        // [5] Flank Breach: Furnace/Mole Drill + Caiman Amphib + Jackal Scout
+                        (38, 1, 44, 4), (114, 1, NO_TRANSPORT, 4), (47, 0, NO_TRANSPORT, 4),
+                        // [6] Mobile Arty: Hopper Supply + Sledge Mortar + Smelter TOS
+                        (33, 0, NO_TRANSPORT, 5), (54, 0, NO_TRANSPORT, 5), (57, 0, NO_TRANSPORT, 5),
+                        // [7] Air & SAM: Arrow-10 Optical + Pike Radar + Hornet Rocket-VTOL + Scorpion-50 Shark
+                        (118, 1, NO_TRANSPORT, 6), (59, 1, NO_TRANSPORT, 6), (121, 1, NO_TRANSPORT, 6), (119, 1, NO_TRANSPORT, 6),
+                    ],
+                ));
+                // GEN 3 #9: GOLIATH IRON-DEPTH (49/50 AP | Anti-KE-AT & Anti-Paladin Heavy Anvil+Goliath+203mm Counter-Punch | 13 CVs)
+                list.push(Self::build_regiment_with_platoons(
+                    "GOLIATH IRON-DEPTH",
+                    FACTION_FERRUM,
+                    &[
+                        ("GOLIATH HWY FIST", FORM_WEDGE),
+                        ("EXOSUIT URBAN COY", FORM_LINE),
+                        ("HOUND WOODS KILL", FORM_SPREAD),
+                        ("ANVIL RIDGE WALL", FORM_LINE),
+                        ("CAIMAN FLANK CAV", FORM_WEDGE),
+                        ("PION & VULCAN HQ", FORM_SPREAD),
+                        ("SHARK & SEAD WING", FORM_WEDGE),
+                    ],
+                    &[
+                        // [1] Heavy Walker/MBT Fist: Foundry CMD Tank + Goliath Quad-Mech + Moloch-80U + Crusher-72 + Shredder Flak + Salvage
+                        (32, 1, NO_TRANSPORT, 0), (51, 1, NO_TRANSPORT, 0), (50, 1, NO_TRANSPORT, 0), (49, 1, NO_TRANSPORT, 0), (58, 0, NO_TRANSPORT, 0), (34, 0, NO_TRANSPORT, 0),
+                        // [2] Armored Urban Line: Foreman CV + Piston Exosuits/Boar + Slag-Cutters/Boar + Iron-Guard/APC + Kiln Flame-Tank
+                        (31, 1, NO_TRANSPORT, 1), (40, 1, 43, 1), (37, 1, 43, 1), (112, 1, 42, 1), (52, 1, NO_TRANSPORT, 1),
+                        // [3] Woodland Killbox: Hound GSR + Desant VDV + Hammer AT + Sting MANPADS
+                        (48, 0, NO_TRANSPORT, 2), (109, 1, NO_TRANSPORT, 2), (39, 0, NO_TRANSPORT, 2), (111, 1, NO_TRANSPORT, 2),
+                        // [4] Ridge KE-21 Wall: 2x Anvil KE-21 TD + Viper-AT Shturm + Static-Mill EW
+                        (53, 1, NO_TRANSPORT, 3), (53, 1, NO_TRANSPORT, 3), (115, 1, NO_TRANSPORT, 3), (60, 0, NO_TRANSPORT, 3),
+                        // [5] Flank Cav: Caiman Amphib Recon-Tank + Furnace/Mole
+                        (114, 1, NO_TRANSPORT, 4), (38, 1, 44, 4),
+                        // [6] Counter-Battery Firebase: Bulk Depot + Colossus 203 + Vulcan 152 + Sledge Mortar
+                        (107, 0, NO_TRANSPORT, 5), (117, 0, NO_TRANSPORT, 5), (55, 0, NO_TRANSPORT, 5), (54, 0, NO_TRANSPORT, 5),
+                        // [7] Air & SAM: Moth UAV + Pike Radar + Arrow-10 Optical + Scorpion-50 Shark + SEAD-Rook
+                        (45, 0, NO_TRANSPORT, 6), (59, 1, NO_TRANSPORT, 6), (118, 1, NO_TRANSPORT, 6), (119, 1, NO_TRANSPORT, 6), (120, 1, NO_TRANSPORT, 6),
+                    ],
+                ));
+                // === GEN 4 APEX COUNTERS (Forged against Gen 3 Bosses: SKY-IRON FLAK WALL 80%, VDV STORM 77%, 7TH KESTREL 65%, SYLVAN 65%!) ===
+                // GEN 4 #10: COLOSSUS IRON-CRUSHER (50/50 AP | Peak 7/7 Armor + 4-Arty 203mm Pion/TOS + Zero Air-Feed | 13 CVs)
+                list.push(Self::build_regiment_with_platoons(
+                    "COLOSSUS IRON-CRUSHER",
+                    FACTION_FERRUM,
+                    &[
+                        ("MOLOCH STEEL FIST", FORM_WEDGE),
+                        ("BMPT URBAN CRUSH", FORM_LINE),
+                        ("VDV WOODS AMBUSH", FORM_SPREAD),
+                        ("ANVIL RIDGE WALL", FORM_LINE),
+                        ("CAIMAN FLANK CAV", FORM_WEDGE),
+                        ("COLOSSUS SIEGE HQ", FORM_SPREAD),
+                        ("ARROW & SEAD WING", FORM_WEDGE),
+                    ],
+                    &[
+                        // [1] Heavy Armor Fist: Foundry CMD Tank + Moloch-80U + 2x Crusher-72 + Shredder Flak + Arrow-10 + Salvage Crane
+                        (32, 1, NO_TRANSPORT, 0), (50, 1, NO_TRANSPORT, 0), (49, 1, NO_TRANSPORT, 0), (49, 1, NO_TRANSPORT, 0), (58, 0, NO_TRANSPORT, 0), (118, 1, NO_TRANSPORT, 0), (34, 0, NO_TRANSPORT, 0),
+                        // [2] Urban Crush: Commissar CV/APC + Iron-Guard/APC + Slag-Cutters/Boar + Terminator BMPT
+                        (108, 1, 42, 1), (112, 1, 42, 1), (37, 1, 43, 1), (116, 1, NO_TRANSPORT, 1),
+                        // [3] Woodland Ambush: Desant VDV + Hound GSR + Hammer AT + Sting MANPADS
+                        (109, 1, NO_TRANSPORT, 2), (48, 0, NO_TRANSPORT, 2), (39, 0, NO_TRANSPORT, 2), (111, 1, NO_TRANSPORT, 2),
+                        // [4] Ridge KE-21 Wall: 2x Anvil KE-21 TD + Viper-AT Shturm + Kiln-AGS
+                        (53, 1, NO_TRANSPORT, 3), (53, 1, NO_TRANSPORT, 3), (115, 1, NO_TRANSPORT, 3), (110, 1, NO_TRANSPORT, 3),
+                        // [5] Flank Cav: Caiman Amphib Recon-Tank + Furnace/Mole Drill
+                        (114, 1, NO_TRANSPORT, 4), (38, 1, 44, 4),
+                        // [6] 4-Arty Heavy Firebase: Bulk Depot + Colossus 203 + Vulcan 152 + Smelter TOS + Sledge Mortar
+                        (107, 0, NO_TRANSPORT, 5), (117, 0, NO_TRANSPORT, 5), (55, 0, NO_TRANSPORT, 5), (57, 0, NO_TRANSPORT, 5), (54, 0, NO_TRANSPORT, 5),
+                        // [7] Counter-Radar & IADS: Moth UAV + Pike Radar SAM + Arrow-10 Optical + SEAD-Rook
+                        (45, 0, NO_TRANSPORT, 6), (59, 1, NO_TRANSPORT, 6), (118, 1, NO_TRANSPORT, 6), (120, 1, NO_TRANSPORT, 6),
+                    ],
+                ));
+                // GEN 4 #11: TERMINATOR URBAN-FIST (49/50 AP | SPEARHEAD Anti-VDV & Anti-Sylvan Dual BMPT + Goliath + Kiln + 3-Arty | 13 CVs)
+                list.push(Self::build_regiment_with_platoons(
+                    "TERMINATOR URBAN-FIST",
+                    FACTION_FERRUM,
+                    &[
+                        ("MOLOCH & GOLIATH", FORM_WEDGE),
+                        ("DUAL-BMPT URBAN", FORM_LINE),
+                        ("SPETSNAZ WOODS", FORM_SPREAD),
+                        ("AGS & ATGM RIDGE", FORM_LINE),
+                        ("CAIMAN FLANK CAV", FORM_WEDGE),
+                        ("PION & TOS FIREBASE", FORM_SPREAD),
+                        ("SEAD & IADS WING", FORM_WEDGE),
+                    ],
+                    &[
+                        // [1] Heavy Armor Core: Foundry CMD Tank + Moloch-80U + Goliath + 2x Crusher-72 + Shredder Flak + Salvage
+                        (32, 1, NO_TRANSPORT, 0), (50, 1, NO_TRANSPORT, 0), (51, 1, NO_TRANSPORT, 0), (49, 1, NO_TRANSPORT, 0), (49, 1, NO_TRANSPORT, 0), (58, 0, NO_TRANSPORT, 0), (34, 0, NO_TRANSPORT, 0),
+                        // [2] Dual-BMPT Urban Fist: Commissar CV/APC + 2x Terminator BMPT + Kiln Flame-Tank + Slag-Cutters/Boar + Exosuits/Boar + Iron-Guard/APC
+                        (108, 1, 42, 1), (116, 1, NO_TRANSPORT, 1), (116, 1, NO_TRANSPORT, 1), (52, 1, NO_TRANSPORT, 1), (37, 1, 43, 1), (40, 1, 43, 1), (112, 1, 42, 1),
+                        // [3] Woodland Screen: Spetsnaz Razvedka + Hound GSR + Hammer AT + Sting MANPADS
+                        (113, 2, NO_TRANSPORT, 2), (48, 0, NO_TRANSPORT, 2), (39, 0, NO_TRANSPORT, 2), (111, 1, NO_TRANSPORT, 2),
+                        // [4] Ridge Support: Kiln-AGS + Static-Mill EW
+                        (110, 1, NO_TRANSPORT, 3), (60, 0, NO_TRANSPORT, 3),
+                        // [5] Flank Cav: Caiman Amphib Recon-Tank + Furnace/Mole Drill
+                        (114, 1, NO_TRANSPORT, 4), (38, 1, 44, 4),
+                        // [6] Arty Firebase: Bulk Depot + Colossus 203 + Smelter TOS + Sledge Mortar
+                        (107, 0, NO_TRANSPORT, 5), (117, 0, NO_TRANSPORT, 5), (57, 0, NO_TRANSPORT, 5), (54, 0, NO_TRANSPORT, 5),
+                        // [7] Layered SAM & SEAD: Arrow-10 Optical + Pike Radar + SEAD-Rook + Hornet VTOL
+                        (118, 1, NO_TRANSPORT, 6), (59, 1, NO_TRANSPORT, 6), (120, 1, NO_TRANSPORT, 6), (121, 1, NO_TRANSPORT, 6),
+                    ],
+                ));
+                // GEN 4 #12: PION COUNTER-SIEGE (49/50 AP | SIEGE-PREP Anti-Forge-Breaker & Anti-Kestrel 100% SEAD-Immune Optical IADS | 13 CVs)
+                list.push(Self::build_regiment_with_platoons(
+                    "PION COUNTER-SIEGE",
+                    FACTION_FERRUM,
+                    &[
+                        ("MOLOCH & ANVIL FIST", FORM_WEDGE),
+                        ("BMPT URBAN GUARD", FORM_LINE),
+                        ("STING OPTICAL WOODS", FORM_SPREAD),
+                        ("SHTURM RIDGE WALL", FORM_LINE),
+                        ("CAIMAN FLANK CAV", FORM_WEDGE),
+                        ("203MM CB BATTERY", FORM_SPREAD),
+                        ("OPTICAL IADS & SEAD", FORM_WEDGE),
+                    ],
+                    &[
+                        // [1] Armor Fist: Foundry CMD Tank + Moloch-80U + Crusher-72 + Anvil KE-21 + Shredder Flak + Arrow-10 Optical + Salvage
+                        (32, 1, NO_TRANSPORT, 0), (50, 1, NO_TRANSPORT, 0), (49, 1, NO_TRANSPORT, 0), (53, 1, NO_TRANSPORT, 0), (58, 0, NO_TRANSPORT, 0), (118, 1, NO_TRANSPORT, 0), (34, 0, NO_TRANSPORT, 0),
+                        // [2] Urban Guard: Commissar CV/APC + Iron-Guard/APC + Slag-Cutters/Boar + Terminator BMPT
+                        (108, 1, 42, 1), (112, 1, 42, 1), (37, 1, 43, 1), (116, 1, NO_TRANSPORT, 1),
+                        // [3] SEAD-Immune Woodland Wall: Spetsnaz + Hound GSR + 2x Sting MANPADS + Hammer AT
+                        (113, 2, NO_TRANSPORT, 2), (48, 0, NO_TRANSPORT, 2), (111, 1, NO_TRANSPORT, 2), (111, 1, NO_TRANSPORT, 2), (39, 0, NO_TRANSPORT, 2),
+                        // [4] Ridge Overwatch: Viper-AT Shturm + Kiln-AGS + Static-Mill EW
+                        (115, 1, NO_TRANSPORT, 3), (110, 1, NO_TRANSPORT, 3), (60, 0, NO_TRANSPORT, 3),
+                        // [5] Flank Cav: Caiman Amphib Recon-Tank
+                        (114, 1, NO_TRANSPORT, 4),
+                        // [6] 4-Arty Counter-Battery Train: Bulk Depot + Colossus 203 + Vulcan 152 + Brimstone MLRS + Sledge Mortar
+                        (107, 0, NO_TRANSPORT, 5), (117, 0, NO_TRANSPORT, 5), (55, 0, NO_TRANSPORT, 5), (56, 0, NO_TRANSPORT, 5), (54, 0, NO_TRANSPORT, 5),
+                        // [7] SEAD-Immune Optical IADS + SEAD Hunter: Moth UAV + 2nd Arrow-10 Optical + SEAD-Rook + Scorpion-50 Shark
+                        (45, 0, NO_TRANSPORT, 6), (118, 1, NO_TRANSPORT, 6), (120, 1, NO_TRANSPORT, 6), (119, 1, NO_TRANSPORT, 6),
                     ],
                 ));
             }
             _ => {
-                // 2. APEX NIGHTJAR AIR (48/50 AP | Full 5/5 Air Wing w/ Fang-Mounted Veil CV, Raven & Gorgon | 13 Reserve CVs)
-                list.push(Self::build_regiment("APEX NIGHTJAR AIR", FACTION_CHIMERA, &[
-                    (122, 1, 73, 1), (63, 1, NO_TRANSPORT, 0), (65, 0, NO_TRANSPORT, 6), (64, 0, NO_TRANSPORT, 5),
-                    (71, 1, NO_TRANSPORT, 2), (68, 2, NO_TRANSPORT, 2), (66, 1, 73, 1), (124, 1, 128, 1), (126, 1, 73, 3), (127, 1, NO_TRANSPORT, 3), (70, 1, 73, 3), (67, 1, 73, 1),
-                    (75, 1, NO_TRANSPORT, 4), (130, 1, NO_TRANSPORT, 4), (76, 2, NO_TRANSPORT, 4), (129, 1, NO_TRANSPORT, 2), (78, 2, NO_TRANSPORT, 2),
-                    (131, 1, NO_TRANSPORT, 0), (132, 1, NO_TRANSPORT, 0), (79, 1, NO_TRANSPORT, 0),
-                    (83, 0, NO_TRANSPORT, 5), (133, 0, NO_TRANSPORT, 5),
-                    (86, 1, NO_TRANSPORT, 3), (87, 1, NO_TRANSPORT, 0), (134, 1, NO_TRANSPORT, 6),
-                    (89, 1, NO_TRANSPORT, 6), (135, 1, NO_TRANSPORT, 6), (136, 1, NO_TRANSPORT, 6), (90, 1, NO_TRANSPORT, 6), (91, 1, NO_TRANSPORT, 6),
-                ]));
-                // 3. WIDOW HUNTER CELL (49/50 AP | Stealth Recon, Fang-Mounted Veil CV, Kraken & Lynx Ambush | 13 Reserve CVs)
-                list.push(Self::build_regiment("WIDOW HUNTER CELL", FACTION_CHIMERA, &[
-                    (122, 1, 73, 1), (63, 1, NO_TRANSPORT, 0), (64, 0, NO_TRANSPORT, 5), (65, 0, NO_TRANSPORT, 6),
-                    (68, 2, NO_TRANSPORT, 2), (126, 1, 73, 3), (70, 1, 73, 3), (125, 1, 73, 3), (127, 1, NO_TRANSPORT, 3), (124, 1, 128, 1), (66, 1, 73, 1), (71, 1, NO_TRANSPORT, 2),
-                    (76, 2, NO_TRANSPORT, 4), (78, 2, NO_TRANSPORT, 2), (130, 1, NO_TRANSPORT, 4), (129, 1, NO_TRANSPORT, 2), (75, 1, NO_TRANSPORT, 4), (77, 1, NO_TRANSPORT, 1),
-                    (79, 1, NO_TRANSPORT, 0), (131, 1, NO_TRANSPORT, 0), (132, 1, NO_TRANSPORT, 0),
-                    (83, 0, NO_TRANSPORT, 5), (133, 0, NO_TRANSPORT, 5),
-                    (86, 1, NO_TRANSPORT, 3), (134, 1, NO_TRANSPORT, 6), (87, 1, NO_TRANSPORT, 0), (88, 1, NO_TRANSPORT, 1),
-                    (89, 1, NO_TRANSPORT, 6), (135, 1, NO_TRANSPORT, 6), (91, 1, NO_TRANSPORT, 6),
-                ]));
-                // 4. MANTIS WALKERS (49/50 AP | Heavy Gorgon + Mantis-Prime Walker & Medusa Pack | 13 Reserve CVs)
-                list.push(Self::build_regiment("MANTIS WALKERS", FACTION_CHIMERA, &[
-                    (63, 1, NO_TRANSPORT, 0), (62, 1, NO_TRANSPORT, 1), (123, 0, NO_TRANSPORT, 5), (64, 0, NO_TRANSPORT, 0),
-                    (124, 1, 128, 1), (66, 1, 74, 1), (69, 1, 74, 1), (126, 1, 73, 3), (68, 2, NO_TRANSPORT, 2), (70, 1, 73, 3), (71, 1, NO_TRANSPORT, 2),
-                    (77, 1, NO_TRANSPORT, 4), (130, 1, NO_TRANSPORT, 4), (75, 1, NO_TRANSPORT, 4), (76, 2, NO_TRANSPORT, 4),
-                    (131, 1, NO_TRANSPORT, 0), (80, 1, NO_TRANSPORT, 0), (79, 1, NO_TRANSPORT, 0), (132, 1, NO_TRANSPORT, 2),
-                    (83, 0, NO_TRANSPORT, 5), (133, 0, NO_TRANSPORT, 5), (84, 0, NO_TRANSPORT, 5),
-                    (87, 1, NO_TRANSPORT, 0), (134, 1, NO_TRANSPORT, 6), (86, 1, NO_TRANSPORT, 3), (88, 1, NO_TRANSPORT, 3),
-                    (89, 1, NO_TRANSPORT, 6), (136, 1, NO_TRANSPORT, 6), (91, 1, NO_TRANSPORT, 6),
-                ]));
-                // 5. BANSHEE TERROR (49/50 AP | Carapace-Mounted Veil CV, Reaper 155mm SPH, Gorgon & Serpent | 13 Reserve CVs)
-                list.push(Self::build_regiment("BANSHEE TERROR", FACTION_CHIMERA, &[
-                    (122, 1, 128, 1), (63, 1, NO_TRANSPORT, 0), (123, 0, NO_TRANSPORT, 5), (65, 0, NO_TRANSPORT, 6),
-                    (67, 1, 128, 1), (69, 1, 74, 1), (124, 1, 128, 1), (125, 1, 73, 3), (126, 1, 73, 3), (70, 1, 73, 3), (66, 1, 73, 1), (71, 1, NO_TRANSPORT, 2),
-                    (130, 1, NO_TRANSPORT, 4), (76, 2, NO_TRANSPORT, 4), (78, 2, NO_TRANSPORT, 2), (77, 1, NO_TRANSPORT, 4),
-                    (131, 1, NO_TRANSPORT, 0), (82, 1, NO_TRANSPORT, 2), (79, 1, NO_TRANSPORT, 0),
-                    (133, 0, NO_TRANSPORT, 5), (84, 0, NO_TRANSPORT, 5), (85, 0, NO_TRANSPORT, 5), (83, 0, NO_TRANSPORT, 5),
-                    (88, 1, NO_TRANSPORT, 3), (87, 1, NO_TRANSPORT, 0), (134, 1, NO_TRANSPORT, 6),
-                    (136, 1, NO_TRANSPORT, 6), (90, 1, NO_TRANSPORT, 6), (89, 1, NO_TRANSPORT, 6),
-                ]));
-                // 6. SHADE HOVER BLITZ (50/50 AP | High-Speed Hydra Hover-MBT, Lynx & Carapace Blitz | 13 Reserve CVs)
-                list.push(Self::build_regiment("SHADE HOVER BLITZ", FACTION_CHIMERA, &[
-                    (62, 1, NO_TRANSPORT, 1), (63, 1, NO_TRANSPORT, 0), (64, 0, NO_TRANSPORT, 5), (65, 0, NO_TRANSPORT, 6),
-                    (66, 1, 74, 1), (124, 1, 128, 1), (72, 1, 74, 1), (69, 1, 74, 1), (67, 1, 73, 1), (71, 1, NO_TRANSPORT, 2), (126, 1, 73, 3), (68, 2, NO_TRANSPORT, 2),
-                    (129, 1, NO_TRANSPORT, 2), (75, 1, NO_TRANSPORT, 4), (76, 2, NO_TRANSPORT, 4), (77, 1, NO_TRANSPORT, 4), (78, 2, NO_TRANSPORT, 2),
-                    (132, 1, NO_TRANSPORT, 0), (81, 1, NO_TRANSPORT, 0), (131, 1, NO_TRANSPORT, 0), (80, 1, NO_TRANSPORT, 2),
-                    (83, 0, NO_TRANSPORT, 5), (133, 0, NO_TRANSPORT, 5),
-                    (87, 1, NO_TRANSPORT, 0), (134, 1, NO_TRANSPORT, 6), (86, 1, NO_TRANSPORT, 3),
-                    (89, 1, NO_TRANSPORT, 6), (135, 1, NO_TRANSPORT, 6), (136, 1, NO_TRANSPORT, 6), (91, 1, NO_TRANSPORT, 6),
-                ]));
-                // 7. KRAKEN TANK-KILLERS (49/50 AP | Anti-3RD MOLOCH & 1ST PALADIN ERA-Piercing KE-20/23 Pack | 13 CVs)
+                // GEN 1 #2: 1ST GORGON SPEARHEAD (48/50 AP | SPEARHEAD Obsidian Heavy Armor + Chitin Carapace | 13 CVs)
                 list.push(Self::build_regiment_with_platoons(
-                    "KRAKEN TANK-KILLERS",
+                    "1ST GORGON SPEARHEAD",
                     FACTION_CHIMERA,
                     &[
-                        ("GORGON & STALKER", FORM_WEDGE),
-                        ("CHITIN CARAPACE", FORM_LINE),
-                        ("KRAKEN FANG RAID", FORM_WEDGE),
-                        ("ERA-BREAKER AMBUSH", FORM_LINE),
-                        ("WIDOW & LYNX EYES", FORM_SPREAD),
+                        ("GORGON HWY FIST", FORM_WEDGE),
+                        ("CHITIN URBAN LINE", FORM_LINE),
+                        ("KRAKEN WOODS CELL", FORM_SPREAD),
+                        ("STALKER RIDGE OVW", FORM_LINE),
+                        ("HYDRA FLANK CAV", FORM_WEDGE),
+                        ("REAPER FIREBASE", FORM_SPREAD),
+                        ("RAVEN AIR & SAM", FORM_WEDGE),
+                    ],
+                    &[
+                        // [1] Highway Armor Fist: Sovereign Spider CV + Gorgon Heavy-Mech + Mantis-Prime + Basilisk Laser AA + Siphon Supply
+                        (63, 1, NO_TRANSPORT, 0), (131, 1, NO_TRANSPORT, 0), (80, 1, NO_TRANSPORT, 0), (87, 1, NO_TRANSPORT, 0), (64, 0, NO_TRANSPORT, 0),
+                        // [2] Urban Anchor: Wraith CV + 2x Chitin-Guard/Carapace + Viper Toxin/Shade IFV
+                        (62, 1, NO_TRANSPORT, 1), (124, 1, 128, 1), (124, 1, 128, 1), (69, 1, 74, 1),
+                        // [3] Woodland Killbox: Replicants/Shade + Spider-Eye GSR + Widow Sniper + Kraken Close-AT + Vespa MANPADS + Needle SAM
+                        (66, 1, 74, 2), (77, 1, NO_TRANSPORT, 2), (76, 2, NO_TRANSPORT, 2), (126, 1, 73, 2), (127, 1, NO_TRANSPORT, 2), (86, 1, NO_TRANSPORT, 2),
+                        // [4] Ridge Overwatch: Stalker KE-23 TD + Razor ATGM + Nightmare Cyber-EW
+                        (79, 1, NO_TRANSPORT, 3), (70, 1, 73, 3), (88, 1, NO_TRANSPORT, 3),
+                        // [5] River Cavalry: Hydra Rail-Hover [AMP] + Lynx Stealth-Cav + Mantis Phase
+                        (132, 1, NO_TRANSPORT, 4), (129, 1, NO_TRANSPORT, 4), (68, 2, NO_TRANSPORT, 4),
+                        // [6] Arty Firebase: Cocoon Stealth-FOB + Reaper 155 SPH + Stinger Mortar + Venom Toxin Arty
+                        (123, 0, NO_TRANSPORT, 5), (133, 0, NO_TRANSPORT, 5), (83, 0, NO_TRANSPORT, 5), (84, 0, NO_TRANSPORT, 5),
+                        // [7] Air & SAM: Echo Sonar UAV + Medusa Radar-SAM + Nightjar VTOL + Raven CAP + Harbinger SEAD
+                        (130, 1, NO_TRANSPORT, 6), (134, 1, NO_TRANSPORT, 6), (89, 1, NO_TRANSPORT, 6), (135, 1, NO_TRANSPORT, 6), (91, 1, NO_TRANSPORT, 6),
+                    ],
+                ));
+                // GEN 1 #3: 3RD WIDOW WOODS-STALK (49/50 AP | WOODS-STALK Treeline Stealth Killbox & Phase | 13 CVs)
+                list.push(Self::build_regiment_with_platoons(
+                    "3RD WIDOW WOODS-STALK",
+                    FACTION_CHIMERA,
+                    &[
+                        ("GORGON AMBUSH FIST", FORM_WEDGE),
+                        ("VEIL URBAN GARRISON", FORM_LINE),
+                        ("WIDOW WOODS KILLBOX", FORM_SPREAD),
+                        ("STALKER RIDGE BOX", FORM_LINE),
+                        ("LYNX PHANTOM FLANK", FORM_WEDGE),
+                        ("REAPER & STINGER HQ", FORM_SPREAD),
+                        ("NIGHTJAR AIR & SAM", FORM_WEDGE),
+                    ],
+                    &[
+                        // [1] Armor Punch: Sovereign Spider CV + Gorgon Heavy-Mech + Basilisk Laser AA
+                        (63, 1, NO_TRANSPORT, 0), (131, 1, NO_TRANSPORT, 0), (87, 1, NO_TRANSPORT, 0),
+                        // [2] Urban Garrison: Veil Garrison-CV/Fang + Chitin-Guard/Carapace + Nightmare EW
+                        (122, 1, 73, 1), (124, 1, 128, 1), (88, 1, NO_TRANSPORT, 1),
+                        // [3] Woodland Killbox: Replicants/Fang + Widow Assassin + Spider-Eye GSR + Kraken Close-AT + Vespa MANPADS + Needle SAM + Scalpel Flechette
+                        (66, 1, 73, 2), (76, 2, NO_TRANSPORT, 2), (77, 1, NO_TRANSPORT, 2), (126, 1, 73, 2), (127, 1, NO_TRANSPORT, 2), (86, 1, NO_TRANSPORT, 2), (125, 1, 73, 2),
+                        // [4] Ridge Crossfire: Stalker KE-23 TD + Razor Stealth ATGM + Phantom Saboteurs
+                        (79, 1, NO_TRANSPORT, 3), (70, 1, 73, 3), (78, 2, NO_TRANSPORT, 3),
+                        // [5] Flank Stalkers: Hydra Rail-Hover + Lynx Stealth-Cav + Mantis Phase + Harpy Jumpers
+                        (132, 1, NO_TRANSPORT, 4), (129, 1, NO_TRANSPORT, 4), (68, 2, NO_TRANSPORT, 4), (71, 1, NO_TRANSPORT, 4),
+                        // [6] Arty Firebase: Siphon Supply + Stinger Mortar + Reaper 155 SPH
+                        (64, 0, NO_TRANSPORT, 5), (83, 0, NO_TRANSPORT, 5), (133, 0, NO_TRANSPORT, 5),
+                        // [7] Air & SAM: Parasite Drop-Drone + Owl UAV + Echo Sonar UAV + Medusa SAM + Nightjar + Raven CAP + Harbinger SEAD
+                        (65, 0, NO_TRANSPORT, 6), (75, 1, NO_TRANSPORT, 6), (130, 1, NO_TRANSPORT, 6), (134, 1, NO_TRANSPORT, 6), (89, 1, NO_TRANSPORT, 6), (135, 1, NO_TRANSPORT, 6), (91, 1, NO_TRANSPORT, 6),
+                    ],
+                ));
+                // === GEN 2 COUNTERS (Forged to BREAK Gen 1 Kings: 3RD MOLOCH, 11TH HUSK, 4TH SYLVAN CITADEL!) ===
+                // GEN 2 #4: KRAKEN ERA-BREAKERS (49/50 AP | Anti-Moloch/Paladin 2x Stalker KE-23 + 2x Kraken KE-20 + 2x Nightjar | 13 CVs)
+                list.push(Self::build_regiment_with_platoons(
+                    "KRAKEN ERA-BREAKERS",
+                    FACTION_CHIMERA,
+                    &[
+                        ("GORGON SABOT FIST", FORM_WEDGE),
+                        ("CHITIN URBAN LINE", FORM_LINE),
+                        ("KRAKEN WOODS KILL", FORM_SPREAD),
+                        ("STALKER RIDGE BOX", FORM_LINE),
+                        ("HYDRA FLANK CAV", FORM_WEDGE),
                         ("REAPER RAIL-ARTY", FORM_SPREAD),
-                        ("NIGHTJAR & SEAD", FORM_WEDGE),
+                        ("NIGHTJAR AT WING", FORM_WEDGE),
                     ],
                     &[
-                        (62, 1, NO_TRANSPORT, 1), (63, 1, NO_TRANSPORT, 0), (64, 0, NO_TRANSPORT, 5), (65, 0, NO_TRANSPORT, 6),
-                        (126, 1, 73, 3), (126, 1, 73, 2), (70, 1, 73, 3), (124, 1, 128, 1), (66, 1, 74, 1), (68, 2, NO_TRANSPORT, 2), (127, 1, NO_TRANSPORT, 3),
-                        (129, 1, NO_TRANSPORT, 2), (76, 2, NO_TRANSPORT, 4), (130, 1, NO_TRANSPORT, 4), (77, 1, NO_TRANSPORT, 4), (75, 1, NO_TRANSPORT, 4),
-                        (79, 1, NO_TRANSPORT, 3), (79, 1, NO_TRANSPORT, 0), (131, 1, NO_TRANSPORT, 0), (132, 1, NO_TRANSPORT, 0),
-                        (83, 0, NO_TRANSPORT, 5), (133, 0, NO_TRANSPORT, 5),
-                        (134, 1, NO_TRANSPORT, 6), (86, 1, NO_TRANSPORT, 3), (87, 1, NO_TRANSPORT, 0), (88, 1, NO_TRANSPORT, 3),
-                        (89, 1, NO_TRANSPORT, 6), (89, 1, NO_TRANSPORT, 6), (91, 1, NO_TRANSPORT, 6), (135, 1, NO_TRANSPORT, 6),
-                    ],
-                ));
-                // 8. GORGON IRON-VANGUARD (48/50 AP | Anti-BLITZ Heavy Obsidian Armor + 2x Chitin Carapace | 13 CVs)
-                list.push(Self::build_regiment_with_platoons(
-                    "GORGON IRON-VANGUARD",
-                    FACTION_CHIMERA,
-                    &[
-                        ("GORGON OBSIDIAN", FORM_WEDGE),
-                        ("CHITIN HEAVY LINE", FORM_LINE),
-                        ("HYDRA HOVER CAV", FORM_WEDGE),
-                        ("KRAKEN & NEEDLE", FORM_LINE),
-                        ("TACHIKOMA & ECHO", FORM_SPREAD),
-                        ("REAPER & COCOON", FORM_SPREAD),
-                        ("MEDUSA & RAVEN", FORM_WEDGE),
-                    ],
-                    &[
-                        (63, 1, NO_TRANSPORT, 0), (62, 1, NO_TRANSPORT, 1), (123, 0, NO_TRANSPORT, 5), (64, 0, NO_TRANSPORT, 0),
-                        (124, 1, 128, 1), (124, 1, 128, 1), (66, 1, 74, 1), (69, 1, 74, 2), (126, 1, 73, 3), (70, 1, 73, 3), (68, 2, NO_TRANSPORT, 2), (127, 1, NO_TRANSPORT, 3),
-                        (129, 1, NO_TRANSPORT, 2), (77, 1, NO_TRANSPORT, 4), (130, 1, NO_TRANSPORT, 4), (76, 2, NO_TRANSPORT, 4),
-                        (131, 1, NO_TRANSPORT, 0), (132, 1, NO_TRANSPORT, 0), (132, 1, NO_TRANSPORT, 2), (80, 1, NO_TRANSPORT, 0),
-                        (133, 0, NO_TRANSPORT, 5), (83, 0, NO_TRANSPORT, 5), (84, 0, NO_TRANSPORT, 5),
-                        (87, 1, NO_TRANSPORT, 0), (134, 1, NO_TRANSPORT, 6), (86, 1, NO_TRANSPORT, 3),
-                        (89, 1, NO_TRANSPORT, 6), (135, 1, NO_TRANSPORT, 6), (91, 1, NO_TRANSPORT, 6),
+                        // [1] Armor Fist: Sovereign Spider CV + Gorgon Heavy-Mech + Basilisk Laser AA + Siphon Supply
+                        (63, 1, NO_TRANSPORT, 0), (131, 1, NO_TRANSPORT, 0), (87, 1, NO_TRANSPORT, 0), (64, 0, NO_TRANSPORT, 0),
+                        // [2] Urban Line: Wraith CV + Chitin-Guard/Carapace + Replicants/Shade IFV
+                        (62, 1, NO_TRANSPORT, 1), (124, 1, 128, 1), (66, 1, 74, 1),
+                        // [3] Woodland ERA-Killers: 2x Kraken KE-20/Fang + Widow Assassin + Spider-Eye GSR + Vespa MANPADS + Needle SAM
+                        (126, 1, 73, 2), (126, 1, 73, 2), (76, 2, NO_TRANSPORT, 2), (77, 1, NO_TRANSPORT, 2), (127, 1, NO_TRANSPORT, 2), (86, 1, NO_TRANSPORT, 2),
+                        // [4] Ridge KE-23 Killbox: 2x Stalker KE-23 TD + Razor ATGM/Fang + Nightmare Cyber-EW
+                        (79, 1, NO_TRANSPORT, 3), (79, 1, NO_TRANSPORT, 3), (70, 1, 73, 3), (88, 1, NO_TRANSPORT, 3),
+                        // [5] River Flank Cav: Hydra Hover-MBT + Lynx Stealth-Cav + Mantis Phase
+                        (132, 1, NO_TRANSPORT, 4), (129, 1, NO_TRANSPORT, 4), (68, 2, NO_TRANSPORT, 4),
+                        // [6] Arty Firebase: Stinger Mortar + Reaper 155mm Rail-SPH + Owl UAV
+                        (83, 0, NO_TRANSPORT, 5), (133, 0, NO_TRANSPORT, 5), (75, 1, NO_TRANSPORT, 5),
+                        // [7] Air-AT Strike Wing: Parasite Air-Sup + Echo UAV + Medusa SAM + 2x Nightjar AT-VTOL + Harbinger SEAD + Raven CAP
+                        (65, 0, NO_TRANSPORT, 6), (130, 1, NO_TRANSPORT, 6), (134, 1, NO_TRANSPORT, 6), (89, 1, NO_TRANSPORT, 6), (89, 1, NO_TRANSPORT, 6), (91, 1, NO_TRANSPORT, 6), (135, 1, NO_TRANSPORT, 6),
                     ],
                 ));
-                // 9. VIPER SIEGE-BREAKER (50/50 AP | Anti-DEF-DEPTH & 11TH HUSK HORDE 4-Arty + Bio-Toxin | 13 CVs)
+                // GEN 2 #5: APEX NIGHTJAR AIR-CAV (48/50 AP | AIR-CAV Full 5/5 Stealth Air Wing + 2x Chitin Carapace | 13 CVs)
                 list.push(Self::build_regiment_with_platoons(
-                    "VIPER SIEGE-BREAKER",
+                    "APEX NIGHTJAR AIR-CAV",
                     FACTION_CHIMERA,
                     &[
-                        ("GORGON BREAKER", FORM_WEDGE),
-                        ("BANSHEE & CHITIN", FORM_LINE),
-                        ("FLAYER & VIPER", FORM_WEDGE),
-                        ("SCALPEL & KRAKEN", FORM_LINE),
-                        ("WIDOW & PHANTOM", FORM_SPREAD),
+                        ("GORGON HWY FIST", FORM_WEDGE),
+                        ("CHITIN URBAN GUARD", FORM_LINE),
+                        ("WIDOW WOODS NET", FORM_SPREAD),
+                        ("STALKER RIDGE OVW", FORM_LINE),
+                        ("LYNX PHANTOM CAV", FORM_WEDGE),
+                        ("REAPER & MORTAR HQ", FORM_SPREAD),
+                        ("APEX 5-VTOL WING", FORM_WEDGE),
+                    ],
+                    &[
+                        // [1] Armor Fist: Sovereign Spider CV + Gorgon Heavy-Mech + Basilisk Laser AA
+                        (63, 1, NO_TRANSPORT, 0), (131, 1, NO_TRANSPORT, 0), (87, 1, NO_TRANSPORT, 0),
+                        // [2] Urban Guard: Veil Garrison-CV/Fang + 2x Chitin-Guard/Carapace + Banshee/Fang
+                        (122, 1, 73, 1), (124, 1, 128, 1), (124, 1, 128, 1), (67, 1, 73, 1),
+                        // [3] Woodland Ambush: Replicants/Fang + Widow Assassin + Kraken KE-20 + Vespa MANPADS + Needle SAM
+                        (66, 1, 73, 2), (76, 2, NO_TRANSPORT, 2), (126, 1, 73, 2), (127, 1, NO_TRANSPORT, 2), (86, 1, NO_TRANSPORT, 2),
+                        // [4] Ridge Overwatch: Stalker KE-23 TD + Razor ATGM/Fang + Phantom Saboteurs
+                        (79, 1, NO_TRANSPORT, 3), (70, 1, 73, 3), (78, 2, NO_TRANSPORT, 3),
+                        // [5] Flank Cav: Hydra Hover-MBT + Lynx Stealth-Cav + Mantis Phase + Harpy Jumpers
+                        (132, 1, NO_TRANSPORT, 4), (129, 1, NO_TRANSPORT, 4), (68, 2, NO_TRANSPORT, 4), (71, 1, NO_TRANSPORT, 4),
+                        // [6] Arty Firebase: Siphon Supply + Stinger Mortar + Reaper 155 SPH
+                        (64, 0, NO_TRANSPORT, 5), (83, 0, NO_TRANSPORT, 5), (133, 0, NO_TRANSPORT, 5),
+                        // [7] Full 5/5 Stealth Air Wing: Parasite Air-Sup + Owl + Echo UAV + Medusa SAM + 2x Nightjar + Serpent Toxin + Raven CAP + Harbinger SEAD
+                        (65, 0, NO_TRANSPORT, 6), (75, 1, NO_TRANSPORT, 6), (130, 1, NO_TRANSPORT, 6), (134, 1, NO_TRANSPORT, 6), (89, 1, NO_TRANSPORT, 6), (89, 1, NO_TRANSPORT, 6), (136, 1, NO_TRANSPORT, 6), (135, 1, NO_TRANSPORT, 6), (91, 1, NO_TRANSPORT, 6),
+                    ],
+                ));
+                // GEN 2 #6: VIPER TOXIN-SIEGE (50/50 AP | SIEGE-PREP 4-Arty Reaper/Toxin/Panic + Flayer Sonic & Serpent | 13 CVs)
+                list.push(Self::build_regiment_with_platoons(
+                    "VIPER TOXIN-SIEGE",
+                    FACTION_CHIMERA,
+                    &[
+                        ("GORGON BREACH FIST", FORM_WEDGE),
+                        ("VIPER URBAN FLUSH", FORM_LINE),
+                        ("SCALPEL WOODS NET", FORM_SPREAD),
+                        ("STALKER RIDGE OVW", FORM_LINE),
+                        ("PHANTOM FLANK CAV", FORM_WEDGE),
                         ("REAPER TOXIN HQ", FORM_SPREAD),
-                        ("SERPENT & LOCUST", FORM_WEDGE),
+                        ("SERPENT AIR & SAM", FORM_WEDGE),
                     ],
                     &[
-                        (62, 1, NO_TRANSPORT, 1), (63, 1, NO_TRANSPORT, 0), (123, 0, NO_TRANSPORT, 5), (64, 0, NO_TRANSPORT, 5),
-                        (69, 1, 74, 2), (67, 1, 128, 1), (124, 1, 128, 1), (125, 1, 73, 3), (126, 1, 73, 3), (66, 1, 73, 1), (127, 1, NO_TRANSPORT, 3),
-                        (76, 2, NO_TRANSPORT, 4), (78, 2, NO_TRANSPORT, 2), (130, 1, NO_TRANSPORT, 4), (75, 1, NO_TRANSPORT, 4),
-                        (131, 1, NO_TRANSPORT, 0), (82, 1, NO_TRANSPORT, 2), (79, 1, NO_TRANSPORT, 3),
-                        (133, 0, NO_TRANSPORT, 5), (84, 0, NO_TRANSPORT, 5), (85, 0, NO_TRANSPORT, 5), (83, 0, NO_TRANSPORT, 5),
-                        (134, 1, NO_TRANSPORT, 6), (87, 1, NO_TRANSPORT, 0), (86, 1, NO_TRANSPORT, 3), (88, 1, NO_TRANSPORT, 3),
-                        (136, 1, NO_TRANSPORT, 6), (90, 1, NO_TRANSPORT, 6), (89, 1, NO_TRANSPORT, 6), (91, 1, NO_TRANSPORT, 6),
+                        // [1] Breach Armor: Sovereign Spider CV + Gorgon Heavy-Mech + Basilisk Laser AA
+                        (63, 1, NO_TRANSPORT, 0), (131, 1, NO_TRANSPORT, 0), (87, 1, NO_TRANSPORT, 0),
+                        // [2] Urban Flusher: Wraith CV + Chitin-Guard/Carapace + Banshee/Carapace + Viper Toxin/Shade + Flayer Sonic Walker
+                        (62, 1, NO_TRANSPORT, 1), (124, 1, 128, 1), (67, 1, 128, 1), (69, 1, 74, 1), (82, 1, NO_TRANSPORT, 1),
+                        // [3] Woodland Screen: Replicants/Fang + Scalpel Flechette/Fang + Kraken/Fang + Widow + Vespa MANPADS + Needle SAM
+                        (66, 1, 73, 2), (125, 1, 73, 2), (126, 1, 73, 2), (76, 2, NO_TRANSPORT, 2), (127, 1, NO_TRANSPORT, 2), (86, 1, NO_TRANSPORT, 2),
+                        // [4] Ridge Overwatch: Stalker KE-23 TD + Nightmare Cyber-EW
+                        (79, 1, NO_TRANSPORT, 3), (88, 1, NO_TRANSPORT, 3),
+                        // [5] Flank Cav: Phantom Saboteurs + Echo Sonar UAV
+                        (78, 2, NO_TRANSPORT, 4), (130, 1, NO_TRANSPORT, 4),
+                        // [6] 4-Arty Bio-Siege Firebase: Cocoon FOB + Siphon Supply + Reaper 155 SPH + Venom Toxin + Shriek Panic-MLRS + Stinger Mortar + Owl UAV
+                        (123, 0, NO_TRANSPORT, 5), (64, 0, NO_TRANSPORT, 5), (133, 0, NO_TRANSPORT, 5), (84, 0, NO_TRANSPORT, 5), (85, 0, NO_TRANSPORT, 5), (83, 0, NO_TRANSPORT, 5), (75, 1, NO_TRANSPORT, 5),
+                        // [7] Air & SAM: Medusa SAM + Serpent Toxin-VTOL + Locust Swarm + Nightjar + Harbinger SEAD
+                        (134, 1, NO_TRANSPORT, 6), (136, 1, NO_TRANSPORT, 6), (90, 1, NO_TRANSPORT, 6), (89, 1, NO_TRANSPORT, 6), (91, 1, NO_TRANSPORT, 6),
                     ],
                 ));
-                // 10. RAVEN SKY-HUNTERS (48/50 AP | Anti-7TH KESTREL AIR 2x Raven CAP + 4/4 AA + 2x Vespa | 13 CVs)
+                // === GEN 3 COUNTERS (Forged using Gen 2's 54% APEX NIGHTJAR Blueprint to HUNT IRON-BREAKER, FORGE-BREAKER, 24TH VDV, 7TH KESTREL!) ===
+                // GEN 3 #7: RAVEN SKY-HUNTERS (48/50 AP | AIR-CAV 2x Raven CAP + 4-Layer IADS + 2x Chitin Carapace + Gorgon/Hydra | 13 CVs)
                 list.push(Self::build_regiment_with_platoons(
                     "RAVEN SKY-HUNTERS",
                     FACTION_CHIMERA,
                     &[
-                        ("GORGON & HYDRA", FORM_WEDGE),
-                        ("CHITIN GUARD LINE", FORM_LINE),
-                        ("LYNX & HARPY CAV", FORM_WEDGE),
-                        ("VESPA & NEEDLE AA", FORM_LINE),
-                        ("ECHO SONAR EYES", FORM_SPREAD),
-                        ("REAPER & SUPPLY", FORM_SPREAD),
-                        ("RAVEN CAP & MEDUSA", FORM_WEDGE),
+                        ("GORGON HWY FIST", FORM_WEDGE),
+                        ("CHITIN URBAN LINE", FORM_LINE),
+                        ("VESPA WOODS IADS", FORM_SPREAD),
+                        ("STALKER RIDGE OVW", FORM_LINE),
+                        ("HYDRA FLANK CAV", FORM_WEDGE),
+                        ("REAPER & STINGER", FORM_SPREAD),
+                        ("RAVEN 5-VTOL WING", FORM_WEDGE),
                     ],
                     &[
-                        (62, 1, NO_TRANSPORT, 1), (63, 1, NO_TRANSPORT, 0), (65, 0, NO_TRANSPORT, 6), (64, 0, NO_TRANSPORT, 5),
-                        (127, 1, NO_TRANSPORT, 3), (127, 1, NO_TRANSPORT, 3), (124, 1, 128, 1), (66, 1, 74, 1), (126, 1, 73, 3), (68, 2, NO_TRANSPORT, 2), (71, 1, NO_TRANSPORT, 2),
-                        (130, 1, NO_TRANSPORT, 4), (129, 1, NO_TRANSPORT, 2), (75, 1, NO_TRANSPORT, 4), (76, 2, NO_TRANSPORT, 4), (77, 1, NO_TRANSPORT, 4),
-                        (131, 1, NO_TRANSPORT, 0), (132, 1, NO_TRANSPORT, 0), (79, 1, NO_TRANSPORT, 3),
-                        (133, 0, NO_TRANSPORT, 5), (83, 0, NO_TRANSPORT, 5),
-                        (134, 1, NO_TRANSPORT, 6), (86, 1, NO_TRANSPORT, 3), (87, 1, NO_TRANSPORT, 0), (88, 1, NO_TRANSPORT, 3),
-                        (135, 1, NO_TRANSPORT, 6), (135, 1, NO_TRANSPORT, 6), (91, 1, NO_TRANSPORT, 6), (89, 1, NO_TRANSPORT, 6), (136, 1, NO_TRANSPORT, 6),
+                        // [1] Armor Fist: Sovereign Spider CV + Gorgon Heavy-Mech + Basilisk Laser AA
+                        (63, 1, NO_TRANSPORT, 0), (131, 1, NO_TRANSPORT, 0), (87, 1, NO_TRANSPORT, 0),
+                        // [2] Urban Line: Wraith CV + 2x Chitin-Guard/Carapace + Replicants/Shade
+                        (62, 1, NO_TRANSPORT, 1), (124, 1, 128, 1), (124, 1, 128, 1), (66, 1, 74, 1),
+                        // [3] Woodland AA Ambush: 2x Vespa MANPADS + Kraken KE-20/Fang + Widow + Spider-Eye GSR + Needle SAM
+                        (127, 1, NO_TRANSPORT, 2), (127, 1, NO_TRANSPORT, 2), (126, 1, 73, 2), (76, 2, NO_TRANSPORT, 2), (77, 1, NO_TRANSPORT, 2), (86, 1, NO_TRANSPORT, 2),
+                        // [4] Ridge Overwatch: Stalker KE-23 TD + Nightmare Cyber-EW
+                        (79, 1, NO_TRANSPORT, 3), (88, 1, NO_TRANSPORT, 3),
+                        // [5] Flank Cav: Hydra Hover-MBT + Lynx Stealth-Cav + Mantis Phase + Harpy Jumpers
+                        (132, 1, NO_TRANSPORT, 4), (129, 1, NO_TRANSPORT, 4), (68, 2, NO_TRANSPORT, 4), (71, 1, NO_TRANSPORT, 4),
+                        // [6] Arty Firebase: Siphon Supply + Stinger Mortar + Reaper 155 SPH
+                        (64, 0, NO_TRANSPORT, 5), (83, 0, NO_TRANSPORT, 5), (133, 0, NO_TRANSPORT, 5),
+                        // [7] Sky-Hunter Air Wing: Parasite Air-Sup + Owl + Echo UAV + Medusa SAM + 2x Raven CAP + Nightjar + Serpent + Harbinger SEAD
+                        (65, 0, NO_TRANSPORT, 6), (75, 1, NO_TRANSPORT, 6), (130, 1, NO_TRANSPORT, 6), (134, 1, NO_TRANSPORT, 6), (135, 1, NO_TRANSPORT, 6), (135, 1, NO_TRANSPORT, 6), (89, 1, NO_TRANSPORT, 6), (136, 1, NO_TRANSPORT, 6), (91, 1, NO_TRANSPORT, 6),
+                    ],
+                ));
+                // GEN 3 #8: SHADE HOVER-STRIKE (49/50 AP | AIR-CAV/RIVER-HOOK Amphib Hydra + Scorpion + Lynx + 5-VTOL Siege Hunter | 13 CVs)
+                list.push(Self::build_regiment_with_platoons(
+                    "SHADE HOVER-STRIKE",
+                    FACTION_CHIMERA,
+                    &[
+                        ("GORGON HWY FIST", FORM_WEDGE),
+                        ("CHITIN SHADE COY", FORM_LINE),
+                        ("KRAKEN WOODS CELL", FORM_SPREAD),
+                        ("WIDOW RIDGE EYES", FORM_LINE),
+                        ("HYDRA HOVER RAID", FORM_WEDGE),
+                        ("REAPER & STINGER", FORM_SPREAD),
+                        ("NIGHTJAR AIR WING", FORM_WEDGE),
+                    ],
+                    &[
+                        // [1] Armor Fist: Sovereign Spider CV + Gorgon Heavy-Mech + Mantis-Prime + Basilisk Laser AA
+                        (63, 1, NO_TRANSPORT, 0), (131, 1, NO_TRANSPORT, 0), (80, 1, NO_TRANSPORT, 0), (87, 1, NO_TRANSPORT, 0),
+                        // [2] Urban Line: Wraith CV + 2x Chitin-Guard/Carapace + Viper Toxin/Shade + Banshee/Fang
+                        (62, 1, NO_TRANSPORT, 1), (124, 1, 128, 1), (124, 1, 128, 1), (69, 1, 74, 1), (67, 1, 73, 1),
+                        // [3] Woodland Killbox: Replicants/Shade + Kraken/Fang + Spider-Eye GSR + Needle SAM
+                        (66, 1, 74, 2), (126, 1, 73, 2), (77, 1, NO_TRANSPORT, 2), (86, 1, NO_TRANSPORT, 2),
+                        // [4] Ridge Overwatch: Widow Assassin + Mirage Holo-EW/Shade + Phantom Saboteurs
+                        (76, 2, NO_TRANSPORT, 3), (72, 1, 74, 3), (78, 2, NO_TRANSPORT, 3),
+                        // [5] High-Speed Amphib Hover Raid: Hydra Hover-MBT + Scorpion Hover-Tank + Lynx Stealth-Cav + Mantis Phase
+                        (132, 1, NO_TRANSPORT, 4), (81, 1, NO_TRANSPORT, 4), (129, 1, NO_TRANSPORT, 4), (68, 2, NO_TRANSPORT, 4),
+                        // [6] Arty Firebase: Siphon Supply + Stinger Mortar + Reaper 155 SPH
+                        (64, 0, NO_TRANSPORT, 5), (83, 0, NO_TRANSPORT, 5), (133, 0, NO_TRANSPORT, 5),
+                        // [7] 5-VTOL Hunter Wing: Parasite Air-Sup + Owl UAV + Medusa SAM + 2x Nightjar + Serpent + Raven CAP + Harbinger SEAD
+                        (65, 0, NO_TRANSPORT, 6), (75, 1, NO_TRANSPORT, 6), (134, 1, NO_TRANSPORT, 6), (89, 1, NO_TRANSPORT, 6), (89, 1, NO_TRANSPORT, 6), (136, 1, NO_TRANSPORT, 6), (135, 1, NO_TRANSPORT, 6), (91, 1, NO_TRANSPORT, 6),
+                    ],
+                ));
+                // GEN 3 #9: GORGON REAPER-FIST (49/50 AP | AIR-CAV Heavy Gorgon + 2x Hydra + Stalker KE-23 + 2x Chitin + 5-VTOL | 13 CVs)
+                list.push(Self::build_regiment_with_platoons(
+                    "GORGON REAPER-FIST",
+                    FACTION_CHIMERA,
+                    &[
+                        ("GORGON & HYDRA FIST", FORM_WEDGE),
+                        ("CHITIN HEAVY URBAN", FORM_LINE),
+                        ("KRAKEN WOODS CELL", FORM_SPREAD),
+                        ("STALKER KE-23 OVW", FORM_LINE),
+                        ("LYNX & PHASE CAV", FORM_WEDGE),
+                        ("REAPER & STINGER", FORM_SPREAD),
+                        ("APEX STRIKE WING", FORM_WEDGE),
+                    ],
+                    &[
+                        // [1] Heaviest Chimera Armor Fist: Sovereign Spider CV + Gorgon + Hydra Hover-MBT + Basilisk Laser AA + Siphon Supply
+                        (63, 1, NO_TRANSPORT, 0), (131, 1, NO_TRANSPORT, 0), (132, 1, NO_TRANSPORT, 0), (87, 1, NO_TRANSPORT, 0), (64, 0, NO_TRANSPORT, 0),
+                        // [2] Heavy Urban Carapace Line: Veil CV/Carapace + 2x Chitin-Guard/Carapace + Viper Toxin/Shade
+                        (122, 1, 128, 1), (124, 1, 128, 1), (124, 1, 128, 1), (69, 1, 74, 1),
+                        // [3] Woodland Killbox: Replicants/Fang + Kraken/Fang + Widow + Spider-Eye GSR + Vespa MANPADS + Needle SAM
+                        (66, 1, 73, 2), (126, 1, 73, 2), (76, 2, NO_TRANSPORT, 2), (77, 1, NO_TRANSPORT, 2), (127, 1, NO_TRANSPORT, 2), (86, 1, NO_TRANSPORT, 2),
+                        // [4] Ridge KE-23 Overwatch: Stalker KE-23 TD + Scalpel Flechette/Fang
+                        (79, 1, NO_TRANSPORT, 3), (125, 1, 73, 3),
+                        // [5] Flank Cav: 2nd Hydra Hover-MBT + Lynx Stealth-Cav + Mantis Phase
+                        (132, 1, NO_TRANSPORT, 4), (129, 1, NO_TRANSPORT, 4), (68, 2, NO_TRANSPORT, 4),
+                        // [6] Arty Firebase: Stinger Mortar + Reaper 155 SPH + Owl UAV
+                        (83, 0, NO_TRANSPORT, 5), (133, 0, NO_TRANSPORT, 5), (75, 1, NO_TRANSPORT, 5),
+                        // [7] 5-VTOL Strike Wing: Parasite Air-Sup + Echo UAV + Medusa SAM + 2x Nightjar + Serpent + Raven CAP + Harbinger SEAD
+                        (65, 0, NO_TRANSPORT, 6), (130, 1, NO_TRANSPORT, 6), (134, 1, NO_TRANSPORT, 6), (89, 1, NO_TRANSPORT, 6), (89, 1, NO_TRANSPORT, 6), (136, 1, NO_TRANSPORT, 6), (135, 1, NO_TRANSPORT, 6), (91, 1, NO_TRANSPORT, 6),
+                    ],
+                ));
+                // === GEN 4 APEX COUNTERS (Forged to SHATTER Gen 3 Bosses: SKY-IRON FLAK WALL 80%, VDV STORM BLITZ 77%, FORGE-BREAKER 72%!) ===
+                // GEN 4 #10: CHITIN IRON-PHALANX (49/50 AP | SPEARHEAD Zero-Air-Feed! 3x Chitin Carapace + Gorgon + 2x Hydra + Stalker KE-23 | 13 CVs)
+                list.push(Self::build_regiment_with_platoons(
+                    "CHITIN IRON-PHALANX",
+                    FACTION_CHIMERA,
+                    &[
+                        ("GORGON STEEL FIST", FORM_WEDGE),
+                        ("3X CARAPACE URBAN", FORM_LINE),
+                        ("KRAKEN WOODS TRAP", FORM_SPREAD),
+                        ("STALKER KE-23 OVW", FORM_LINE),
+                        ("HYDRA & LYNX CAV", FORM_WEDGE),
+                        ("REAPER & STINGER", FORM_SPREAD),
+                        ("SEAD & CAP SHIELD", FORM_WEDGE),
+                    ],
+                    &[
+                        // [1] Heaviest Ground Armor Fist: Sovereign Spider CV + Gorgon + Hydra + Basilisk Laser AA + Siphon Supply
+                        (63, 1, NO_TRANSPORT, 0), (131, 1, NO_TRANSPORT, 0), (132, 1, NO_TRANSPORT, 0), (87, 1, NO_TRANSPORT, 0), (64, 0, NO_TRANSPORT, 0),
+                        // [2] Unbreakable 3x Carapace Urban Wall: Veil CV/Carapace + 3x Chitin-Guard/Carapace Heavy-APC + Viper Toxin/Shade
+                        (122, 1, 128, 1), (124, 1, 128, 1), (124, 1, 128, 1), (124, 1, 128, 1), (69, 1, 74, 1),
+                        // [3] Woodland ERA-Killbox: 2x Kraken KE-20/Fang + Widow + Spider-Eye GSR + Vespa MANPADS + Needle Optical SAM
+                        (126, 1, 73, 2), (126, 1, 73, 2), (76, 2, NO_TRANSPORT, 2), (77, 1, NO_TRANSPORT, 2), (127, 1, NO_TRANSPORT, 2), (86, 1, NO_TRANSPORT, 2),
+                        // [4] Ridge KE-23 Overwatch: Stalker KE-23 TD + Scalpel Flechette/Fang + Nightmare Cyber-EW
+                        (79, 1, NO_TRANSPORT, 3), (125, 1, 73, 3), (88, 1, NO_TRANSPORT, 3),
+                        // [5] Flank Cav: 2nd Hydra Hover-MBT + Lynx Stealth-Cav
+                        (132, 1, NO_TRANSPORT, 4), (129, 1, NO_TRANSPORT, 4),
+                        // [6] Arty Firebase: Cocoon Stealth-FOB + Reaper 155 SPH + Stinger Mortar + Venom Toxin + Owl UAV
+                        (123, 0, NO_TRANSPORT, 5), (133, 0, NO_TRANSPORT, 5), (83, 0, NO_TRANSPORT, 5), (84, 0, NO_TRANSPORT, 5), (75, 1, NO_TRANSPORT, 5),
+                        // [7] Zero-Feed Counter-Radar/CAP Shield: Medusa 500px SAM + Harbinger SEAD (snipes Pike!) + Raven CAP
+                        (134, 1, NO_TRANSPORT, 6), (91, 1, NO_TRANSPORT, 6), (135, 1, NO_TRANSPORT, 6),
+                    ],
+                ));
+                // GEN 4 #11: REAPER OBSIDIAN-SIEGE (50/50 AP | SIEGE-PREP Anti-Sky-Iron & Forge-Breaker 4/4 Arty + Gorgon/Flayer + 2x Carapace | 13 CVs)
+                list.push(Self::build_regiment_with_platoons(
+                    "REAPER OBSIDIAN-SIEGE",
+                    FACTION_CHIMERA,
+                    &[
+                        ("GORGON BREACH FIST", FORM_WEDGE),
+                        ("FLAYER URBAN CRUSH", FORM_LINE),
+                        ("KRAKEN WOODS CELL", FORM_SPREAD),
+                        ("STALKER KE-23 OVW", FORM_LINE),
+                        ("HYDRA & LYNX CAV", FORM_WEDGE),
+                        ("4-ARTY REAPER HQ", FORM_SPREAD),
+                        ("SEAD & CAP SHIELD", FORM_WEDGE),
+                    ],
+                    &[
+                        // [1] Armor Fist: Sovereign Spider CV + Gorgon + Hydra + Basilisk Laser AA + Siphon Supply
+                        (63, 1, NO_TRANSPORT, 0), (131, 1, NO_TRANSPORT, 0), (132, 1, NO_TRANSPORT, 0), (87, 1, NO_TRANSPORT, 0), (64, 0, NO_TRANSPORT, 0),
+                        // [2] Sonic-Toxin Urban Crush: Veil CV/Carapace + 2x Chitin-Guard/Carapace + Flayer Sonic Walker + Viper/Shade + Banshee/Carapace
+                        (122, 1, 128, 1), (124, 1, 128, 1), (124, 1, 128, 1), (82, 1, NO_TRANSPORT, 1), (69, 1, 74, 1), (67, 1, 128, 1),
+                        // [3] Woodland Killbox: 2x Kraken KE-20/Fang + Widow + Spider-Eye GSR + Vespa MANPADS + Needle Optical SAM
+                        (126, 1, 73, 2), (126, 1, 73, 2), (76, 2, NO_TRANSPORT, 2), (77, 1, NO_TRANSPORT, 2), (127, 1, NO_TRANSPORT, 2), (86, 1, NO_TRANSPORT, 2),
+                        // [4] Ridge Overwatch: Stalker KE-23 TD + Scalpel Flechette/Fang
+                        (79, 1, NO_TRANSPORT, 3), (125, 1, 73, 3),
+                        // [5] Flank Cav: Lynx Stealth-Cav
+                        (129, 1, NO_TRANSPORT, 4),
+                        // [6] Full 4/4 Bio-Siege Firebase: Cocoon FOB + Reaper 155 SPH + Venom Toxin + Shriek Panic-MLRS + Stinger Mortar + Owl UAV
+                        (123, 0, NO_TRANSPORT, 5), (133, 0, NO_TRANSPORT, 5), (84, 0, NO_TRANSPORT, 5), (85, 0, NO_TRANSPORT, 5), (83, 0, NO_TRANSPORT, 5), (75, 1, NO_TRANSPORT, 5),
+                        // [7] Zero-Feed IADS + SEAD/CAP: Medusa SAM + Harbinger SEAD + Raven CAP
+                        (134, 1, NO_TRANSPORT, 6), (91, 1, NO_TRANSPORT, 6), (135, 1, NO_TRANSPORT, 6),
+                    ],
+                ));
+                // GEN 4 #12: STALKER SABOT-SPEAR (49/50 AP | SPEARHEAD Anti-Moloch & Goliath 2x Stalker KE-23 + Gorgon + 2x Carapace | 13 CVs)
+                list.push(Self::build_regiment_with_platoons(
+                    "STALKER SABOT-SPEAR",
+                    FACTION_CHIMERA,
+                    &[
+                        ("GORGON SABOT FIST", FORM_WEDGE),
+                        ("CHITIN URBAN LINE", FORM_LINE),
+                        ("KRAKEN WOODS KILL", FORM_SPREAD),
+                        ("2X STALKER KE-23", FORM_LINE),
+                        ("LYNX & PHASE CAV", FORM_WEDGE),
+                        ("REAPER & STINGER", FORM_SPREAD),
+                        ("MEDUSA & SEAD", FORM_WEDGE),
+                    ],
+                    &[
+                        // [1] Armor Fist: Sovereign Spider CV + Gorgon + Mantis-Prime + Basilisk Laser AA + Siphon Supply
+                        (63, 1, NO_TRANSPORT, 0), (131, 1, NO_TRANSPORT, 0), (80, 1, NO_TRANSPORT, 0), (87, 1, NO_TRANSPORT, 0), (64, 0, NO_TRANSPORT, 0),
+                        // [2] Heavy Urban Line: Veil CV/Carapace + 2x Chitin-Guard/Carapace + Viper Toxin/Shade
+                        (122, 1, 128, 1), (124, 1, 128, 1), (124, 1, 128, 1), (69, 1, 74, 1),
+                        // [3] Woodland Killbox: 2x Kraken KE-20/Fang + Widow + Spider-Eye GSR + Vespa MANPADS + Needle Optical SAM
+                        (126, 1, 73, 2), (126, 1, 73, 2), (76, 2, NO_TRANSPORT, 2), (77, 1, NO_TRANSPORT, 2), (127, 1, NO_TRANSPORT, 2), (86, 1, NO_TRANSPORT, 2),
+                        // [4] Dual KE-23 Ridge Killbox: 2x Stalker KE-23 TD + Scalpel Flechette/Fang + Nightmare Cyber-EW
+                        (79, 1, NO_TRANSPORT, 3), (79, 1, NO_TRANSPORT, 3), (125, 1, 73, 3), (88, 1, NO_TRANSPORT, 3),
+                        // [5] Flank Cav: Lynx Stealth-Cav + Mantis Phase-EMP
+                        (129, 1, NO_TRANSPORT, 4), (68, 2, NO_TRANSPORT, 4),
+                        // [6] Arty Firebase: Cocoon Stealth-FOB + Reaper 155 SPH + Stinger Mortar + Venom Toxin + Owl UAV
+                        (123, 0, NO_TRANSPORT, 5), (133, 0, NO_TRANSPORT, 5), (83, 0, NO_TRANSPORT, 5), (84, 0, NO_TRANSPORT, 5), (75, 1, NO_TRANSPORT, 5),
+                        // [7] Zero-Feed IADS + SEAD/CAP: Medusa SAM + Harbinger SEAD + Raven CAP
+                        (134, 1, NO_TRANSPORT, 6), (91, 1, NO_TRANSPORT, 6), (135, 1, NO_TRANSPORT, 6),
                     ],
                 ));
             }

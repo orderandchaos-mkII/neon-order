@@ -626,6 +626,24 @@ fn run_dump_ui_shots(dir: &str) {
     renderer.render(&menu_s, &empty_sel, true, 1.0, audio_hud(), &disp);
     renderer.write_png(&format!("{dir}/launch_menu.png")).expect("write launch_menu.png");
 
+    // 1b. ai_vs_ai_deploy.png — Live Mid-Deployment AI vs AI Spectator Frame (Paced Placements + Dashed Arrows!)
+    let mut dep_ai = GameSession::new_on_map(0x51a7_de99, 1, 0);
+    dep_ai.enqueue_command(Command::set_deploy_pace(5));
+    dep_ai.enqueue_command(Command::set_blue_ai(true));
+    for _ in 0..48 {
+        dep_ai.step_live();
+        renderer.ingest_events(&dep_ai.sim, &dep_ai.state);
+        renderer.step_fx();
+    }
+    renderer.show_launch_menu = false;
+    renderer.show_armory = false;
+    renderer.fog_of_war = false;
+    renderer.set_zoom_instant((fit_z * 1.10).clamp(0.42, 0.62));
+    renderer.center_camera_on_world(WORLD_W_PX / 2, WORLD_H_PX / 2);
+    renderer.render(&dep_ai, &empty_sel, false, 1.0, audio_hud(), &disp);
+    renderer.write_png(&format!("{dir}/ai_vs_ai_deploy.png")).expect("write ai_vs_ai_deploy.png");
+    renderer.clear_cosmetics();
+
     // 2a. armory_platoons.png — Regiment / Named Platoon View (Pre-Assigned Groups 1-7 + Formations!)
     renderer.show_launch_menu = false;
     renderer.show_armory = true;
@@ -768,6 +786,8 @@ struct App {
     last_click_time: Instant,
     last_click_unit: i32,
     known_blue_units: [bool; MAX_UNITS],
+    ai_deploy_auto_launch_ticks: i32,
+    last_ai_vs_ai: bool,
 }
 
 impl App {
@@ -814,6 +834,8 @@ impl App {
             last_click_time: Instant::now(),
             last_click_unit: -1,
             known_blue_units: [false; MAX_UNITS],
+            ai_deploy_auto_launch_ticks: 0,
+            last_ai_vs_ai: false,
         }
     }
 
@@ -853,9 +875,9 @@ impl App {
     }
 
     fn rematch_current(&mut self) {
-        let cur_mode = self.session.state.scenario_mode;
         self.renderer.selected_map_id = self.session.state.map_id;
-        self.start_mode(cur_mode);
+        self.renderer.launch_ai_vs_ai = self.last_ai_vs_ai;
+        self.start_skirmish(self.last_ai_vs_ai);
     }
 
     fn sync_renderer_groups(&mut self) {
@@ -1306,12 +1328,15 @@ impl App {
         self.audio.play_ui(SfxId::UiSelect);
     }
 
-    fn start_mode(&mut self, mode: i32) {
+    fn start_skirmish(&mut self, ai_vs_ai: bool) {
         self.selected.clear();
         for g in &mut self.control_groups { g.clear(); }
         self.last_group_key = None;
         self.rmb_drag = None;
         self.active_formation = FORM_PRESERVE;
+        self.ai_deploy_auto_launch_ticks = 0;
+        self.last_ai_vs_ai = ai_vs_ai;
+        self.renderer.launch_ai_vs_ai = ai_vs_ai;
         self.renderer.clear_cosmetics();
         self.renderer.ability_mode = AbilityMode::None;
         self.renderer.show_keys_overlay = false;
@@ -1324,25 +1349,28 @@ impl App {
         let red_deck = self.renderer.armory.launch_deck_for(1);
         let b_name = blue_deck.name.clone();
         let r_name = red_deck.name.clone();
-        self.session.init_custom_match_with_diff(seed, mode, map_id, blue_deck, red_deck, ai_diff);
+
+        // Single Unified Game Mode: WARNO Conquest Skirmish (Pre-Battle Paced Deploy -> Live Conquest to 2,000 VP!)
+        self.session.init_custom_match_with_diff(seed, 1, map_id, blue_deck, red_deck, ai_diff);
+        // Paced AI deployment: 5 ticks (0.25s) per placement beat (~4.5s total, Blue & Red staggered by 0.125s!)
+        self.session.enqueue_command(Command::set_deploy_pace(5));
+        if ai_vs_ai {
+            self.session.enqueue_command(Command::set_blue_ai(true));
+        }
+
         self.renderer.show_armory = false;
         self.renderer.active_deck_tab = TAB_INF;
         self.speed = 1.0;
 
-        if mode == 3 {
-            self.session.enqueue_command(Command::stress_test(0, 145));
+        if ai_vs_ai {
             let fit = self.renderer.fit_overview_zoom();
-            self.renderer.set_zoom_instant(fit);
+            self.renderer.set_zoom_instant((fit * 1.10).clamp(0.42, 0.62));
             self.renderer.center_camera_on_world(WORLD_W_PX / 2, WORLD_H_PX / 2);
-            self.renderer.fog_of_war = false;
-        } else if mode == 1 || mode == 4 {
+            self.renderer.fog_of_war = false; // Spectator vision so both AIs' paced deployments are clearly visible!
+        } else {
             self.renderer.set_zoom_instant(0.56);
             self.renderer.center_camera_on_world(68 * TILE_PX, 118 * TILE_PX);
             self.renderer.fog_of_war = true;
-        } else {
-            self.renderer.set_zoom_instant(0.58);
-            self.renderer.center_camera_on_world(WORLD_W_PX / 2, WORLD_H_PX / 2);
-            self.renderer.fog_of_war = false;
         }
 
         self.paused = false;
@@ -1353,10 +1381,8 @@ impl App {
 
         let mname = MAPS[(map_id as usize) % NUM_MAPS].code;
         let dname = AI_DIFF_NAMES[(ai_diff as usize) % NUM_AI_DIFFS];
-        if mode == 2 {
-            self.renderer.toast(format!("{mname} // AUTO-DEMO: {b_name} VS {r_name}"), 220);
-        } else if mode == 3 {
-            self.renderer.toast(format!("{mname} // MEGA-BATTLE 300+: {b_name} VS {r_name}"), 220);
+        if ai_vs_ai {
+            self.renderer.toast(format!("{mname} // AI VS AI DEPLOY: {b_name} VS {r_name} [{dname} AI]"), 240);
         } else {
             // Auto-populate Regiment Control Groups 1..9, 0 directly from Army Platoon assignments!
             self.sync_platoon_control_groups(true);
@@ -1374,11 +1400,7 @@ impl App {
             self.renderer.active_wave_platoon = first_plt as u8;
             self.active_formation = self.session.state.platoon_form[0][first_plt];
             self.renderer.active_formation = self.active_formation;
-            if mode == 4 {
-                self.renderer.toast(format!("{mname} // LIVE CONQUEST: {b_name} VS {r_name} [{dname} AI] - PLATOONS 1-0 READY!"), 240);
-            } else {
-                self.renderer.toast(format!("{mname} // DEPLOY PHASE [{dname} AI]: PLATOONS 1-0 BOUND, SPACE:LAUNCH!"), 260);
-            }
+            self.renderer.toast(format!("{mname} // DEPLOY PHASE [{dname} AI]: PLATOONS 1-0 BOUND, SPACE:LAUNCH!"), 260);
         }
         self.sync_renderer_groups();
     }
@@ -1612,12 +1634,20 @@ impl App {
                     return true;
                 }
             }
-            let modes = [1, 4, 2, 3];
-            for (i, r) in lay.launch_modes.iter().enumerate() {
-                if r.contains(fx, fy) {
-                    self.start_mode(modes[i]);
-                    return true;
-                }
+            if lay.launch_match_type_btns[0].contains(fx, fy) {
+                self.renderer.launch_ai_vs_ai = false;
+                self.audio.play_ui(SfxId::UiSelect);
+                return true;
+            }
+            if lay.launch_match_type_btns[1].contains(fx, fy) {
+                self.renderer.launch_ai_vs_ai = true;
+                self.audio.play_ui(SfxId::UiSelect);
+                return true;
+            }
+            if lay.launch_start_btn.contains(fx, fy) {
+                let ai_vs_ai = self.renderer.launch_ai_vs_ai;
+                self.start_skirmish(ai_vs_ai);
+                return true;
             }
             return true;
         }
@@ -1911,8 +1941,25 @@ impl App {
                 } else {
                     self.session.step_replay()
                 };
-                if stepped {
-                    self.sync_platoon_control_groups(false);
+                    if stepped {
+                        // In AI VS AI spectator mode, automatically launch battle 1.4s (28 ticks) after BOTH AIs finish paced deployment!
+                        if self.session.mode == SessionMode::Live
+                            && self.session.state.phase == PHASE_DEPLOY
+                            && self.session.state.blue_ai == 1
+                            && self.session.sim.enable_red_ai
+                            && (self.session.state.deploy_ai_done & 3) == 3
+                        {
+                            self.ai_deploy_auto_launch_ticks += 1;
+                            if self.ai_deploy_auto_launch_ticks >= 28 {
+                                self.ai_deploy_auto_launch_ticks = 0;
+                                self.session.enqueue_command(Command::launch_battle());
+                                self.audio.play_ui(SfxId::UiSpawn);
+                                self.renderer.toast("BOTH ARMIES DEPLOYED — BATTLE LAUNCHED!", 160);
+                            }
+                        } else {
+                            self.ai_deploy_auto_launch_ticks = 0;
+                        }
+                        self.sync_platoon_control_groups(false);
                     self.renderer.ingest_events(&self.session.sim, &self.session.state);
                     let r_ref = &self.renderer;
                     let vw = r_ref.layout.view_w;
@@ -2412,10 +2459,22 @@ impl ApplicationHandler for App {
                                     self.renderer.show_launch_menu = false;
                                     self.audio.play_ui(SfxId::UiSelect);
                                 }
-                                KeyCode::Digit1 => self.start_mode(1),
-                                KeyCode::Digit2 => self.start_mode(4),
-                                KeyCode::Digit3 => self.start_mode(2),
-                                KeyCode::Digit4 => self.start_mode(3),
+                                KeyCode::Digit1 => {
+                                    self.renderer.launch_ai_vs_ai = false;
+                                    self.audio.play_ui(SfxId::UiSelect);
+                                }
+                                KeyCode::Digit2 => {
+                                    self.renderer.launch_ai_vs_ai = true;
+                                    self.audio.play_ui(SfxId::UiSelect);
+                                }
+                                KeyCode::Tab => {
+                                    self.renderer.launch_ai_vs_ai = !self.renderer.launch_ai_vs_ai;
+                                    self.audio.play_ui(SfxId::UiSelect);
+                                }
+                                KeyCode::Space | KeyCode::Enter | KeyCode::NumpadEnter => {
+                                    let ai_vs_ai = self.renderer.launch_ai_vs_ai;
+                                    self.start_skirmish(ai_vs_ai);
+                                }
                                 KeyCode::Escape => event_loop.exit(),
                                 _ => {}
                             }
