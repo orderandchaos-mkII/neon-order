@@ -59,6 +59,8 @@ pub struct SimState {
     pub deck_max: [[u8; MAX_DECK_CARDS]; 2],  // initial availability per card
     pub deck_platoon: [[u8; MAX_DECK_CARDS]; 2], // card slot -> Regiment Platoon / Control Group 0..9 or NO_PLATOON
     pub platoon_form: [[u8; MAX_PLATOONS]; 2],   // Regiment Platoon 0..9 -> default formation shape!
+    pub ai_strategy: [u8; 2],                    // Per-team AI Strategic Doctrine (`AI_STRAT_*`, 0=AUTO from deck!)
+    pub ai_axis: [u8; 2],                        // Per-team AI Operational Maneuver/Defense Plan (`AI_AXIS_*`, 0=AUTO!)
 
     // Destructible terrain + 3-tier elevation + terrain-shaped Control Area masks + O(1) tile->building lookup
     // (57,600 tiles each; divisible by 4, zero implicit padding!)
@@ -105,6 +107,7 @@ pub struct SimState {
     pub u_fire_pos_active: [u8; MAX_UNITS], // 1 = indirect artillery / mortar engaging ground Fire Position!
     pub u_cb_ping_ttl: [u8; MAX_UNITS],   // >0 = recently fired indirect artillery counter-battery reveal ticks!
     pub u_platoon: [u8; MAX_UNITS],       // Regiment Platoon / pre-assigned control group 0..9 or NO_PLATOON (255)!
+    pub u_stealth_mode: [u8; MAX_UNITS],  // 1 = Stealth Mode active ([H]): hold fire, 0 influence/contest, ultra-close spot!
 
     pub u_target_bldg: [u16; MAX_UNITS],  // BLDG_NONE (0xFFFF) or 0..479 building to enter/demolish!
     pub u_garrison_bldg: [i16; MAX_UNITS], // -1 outside, 0..479 standing building index
@@ -827,6 +830,8 @@ impl SimState {
         self.terrain_ver = 1;
         self.deploy_ai_done = 0;
         self.ai_difficulty = AI_DIFF_MEDIUM as i32;
+        self.ai_strategy = [AI_STRAT_AUTO, AI_STRAT_AUTO];
+        self.ai_axis = [AI_AXIS_AUTO, AI_AXIS_AUTO];
         self.team_faction = [FACTION_AEGIS as i32, FACTION_FERRUM as i32];
         self.deck_card_cnt = [0, 0];
         self.deck_trn[0].fill(NO_TRANSPORT);
@@ -836,6 +841,7 @@ impl SimState {
         self.platoon_form[0].fill(FORM_PRESERVE);
         self.platoon_form[1].fill(FORM_PRESERVE);
         self.u_platoon.fill(NO_PLATOON);
+        self.u_stealth_mode.fill(0);
         self.apply_deck(0, &crate::engine::deck::ArmyDeck::starter_deck(FACTION_AEGIS));
         self.apply_deck(1, &crate::engine::deck::ArmyDeck::starter_deck(FACTION_FERRUM));
         self.tile_zone.fill(-1);
@@ -973,6 +979,7 @@ impl SimState {
                 self.u_fire_pos_active[i] = 0;
                 self.u_cb_ping_ttl[i] = 0;
                 self.u_platoon[i] = NO_PLATOON;
+                self.u_stealth_mode[i] = 0;
                 self.u_garrison_bldg[i] = -1;
                 self.u_passenger[i] = -1;
                 self.u_loaded_in[i] = -1;

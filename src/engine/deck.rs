@@ -471,8 +471,8 @@ impl ArmyDeck {
                     // VTL (2 slots: 1+2 = 3 AP)
                     (29, 1, NO_TRANSPORT, 6), // [7] Valkyrie Gunship x2
                     (30, 1, NO_TRANSPORT, 6), // [7] Peregrine SEAD Drone x2
-                    // 5th LOG slot: Reserve HQ CV -> Total 48/50 AP, 13 Reserve CVs!
-                    (8, 1, NO_TRANSPORT, 5),  // [6] 2nd Praetor CMD CV x5 -> 6th Arty & Reserve HQ
+                    // 5th LOG slot: Reserve HQ CV (motorized in Bulwark APC!) -> Total 48/50 AP, 13 Reserve CVs!
+                    (8, 1, 10, 5),  // [6] 2nd Praetor CMD CV + Bulwark APC x5 -> Mobile Rapid Reserve HQ
                 ];
                 for (ut, vet, trn, plt) in picks {
                     let _ = deck.add_card_to_platoon(ut, vet, trn, plt);
@@ -579,6 +579,184 @@ impl ArmyDeck {
         };
         d.cards.truncate(MAX_DECK_CARDS);
         d
+    }
+
+    /// Build a curated Regiment from explicit `(unit_type, vet, transport_type, platoon)` picks.
+    fn build_regiment(name: &str, faction: u8, picks: &[(u8, u8, u8, u8)]) -> Self {
+        let mut deck = ArmyDeck::new(name, faction);
+        for &(ut, vet, trn, plt) in picks {
+            let _ = deck.add_card_to_platoon(ut, vet, trn, plt);
+        }
+        deck.cards.truncate(MAX_DECK_CARDS);
+        deck
+    }
+
+    /// 6 Distinct, Battle-Ready 47-50 AP Combined-Arms Regiments per Launch Faction (18 Total!).
+    /// Index 0 is always the canonical `starter_deck(faction)`; indices 1..=5 cover Armor Blitz,
+    /// Urban/Siege/Swarm, Airmobile/Hover, Recon-SOF/Ambush, and Artillery/Terror doctrines!
+    pub fn faction_regiments(faction: u8) -> Vec<Self> {
+        let fac = faction % (NUM_LAUNCH_FACTIONS as u8);
+        let mut list = Vec::with_capacity(6);
+        list.push(Self::starter_deck(fac));
+        match fac {
+            FACTION_AEGIS => {
+                // 2. 1ST PALADIN ARMOR (48/50 AP | Heavy Armor Blitz | 11 Reserve CVs)
+                list.push(Self::build_regiment("1ST PALADIN ARMOR", FACTION_AEGIS, &[
+                    (11, 1, NO_TRANSPORT, 0), (11, 1, NO_TRANSPORT, 1), (8, 1, NO_TRANSPORT, 5), (9, 0, NO_TRANSPORT, 0), (12, 0, NO_TRANSPORT, 5),
+                    (13, 1, 10, 1), (0, 1, 6, 1), (14, 1, NO_TRANSPORT, 3), (15, 1, NO_TRANSPORT, 3), (16, 1, 6, 1),
+                    (4, 1, NO_TRANSPORT, 4), (17, 1, NO_TRANSPORT, 2), (17, 1, NO_TRANSPORT, 4), (3, 1, NO_TRANSPORT, 4),
+                    (19, 1, NO_TRANSPORT, 0), (7, 1, NO_TRANSPORT, 0), (7, 1, NO_TRANSPORT, 2), (20, 1, NO_TRANSPORT, 2), (21, 1, NO_TRANSPORT, 1), (22, 1, NO_TRANSPORT, 3),
+                    (23, 0, NO_TRANSPORT, 5), (25, 0, NO_TRANSPORT, 5), (24, 0, NO_TRANSPORT, 5),
+                    (27, 1, NO_TRANSPORT, 0), (27, 1, NO_TRANSPORT, 2), (28, 1, NO_TRANSPORT, 6), (5, 1, NO_TRANSPORT, 3),
+                    (29, 1, NO_TRANSPORT, 6), (30, 1, NO_TRANSPORT, 6),
+                ]));
+                // 3. 4TH URBAN SHIELD (48/50 AP | Urban Siege & Garrison Fortress | 13 Reserve CVs)
+                list.push(Self::build_regiment("4TH URBAN SHIELD", FACTION_AEGIS, &[
+                    (8, 1, NO_TRANSPORT, 1), (8, 1, 10, 5), (11, 1, NO_TRANSPORT, 0), (9, 0, NO_TRANSPORT, 1), (12, 0, NO_TRANSPORT, 5),
+                    (0, 1, 6, 1), (0, 1, 10, 1), (16, 1, 6, 2), (16, 1, 10, 2), (13, 1, 10, 1), (15, 1, NO_TRANSPORT, 3), (14, 1, NO_TRANSPORT, 3),
+                    (3, 1, NO_TRANSPORT, 4), (18, 2, NO_TRANSPORT, 4), (18, 2, NO_TRANSPORT, 2), (4, 1, NO_TRANSPORT, 4),
+                    (21, 1, NO_TRANSPORT, 0), (21, 1, NO_TRANSPORT, 1), (7, 1, NO_TRANSPORT, 0), (22, 1, NO_TRANSPORT, 3), (20, 1, NO_TRANSPORT, 2),
+                    (23, 0, NO_TRANSPORT, 5), (23, 0, NO_TRANSPORT, 5), (25, 0, NO_TRANSPORT, 5),
+                    (27, 1, NO_TRANSPORT, 0), (28, 1, NO_TRANSPORT, 6), (5, 1, NO_TRANSPORT, 3), (5, 1, NO_TRANSPORT, 2),
+                    (29, 1, NO_TRANSPORT, 6),
+                ]));
+                // 4. 7TH KESTREL AIR (48/50 AP | Full Air Wing & Rapid Cavalry | 13 Reserve CVs)
+                list.push(Self::build_regiment("7TH KESTREL AIR", FACTION_AEGIS, &[
+                    (8, 1, NO_TRANSPORT, 1), (8, 1, 10, 5), (11, 1, NO_TRANSPORT, 0), (9, 0, NO_TRANSPORT, 0), (9, 0, NO_TRANSPORT, 5),
+                    (1, 1, NO_TRANSPORT, 2), (1, 1, NO_TRANSPORT, 2), (2, 2, NO_TRANSPORT, 2), (13, 1, 10, 1), (0, 1, 6, 1), (14, 1, NO_TRANSPORT, 3),
+                    (4, 1, NO_TRANSPORT, 4), (4, 1, NO_TRANSPORT, 6), (17, 1, NO_TRANSPORT, 0), (18, 2, NO_TRANSPORT, 4), (3, 1, NO_TRANSPORT, 4),
+                    (19, 1, NO_TRANSPORT, 0), (20, 1, NO_TRANSPORT, 2), (7, 1, NO_TRANSPORT, 0), (22, 1, NO_TRANSPORT, 3),
+                    (23, 0, NO_TRANSPORT, 5), (25, 0, NO_TRANSPORT, 5),
+                    (27, 1, NO_TRANSPORT, 0), (28, 1, NO_TRANSPORT, 6), (28, 1, NO_TRANSPORT, 3), (5, 1, NO_TRANSPORT, 3),
+                    (29, 1, NO_TRANSPORT, 6), (29, 1, NO_TRANSPORT, 6), (30, 1, NO_TRANSPORT, 6),
+                ]));
+                // 5. 9TH EIDOLON SOF (47/50 AP | Forward Stealth Recon & Ambush | 13 Reserve CVs)
+                list.push(Self::build_regiment("9TH EIDOLON SOF", FACTION_AEGIS, &[
+                    (8, 1, NO_TRANSPORT, 1), (8, 1, 10, 5), (11, 1, NO_TRANSPORT, 0), (9, 0, NO_TRANSPORT, 5), (12, 0, NO_TRANSPORT, 5),
+                    (2, 2, NO_TRANSPORT, 2), (2, 2, NO_TRANSPORT, 2), (1, 1, NO_TRANSPORT, 2), (14, 1, NO_TRANSPORT, 3), (14, 1, NO_TRANSPORT, 3), (13, 1, 10, 1),
+                    (3, 1, NO_TRANSPORT, 4), (3, 1, NO_TRANSPORT, 4), (18, 2, NO_TRANSPORT, 4), (18, 2, NO_TRANSPORT, 1), (4, 1, NO_TRANSPORT, 4),
+                    (22, 1, NO_TRANSPORT, 3), (22, 1, NO_TRANSPORT, 0), (20, 1, NO_TRANSPORT, 0), (7, 1, NO_TRANSPORT, 0),
+                    (24, 0, NO_TRANSPORT, 5), (26, 0, NO_TRANSPORT, 5), (25, 0, NO_TRANSPORT, 5),
+                    (5, 1, NO_TRANSPORT, 3), (5, 1, NO_TRANSPORT, 1), (28, 1, NO_TRANSPORT, 6), (27, 1, NO_TRANSPORT, 0),
+                    (30, 1, NO_TRANSPORT, 6), (29, 1, NO_TRANSPORT, 6),
+                ]));
+                // 6. 12TH VERDICT ARTY (48/50 AP | Precision Counter-Battery & Air Umbrella | 13 Reserve CVs)
+                list.push(Self::build_regiment("12TH VERDICT ARTY", FACTION_AEGIS, &[
+                    (8, 1, NO_TRANSPORT, 1), (8, 1, 10, 5), (11, 1, NO_TRANSPORT, 0), (12, 0, NO_TRANSPORT, 5), (9, 0, NO_TRANSPORT, 0),
+                    (13, 1, 10, 1), (13, 1, NO_TRANSPORT, 1), (15, 1, NO_TRANSPORT, 3), (15, 1, NO_TRANSPORT, 3), (14, 1, NO_TRANSPORT, 3), (0, 1, 6, 2),
+                    (4, 1, NO_TRANSPORT, 4), (3, 1, NO_TRANSPORT, 4), (17, 1, NO_TRANSPORT, 4), (18, 2, NO_TRANSPORT, 2),
+                    (19, 1, NO_TRANSPORT, 0), (22, 1, NO_TRANSPORT, 0), (22, 1, NO_TRANSPORT, 3), (21, 1, NO_TRANSPORT, 2),
+                    (24, 0, NO_TRANSPORT, 5), (26, 0, NO_TRANSPORT, 5), (23, 0, NO_TRANSPORT, 5), (25, 0, NO_TRANSPORT, 2),
+                    (27, 1, NO_TRANSPORT, 0), (28, 1, NO_TRANSPORT, 6), (28, 1, NO_TRANSPORT, 6), (5, 1, NO_TRANSPORT, 3), (27, 1, NO_TRANSPORT, 2),
+                    (30, 1, NO_TRANSPORT, 6),
+                ]));
+            }
+            FACTION_FERRUM => {
+                // 2. 3RD MOLOCH TANKS (48/50 AP | Full 7/7 Armor Tank Fist | 11 Reserve CVs)
+                list.push(Self::build_regiment("3RD MOLOCH TANKS", FACTION_FERRUM, &[
+                    (32, 1, NO_TRANSPORT, 0), (32, 1, NO_TRANSPORT, 3), (31, 1, NO_TRANSPORT, 6), (34, 0, NO_TRANSPORT, 0), (33, 0, NO_TRANSPORT, 5),
+                    (35, 0, 42, 1), (36, 1, 42, 1), (37, 1, 43, 1), (39, 0, NO_TRANSPORT, 3), (40, 1, 43, 2),
+                    (45, 0, NO_TRANSPORT, 4), (47, 0, NO_TRANSPORT, 4), (48, 0, NO_TRANSPORT, 4),
+                    (50, 1, NO_TRANSPORT, 0), (49, 1, NO_TRANSPORT, 0), (49, 0, NO_TRANSPORT, 3), (49, 0, NO_TRANSPORT, 2), (51, 1, NO_TRANSPORT, 2), (53, 1, NO_TRANSPORT, 3), (52, 1, NO_TRANSPORT, 2),
+                    (54, 0, NO_TRANSPORT, 5), (55, 0, NO_TRANSPORT, 5), (57, 0, NO_TRANSPORT, 5),
+                    (58, 0, NO_TRANSPORT, 0), (58, 1, NO_TRANSPORT, 2), (59, 1, NO_TRANSPORT, 6), (60, 0, NO_TRANSPORT, 3),
+                    (61, 1, NO_TRANSPORT, 6),
+                ]));
+                // 3. 11TH HUSK HORDE (49/50 AP | Full 8/8 Overseer Human-Wave Swarm | 13 Reserve CVs)
+                list.push(Self::build_regiment("11TH HUSK HORDE", FACTION_FERRUM, &[
+                    (31, 1, NO_TRANSPORT, 1), (31, 1, NO_TRANSPORT, 6), (32, 1, NO_TRANSPORT, 0), (33, 0, NO_TRANSPORT, 5), (34, 0, NO_TRANSPORT, 0),
+                    (35, 0, 42, 1), (35, 0, NO_TRANSPORT, 1), (35, 0, 42, 2), (36, 1, 42, 1), (36, 1, NO_TRANSPORT, 2), (37, 1, 43, 1), (39, 0, NO_TRANSPORT, 3), (41, 0, 42, 2),
+                    (45, 0, NO_TRANSPORT, 4), (46, 0, NO_TRANSPORT, 4), (47, 0, NO_TRANSPORT, 4),
+                    (49, 0, NO_TRANSPORT, 0), (49, 0, NO_TRANSPORT, 3), (52, 1, NO_TRANSPORT, 2), (53, 1, NO_TRANSPORT, 3), (51, 1, NO_TRANSPORT, 0),
+                    (54, 0, NO_TRANSPORT, 5), (54, 0, NO_TRANSPORT, 5), (56, 0, NO_TRANSPORT, 5), (57, 0, NO_TRANSPORT, 5),
+                    (58, 0, NO_TRANSPORT, 0), (59, 1, NO_TRANSPORT, 6), (60, 0, NO_TRANSPORT, 3),
+                    (61, 1, NO_TRANSPORT, 6),
+                ]));
+                // 4. 5TH MOLE SIEGE (49/50 AP | Subterranean Drill & Thermobaric Breach | 13 Reserve CVs)
+                list.push(Self::build_regiment("5TH MOLE SIEGE", FACTION_FERRUM, &[
+                    (31, 1, NO_TRANSPORT, 1), (31, 1, NO_TRANSPORT, 6), (32, 1, NO_TRANSPORT, 0), (33, 0, NO_TRANSPORT, 5), (34, 0, NO_TRANSPORT, 0),
+                    (38, 1, 44, 2), (38, 1, 44, 2), (40, 1, 43, 1), (40, 1, 43, 2), (37, 1, 43, 1), (41, 0, 42, 1), (39, 0, NO_TRANSPORT, 3),
+                    (46, 0, NO_TRANSPORT, 4), (48, 0, NO_TRANSPORT, 4), (45, 0, NO_TRANSPORT, 4),
+                    (51, 1, NO_TRANSPORT, 0), (52, 1, NO_TRANSPORT, 2), (52, 1, NO_TRANSPORT, 0), (50, 1, NO_TRANSPORT, 0), (49, 1, NO_TRANSPORT, 3), (53, 1, NO_TRANSPORT, 3),
+                    (57, 0, NO_TRANSPORT, 5), (56, 0, NO_TRANSPORT, 5), (54, 0, NO_TRANSPORT, 5), (55, 0, NO_TRANSPORT, 5),
+                    (58, 0, NO_TRANSPORT, 0), (59, 1, NO_TRANSPORT, 6), (60, 0, NO_TRANSPORT, 3),
+                    (61, 1, NO_TRANSPORT, 6),
+                ]));
+                // 5. 88TH FOUNDRY ARTY (50/50 AP | Full 6/6 Rocket & Howitzer Barrage | 13 Reserve CVs)
+                list.push(Self::build_regiment("88TH FOUNDRY ARTY", FACTION_FERRUM, &[
+                    (31, 1, NO_TRANSPORT, 1), (31, 1, NO_TRANSPORT, 6), (32, 1, NO_TRANSPORT, 0), (33, 0, NO_TRANSPORT, 5), (33, 0, NO_TRANSPORT, 5),
+                    (35, 0, 42, 1), (36, 1, 42, 1), (39, 0, NO_TRANSPORT, 3), (39, 0, NO_TRANSPORT, 3), (37, 1, 43, 2), (41, 0, NO_TRANSPORT, 1),
+                    (46, 0, NO_TRANSPORT, 4), (46, 0, NO_TRANSPORT, 4), (45, 0, NO_TRANSPORT, 4),
+                    (53, 1, NO_TRANSPORT, 3), (53, 1, NO_TRANSPORT, 0), (49, 0, NO_TRANSPORT, 0), (50, 1, NO_TRANSPORT, 0),
+                    (56, 0, NO_TRANSPORT, 5), (57, 0, NO_TRANSPORT, 5), (55, 0, NO_TRANSPORT, 5), (55, 0, NO_TRANSPORT, 2), (54, 0, NO_TRANSPORT, 2), (54, 0, NO_TRANSPORT, 2),
+                    (59, 1, NO_TRANSPORT, 6), (59, 1, NO_TRANSPORT, 6), (58, 0, NO_TRANSPORT, 0), (60, 0, NO_TRANSPORT, 3),
+                    (61, 1, NO_TRANSPORT, 6),
+                ]));
+                // 6. 24TH JACKAL RAID (48/50 AP | Motorized Flank & Double Wasp Gunships | 13 Reserve CVs)
+                list.push(Self::build_regiment("24TH JACKAL RAID", FACTION_FERRUM, &[
+                    (31, 1, NO_TRANSPORT, 1), (31, 1, NO_TRANSPORT, 6), (32, 1, NO_TRANSPORT, 0), (33, 0, NO_TRANSPORT, 5), (34, 0, NO_TRANSPORT, 0),
+                    (37, 1, 43, 1), (37, 1, 43, 2), (38, 1, 44, 2), (40, 1, 43, 1), (39, 0, NO_TRANSPORT, 3), (35, 0, 42, 1),
+                    (47, 0, NO_TRANSPORT, 4), (47, 0, NO_TRANSPORT, 2), (45, 0, NO_TRANSPORT, 4), (48, 0, NO_TRANSPORT, 4),
+                    (49, 1, NO_TRANSPORT, 0), (49, 0, NO_TRANSPORT, 0), (52, 1, NO_TRANSPORT, 2), (53, 1, NO_TRANSPORT, 3), (50, 1, NO_TRANSPORT, 0),
+                    (54, 0, NO_TRANSPORT, 5), (55, 0, NO_TRANSPORT, 5), (56, 0, NO_TRANSPORT, 5),
+                    (58, 0, NO_TRANSPORT, 0), (59, 1, NO_TRANSPORT, 6), (60, 0, NO_TRANSPORT, 3),
+                    (61, 1, NO_TRANSPORT, 6), (61, 1, NO_TRANSPORT, 6),
+                ]));
+            }
+            _ => {
+                // 2. APEX NIGHTJAR AIR (48/50 AP | Full 5/5 Air Wing & Jump Raiders | 13 Reserve CVs)
+                list.push(Self::build_regiment("APEX NIGHTJAR AIR", FACTION_CHIMERA, &[
+                    (62, 1, NO_TRANSPORT, 1), (62, 1, NO_TRANSPORT, 5), (63, 1, NO_TRANSPORT, 0), (65, 0, NO_TRANSPORT, 6), (64, 0, NO_TRANSPORT, 5),
+                    (71, 1, NO_TRANSPORT, 2), (71, 1, NO_TRANSPORT, 2), (68, 2, NO_TRANSPORT, 2), (66, 1, 73, 1), (69, 1, 74, 1), (70, 1, NO_TRANSPORT, 3), (67, 1, 73, 1),
+                    (75, 1, NO_TRANSPORT, 4), (75, 1, NO_TRANSPORT, 4), (76, 2, NO_TRANSPORT, 4), (77, 1, NO_TRANSPORT, 4), (78, 2, NO_TRANSPORT, 2),
+                    (81, 1, NO_TRANSPORT, 0), (80, 1, NO_TRANSPORT, 0), (79, 1, NO_TRANSPORT, 0),
+                    (83, 0, NO_TRANSPORT, 5), (85, 0, NO_TRANSPORT, 5),
+                    (86, 1, NO_TRANSPORT, 3), (87, 1, NO_TRANSPORT, 0), (88, 1, NO_TRANSPORT, 3),
+                    (89, 1, NO_TRANSPORT, 6), (89, 1, NO_TRANSPORT, 6), (90, 1, NO_TRANSPORT, 6), (90, 1, NO_TRANSPORT, 6), (91, 1, NO_TRANSPORT, 6),
+                ]));
+                // 3. WIDOW HUNTER CELL (49/50 AP | Full 6/6 Stealth Recon & CV-Assassin Ambush | 13 Reserve CVs)
+                list.push(Self::build_regiment("WIDOW HUNTER CELL", FACTION_CHIMERA, &[
+                    (62, 1, NO_TRANSPORT, 1), (62, 1, NO_TRANSPORT, 5), (63, 1, NO_TRANSPORT, 0), (64, 0, NO_TRANSPORT, 5), (65, 0, NO_TRANSPORT, 6),
+                    (68, 2, NO_TRANSPORT, 2), (68, 2, NO_TRANSPORT, 2), (70, 1, NO_TRANSPORT, 3), (70, 1, NO_TRANSPORT, 3), (72, 1, NO_TRANSPORT, 3), (66, 1, 73, 1), (71, 1, NO_TRANSPORT, 2),
+                    (76, 2, NO_TRANSPORT, 4), (76, 2, NO_TRANSPORT, 4), (78, 2, NO_TRANSPORT, 2), (78, 2, NO_TRANSPORT, 4), (75, 1, NO_TRANSPORT, 4), (77, 1, NO_TRANSPORT, 1),
+                    (79, 1, NO_TRANSPORT, 0), (79, 1, NO_TRANSPORT, 0), (80, 1, NO_TRANSPORT, 0),
+                    (83, 0, NO_TRANSPORT, 5), (84, 0, NO_TRANSPORT, 5),
+                    (86, 1, NO_TRANSPORT, 3), (86, 1, NO_TRANSPORT, 1), (87, 1, NO_TRANSPORT, 0), (88, 1, NO_TRANSPORT, 1),
+                    (89, 1, NO_TRANSPORT, 6), (91, 1, NO_TRANSPORT, 6), (90, 1, NO_TRANSPORT, 6),
+                ]));
+                // 4. MANTIS WALKERS (49/50 AP | Heavy Spider-Walker & Laser AA Pack | 11 Reserve CVs)
+                list.push(Self::build_regiment("MANTIS WALKERS", FACTION_CHIMERA, &[
+                    (63, 1, NO_TRANSPORT, 0), (63, 1, NO_TRANSPORT, 1), (62, 1, NO_TRANSPORT, 5), (64, 0, NO_TRANSPORT, 0), (65, 0, NO_TRANSPORT, 6),
+                    (66, 1, 74, 1), (69, 1, 74, 1), (67, 1, 73, 1), (68, 2, NO_TRANSPORT, 2), (70, 1, NO_TRANSPORT, 3), (71, 1, NO_TRANSPORT, 2),
+                    (77, 1, NO_TRANSPORT, 4), (77, 1, NO_TRANSPORT, 2), (75, 1, NO_TRANSPORT, 4), (76, 2, NO_TRANSPORT, 4),
+                    (80, 1, NO_TRANSPORT, 0), (80, 1, NO_TRANSPORT, 2), (79, 1, NO_TRANSPORT, 0), (81, 1, NO_TRANSPORT, 3),
+                    (83, 0, NO_TRANSPORT, 5), (84, 0, NO_TRANSPORT, 5), (85, 0, NO_TRANSPORT, 5),
+                    (87, 1, NO_TRANSPORT, 0), (87, 1, NO_TRANSPORT, 2), (86, 1, NO_TRANSPORT, 3), (88, 1, NO_TRANSPORT, 3),
+                    (89, 1, NO_TRANSPORT, 6), (90, 1, NO_TRANSPORT, 6), (91, 1, NO_TRANSPORT, 6),
+                ]));
+                // 5. BANSHEE TERROR (48/50 AP | Full 4/4 Toxin/Panic Arty & Psy-Warfare | 13 Reserve CVs)
+                list.push(Self::build_regiment("BANSHEE TERROR", FACTION_CHIMERA, &[
+                    (62, 1, NO_TRANSPORT, 1), (62, 1, NO_TRANSPORT, 5), (63, 1, NO_TRANSPORT, 0), (64, 0, NO_TRANSPORT, 5), (64, 0, NO_TRANSPORT, 0),
+                    (67, 1, 73, 1), (67, 1, 74, 1), (69, 1, 74, 1), (69, 1, 73, 2), (72, 1, NO_TRANSPORT, 3), (70, 1, NO_TRANSPORT, 3), (66, 1, 73, 1),
+                    (75, 1, NO_TRANSPORT, 4), (76, 2, NO_TRANSPORT, 4), (78, 2, NO_TRANSPORT, 2), (77, 1, NO_TRANSPORT, 4),
+                    (82, 1, NO_TRANSPORT, 0), (82, 1, NO_TRANSPORT, 2), (80, 1, NO_TRANSPORT, 0),
+                    (84, 0, NO_TRANSPORT, 5), (85, 0, NO_TRANSPORT, 5), (83, 0, NO_TRANSPORT, 5), (83, 0, NO_TRANSPORT, 2),
+                    (88, 1, NO_TRANSPORT, 3), (88, 1, NO_TRANSPORT, 3), (86, 1, NO_TRANSPORT, 6),
+                    (90, 1, NO_TRANSPORT, 6), (91, 1, NO_TRANSPORT, 6), (89, 1, NO_TRANSPORT, 6),
+                ]));
+                // 6. SHADE HOVER BLITZ (50/50 AP | High-Speed Hover-IFV & Scorpion Blitz | 13 Reserve CVs)
+                list.push(Self::build_regiment("SHADE HOVER BLITZ", FACTION_CHIMERA, &[
+                    (62, 1, NO_TRANSPORT, 1), (62, 1, NO_TRANSPORT, 5), (63, 1, NO_TRANSPORT, 0), (64, 0, NO_TRANSPORT, 5), (65, 0, NO_TRANSPORT, 6),
+                    (66, 1, 74, 1), (66, 1, 74, 1), (66, 1, 73, 2), (69, 1, 74, 1), (67, 1, 73, 1), (71, 1, NO_TRANSPORT, 2), (70, 1, NO_TRANSPORT, 3), (68, 2, NO_TRANSPORT, 2),
+                    (75, 1, NO_TRANSPORT, 4), (76, 2, NO_TRANSPORT, 4), (77, 1, NO_TRANSPORT, 4), (78, 2, NO_TRANSPORT, 2),
+                    (81, 1, NO_TRANSPORT, 0), (81, 1, NO_TRANSPORT, 0), (80, 1, NO_TRANSPORT, 0), (82, 1, NO_TRANSPORT, 3),
+                    (83, 0, NO_TRANSPORT, 5), (85, 0, NO_TRANSPORT, 5),
+                    (87, 1, NO_TRANSPORT, 0), (86, 1, NO_TRANSPORT, 3), (88, 1, NO_TRANSPORT, 3),
+                    (89, 1, NO_TRANSPORT, 6), (90, 1, NO_TRANSPORT, 6), (90, 1, NO_TRANSPORT, 6), (91, 1, NO_TRANSPORT, 6),
+                ]));
+            }
+        }
+        list
     }
 
     /// Compact portable Deck Code string (`NO1-<FAC>-<HEX>~<PLT_HEX>-<FORM_HEX>`).
@@ -767,13 +945,14 @@ pub fn load_armies_from_dir(dir: &Path) -> Vec<ArmyDeck> {
             }
         }
     }
-    // Always include the 3 official combined-arms Starter Regiments first (unless overridden
-    // by a saved deck of the exact same name), followed by all custom user-saved decks!
-    let mut combined = Vec::with_capacity(out.len() + NUM_LAUNCH_FACTIONS);
+    // Always include all 18 official combined-arms Regiments (6 per launch faction!) first
+    // unless overridden by a saved deck of the exact same name, followed by custom saved decks!
+    let mut combined = Vec::with_capacity(out.len() + NUM_LAUNCH_FACTIONS * 6);
     for fac in 0..NUM_LAUNCH_FACTIONS as u8 {
-        let starter = ArmyDeck::starter_deck(fac);
-        if !out.iter().any(|d| d.name.eq_ignore_ascii_case(&starter.name)) {
-            combined.push(starter);
+        for reg in ArmyDeck::faction_regiments(fac) {
+            if !out.iter().any(|d| d.name.eq_ignore_ascii_case(&reg.name)) {
+                combined.push(reg);
+            }
         }
     }
     combined.extend(out);

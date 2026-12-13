@@ -762,18 +762,18 @@ pub const MAPS: [MapSpec; NUM_MAPS] = [
             },
             SectorDef {
                 code: "N", name: "NORTH // KESTREL FIELDS", terrain_tag: "HEDGEROW FARMS",
-                x_tiles: 108, y_tiles: 46, radius_tiles: 34, vp_weight: 2,
-                poly: &[(64, 14), (146, 14), (154, 62), (126, 80), (62, 74)],
+                x_tiles: 96, y_tiles: 46, radius_tiles: 34, vp_weight: 2,
+                poly: &[(58, 14), (138, 14), (144, 62), (118, 78), (56, 72)],
             },
             SectorDef {
                 code: "B", name: "BRAVO // RIVERBEND", terrain_tag: "URBAN CITADEL",
-                x_tiles: 128, y_tiles: 122, radius_tiles: 36, vp_weight: 3,
-                poly: &[(84, 88), (166, 86), (170, 152), (110, 156), (80, 132)],
+                x_tiles: 122, y_tiles: 122, radius_tiles: 36, vp_weight: 3,
+                poly: &[(80, 88), (160, 86), (164, 152), (106, 156), (78, 132)],
             },
             SectorDef {
                 code: "S", name: "SOUTH // BLACKWOOD", terrain_tag: "TIMBER SECTOR",
-                x_tiles: 148, y_tiles: 196, radius_tiles: 36, vp_weight: 2,
-                poly: &[(104, 166), (198, 164), (204, 228), (108, 228), (94, 196)],
+                x_tiles: 142, y_tiles: 196, radius_tiles: 34, vp_weight: 2,
+                poly: &[(102, 166), (180, 164), (182, 228), (106, 228), (92, 196)],
             },
             SectorDef {
                 code: "C", name: "CHARLIE // EAST RAIL", terrain_tag: "RAILHEAD YARD",
@@ -802,8 +802,8 @@ pub const MAPS: [MapSpec; NUM_MAPS] = [
             },
             SectorDef {
                 code: "B", name: "BRAVO // DARKWOOD HUB", terrain_tag: "FOREST CROSSROADS",
-                x_tiles: 124, y_tiles: 120, radius_tiles: 36, vp_weight: 3,
-                poly: &[(84, 86), (162, 86), (166, 152), (82, 152)],
+                x_tiles: 120, y_tiles: 120, radius_tiles: 36, vp_weight: 3,
+                poly: &[(82, 86), (158, 86), (162, 152), (80, 152)],
             },
             SectorDef {
                 code: "S", name: "SOUTH // QUARRY WOODS", terrain_tag: "DEEP TIMBER",
@@ -823,7 +823,7 @@ pub const MAPS: [MapSpec; NUM_MAPS] = [
         id: 2,
         code: "BLACKOUT AIRFIELD",
         name: "BLACKOUT AIRFIELD // CANYON",
-        subtitle: "TIMBER DEPOT +2 (N) | DIAGONAL RUNWAY +4 (C) | CANYON CROSSING +3 (S)",
+        subtitle: "TIMBER DEPOT +3 (N) | DIAGONAL RUNWAY +4 (C) | CANYON CROSSING +3 (S)",
         sectors: [
             SectorDef {
                 code: "A", name: "ALPHA // WEST HANGAR", terrain_tag: "HANGAR BASE",
@@ -832,18 +832,18 @@ pub const MAPS: [MapSpec; NUM_MAPS] = [
             },
             SectorDef {
                 code: "N", name: "NORTH // TIMBER DEPOT", terrain_tag: "FOREST DEPOT",
-                x_tiles: 140, y_tiles: 46, radius_tiles: 34, vp_weight: 2,
-                poly: &[(104, 14), (192, 14), (194, 72), (104, 72)],
+                x_tiles: 120, y_tiles: 46, radius_tiles: 34, vp_weight: 3,
+                poly: &[(84, 14), (166, 14), (170, 72), (86, 72)],
             },
             SectorDef {
                 code: "B", name: "BRAVO // RUNWAY HUB", terrain_tag: "AIRFIELD APRON",
-                x_tiles: 118, y_tiles: 114, radius_tiles: 38, vp_weight: 4,
-                poly: &[(76, 76), (166, 78), (170, 152), (76, 150)],
+                x_tiles: 120, y_tiles: 120, radius_tiles: 38, vp_weight: 4,
+                poly: &[(78, 80), (164, 80), (168, 154), (78, 152)],
             },
             SectorDef {
                 code: "S", name: "SOUTH // CANYON CROSS", terrain_tag: "RIVER CROSSING",
-                x_tiles: 126, y_tiles: 198, radius_tiles: 34, vp_weight: 3,
-                poly: &[(82, 170), (170, 170), (172, 228), (82, 228)],
+                x_tiles: 130, y_tiles: 198, radius_tiles: 34, vp_weight: 3,
+                poly: &[(88, 170), (174, 170), (176, 228), (88, 228)],
             },
             SectorDef {
                 code: "C", name: "CHARLIE // EAST RADAR", terrain_tag: "RADAR SECTOR",

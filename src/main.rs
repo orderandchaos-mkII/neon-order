@@ -1013,6 +1013,39 @@ impl App {
         );
     }
 
+    fn trigger_stealth_toggle(&mut self) -> bool {
+        if self.session.mode != SessionMode::Live || self.session.state.winner != -1 {
+            return false;
+        }
+        let s = &*self.session.state;
+        let ids: Vec<u16> = self.selected.iter()
+            .copied()
+            .filter(|&u| {
+                u < MAX_UNITS
+                    && s.u_active[u] != 0
+                    && s.u_team[u] == 0
+                    && !UNIT_DEFS[s.u_type[u] as usize].is_air
+            })
+            .map(|u| u as u16)
+            .collect();
+        if ids.is_empty() {
+            return false;
+        }
+        let any_off = ids.iter().any(|&id| s.u_stealth_mode[id as usize] == 0);
+        let n = ids.len();
+        self.session.enqueue_command(Command::toggle_stealth(0, ids, 0));
+        self.audio.play_ui(SfxId::UiSelect);
+        self.renderer.toast(
+            if any_off {
+                format!("STEALTH MODE ON ({} SQUAD(S)): HOLD FIRE & 0 INFLUENCE [H]", n)
+            } else {
+                format!("STEALTH MODE OFF ({} SQUAD(S)): WEAPONS FREE [H]", n)
+            },
+            115,
+        );
+        true
+    }
+
     fn trigger_radar_toggle(&mut self) -> bool {
         if self.session.mode != SessionMode::Live || self.session.state.winner != -1 {
             return false;
@@ -1757,7 +1790,11 @@ impl App {
             self.audio.play_ui(SfxId::UiSelect);
             return true;
         }
-        // Context-Aware Radar AA & Indirect Artillery Action Pills
+        // Context-Aware Stealth Mode, Radar AA & Indirect Artillery Action Pills
+        if lay.btn_stealth_toggle.w > 0 && lay.btn_stealth_toggle.contains(fx, fy) {
+            self.trigger_stealth_toggle();
+            return true;
+        }
         if lay.btn_radar_toggle.w > 0 && lay.btn_radar_toggle.contains(fx, fy) {
             self.trigger_radar_toggle();
             return true;
@@ -2442,6 +2479,9 @@ impl ApplicationHandler for App {
                             KeyCode::Home => self.renderer.glide_camera_to_world(WORLD_W_PX / 2, WORLD_H_PX / 2),
                             KeyCode::KeyC => self.renderer.show_los_tool = true,
                             KeyCode::KeyF => self.renderer.fog_of_war = !self.renderer.fog_of_war,
+                            KeyCode::KeyH if !event.repeat => {
+                                self.trigger_stealth_toggle();
+                            }
                             KeyCode::KeyR => {
                                 if !self.is_shift_held() && self.trigger_radar_toggle() {
                                     // Handled: toggled selected Radar AA units!

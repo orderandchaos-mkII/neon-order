@@ -79,8 +79,8 @@ pub const ZONE_RING_TILES: i32 = 14; // Surrounding/encirclement pressure ring a
 pub const PHASE_DEPLOY: i32 = 0;
 pub const PHASE_BATTLE: i32 = 1;
 pub const CONQUEST_WIN_VP: i32 = 2000;
-pub const INCOME_PULSE_TICKS: i32 = 200; // every 10 s -> +30 REQ = fixed 180 REQ/min!
-pub const INCOME_PULSE_REQ: i32 = 30;
+pub const INCOME_PULSE_TICKS: i32 = 200; // every 10 s -> +50 REQ = fixed 300 REQ/min (WARNO active Conquest!)
+pub const INCOME_PULSE_REQ: i32 = 50;
 pub const MAX_REQ_BANK: i32 = 2000;
 
 // Terrain types (WARNO Terrains.ndf + D.O.R.F. Industrial / Airfield / Ramp!)
@@ -121,10 +121,10 @@ pub struct TerrainProps {
 pub const TERRAIN_PROPS: [TerrainProps; TERRAIN_COUNT] = [
     TerrainProps { name: "OPEN MEADOW",         blocks_inf: false, blocks_veh: false, blocks_walker: false, blocks_vision: false, optical_height: 0, conceal_mul10: 10, inf_dmg_pct: 100, speed_inf_pct: 95,  speed_wlk_pct: 92,  speed_whl_pct: 82,  flammability_pct: 15 },
     TerrainProps { name: "MAG-HIGHWAY",         blocks_inf: false, blocks_veh: false, blocks_walker: false, blocks_vision: false, optical_height: 0, conceal_mul10: 10, inf_dmg_pct: 100, speed_inf_pct: 120, speed_wlk_pct: 125, speed_whl_pct: 175, flammability_pct: 0  },
-    TerrainProps { name: "LIGHT WOODS",         blocks_inf: false, blocks_veh: false, blocks_walker: false, blocks_vision: false, optical_height: 0, conceal_mul10: 30, inf_dmg_pct: 65,  speed_inf_pct: 76,  speed_wlk_pct: 64,  speed_whl_pct: 40,  flammability_pct: 60 },
-    TerrainProps { name: "DENSE FOREST",        blocks_inf: false, blocks_veh: true,  blocks_walker: true,  blocks_vision: true,  optical_height: 1, conceal_mul10: 30, inf_dmg_pct: 60,  speed_inf_pct: 60,  speed_wlk_pct: 0,   speed_whl_pct: 0,   flammability_pct: 80 },
-    TerrainProps { name: "HAB-BLOCK (GARRISON)",blocks_inf: true,  blocks_veh: true,  blocks_walker: true,  blocks_vision: true,  optical_height: 2, conceal_mul10: 30, inf_dmg_pct: 45,  speed_inf_pct: 50,  speed_wlk_pct: 0,   speed_whl_pct: 0,   flammability_pct: 25 },
-    TerrainProps { name: "COLLAPSED RUINS",     blocks_inf: false, blocks_veh: true,  blocks_walker: true,  blocks_vision: false, optical_height: 0, conceal_mul10: 25, inf_dmg_pct: 55,  speed_inf_pct: 55,  speed_wlk_pct: 0,   speed_whl_pct: 0,   flammability_pct: 20 },
+    TerrainProps { name: "LIGHT WOODS",         blocks_inf: false, blocks_veh: false, blocks_walker: false, blocks_vision: false, optical_height: 0, conceal_mul10: 32, inf_dmg_pct: 60,  speed_inf_pct: 76,  speed_wlk_pct: 64,  speed_whl_pct: 40,  flammability_pct: 60 },
+    TerrainProps { name: "DENSE FOREST",        blocks_inf: false, blocks_veh: true,  blocks_walker: true,  blocks_vision: true,  optical_height: 1, conceal_mul10: 32, inf_dmg_pct: 52,  speed_inf_pct: 60,  speed_wlk_pct: 0,   speed_whl_pct: 0,   flammability_pct: 80 },
+    TerrainProps { name: "HAB-BLOCK (GARRISON)",blocks_inf: true,  blocks_veh: true,  blocks_walker: true,  blocks_vision: true,  optical_height: 2, conceal_mul10: 34, inf_dmg_pct: 40,  speed_inf_pct: 50,  speed_wlk_pct: 0,   speed_whl_pct: 0,   flammability_pct: 25 },
+    TerrainProps { name: "COLLAPSED RUINS",     blocks_inf: false, blocks_veh: true,  blocks_walker: true,  blocks_vision: false, optical_height: 0, conceal_mul10: 28, inf_dmg_pct: 52,  speed_inf_pct: 55,  speed_wlk_pct: 0,   speed_whl_pct: 0,   flammability_pct: 20 },
     TerrainProps { name: "DEEP RIVER",          blocks_inf: true,  blocks_veh: true,  blocks_walker: false, blocks_vision: false, optical_height: 0, conceal_mul10: 10, inf_dmg_pct: 100, speed_inf_pct: 0,   speed_wlk_pct: 42,  speed_whl_pct: 0,   flammability_pct: 0  },
     TerrainProps { name: "ARCOLOGY BLAST WALL", blocks_inf: true,  blocks_veh: true,  blocks_walker: true,  blocks_vision: true,  optical_height: 2, conceal_mul10: 10, inf_dmg_pct: 100, speed_inf_pct: 0,   speed_wlk_pct: 0,   speed_whl_pct: 0,   flammability_pct: 0  },
     TerrainProps { name: "HILL PASS / RAMP",    blocks_inf: false, blocks_veh: false, blocks_walker: false, blocks_vision: false, optical_height: 0, conceal_mul10: 10, inf_dmg_pct: 100, speed_inf_pct: 100, speed_wlk_pct: 105, speed_whl_pct: 125, flammability_pct: 0  },
@@ -309,6 +309,42 @@ pub const AI_DIFF_SUBS: [&str; NUM_AI_DIFFS] = [
     "6 CMD/1.0S",
 ];
 
+// AI Strategic Doctrines (governs Pre-Battle Deploy Spend/Reserve %, Live REQ Savings/Counter-Buy, & Operational Posture!)
+pub const AI_STRAT_AUTO: u8         = 0; // Auto-detect optimal doctrine from active ArmyDeck composition!
+pub const AI_STRAT_BALANCED: u8     = 1; // Combined-Arms Tempo (68% deploy, 32% reserve, balanced 3-lane push)
+pub const AI_STRAT_BLITZ: u8        = 2; // Armored/Mech Blitz (82% deploy, 18% reserve, heavy spearhead rush)
+pub const AI_STRAT_ATTRITION: u8    = 3; // Fire-Support & Fortress (55% deploy, 45% reserve, arty/AT/choke grind)
+pub const AI_STRAT_FLANK_RAID: u8   = 4; // Recon/Air/Spec-Ops Raiding (72% deploy forward, wide outer flanks & raids)
+pub const AI_STRAT_COUNTER_TECH: u8 = 5; // Adaptive Counter-Economy (52% deploy, 48% reserve, hard-counter saving)
+pub const NUM_AI_STRATS: usize = 6;
+pub const AI_STRAT_NAMES: [&str; NUM_AI_STRATS] = [
+    "AUTO",
+    "BALANCED",
+    "BLITZ",
+    "ATTRITION",
+    "FLANK-RAID",
+    "COUNTER-TECH",
+];
+
+// AI Operational Maneuver & Defensive Doctrines (Offensive Axes + Paired Defensive Counters!)
+pub const AI_AXIS_AUTO: u8          = 0; // Auto-select optimal Map x Faction x Side maneuver/defense plan!
+pub const AI_AXIS_CENTER: u8        = 1; // Offensive: Heavy Center Drive onto +3 Citadel with wing screens
+pub const AI_AXIS_LEFT: u8          = 2; // Offensive: Strong Left Flank Hook (North for Blue, South for Red)
+pub const AI_AXIS_RIGHT: u8         = 3; // Offensive: Strong Right Flank Hook (South for Blue, North for Red)
+pub const AI_AXIS_PINCER: u8        = 4; // Offensive: Double Envelopment seizing BOTH wings (+4 VP) to encircle Center
+pub const AI_AXIS_DEF_DEPTH: u8     = 5; // Defensive: Defense-in-Depth (garrisoned cover/ATGM belt + delayed counter-punch!)
+pub const AI_AXIS_FLANK_DENY: u8    = 6; // Defensive: Active Flank Denial (fortify both wing chokes + mobile central reserve!)
+pub const NUM_AI_AXES: usize = 7;
+pub const AI_AXIS_NAMES: [&str; NUM_AI_AXES] = [
+    "AUTO",
+    "CENTER",
+    "LEFT-FLANK",
+    "RIGHT-FLANK",
+    "PINCER",
+    "DEF-DEPTH",
+    "FLANK-DENY",
+];
+
 // Tactical formation shapes (used by CMD_MOVE_FORM & CMD_DEPLOY_PLACE)
 pub const FORM_AUTO: u8 = 0;
 pub const FORM_LINE: u8 = 1;
@@ -418,9 +454,9 @@ pub struct FactionBonus {
 }
 
 pub const FACTIONS: [FactionBonus; 3] = [
-    FactionBonus { code: "AEGIS",   optics_bonus_pct: 108, energy_regen_add: 1, armor_hp_pct: 100, inf_cost_pct: 100 },
-    FactionBonus { code: "FERRUM",  optics_bonus_pct: 100, energy_regen_add: 0, armor_hp_pct: 108, inf_cost_pct: 100 },
-    FactionBonus { code: "CHIMERA", optics_bonus_pct: 105, energy_regen_add: 2, armor_hp_pct: 94,  inf_cost_pct: 100 },
+    FactionBonus { code: "AEGIS",   optics_bonus_pct: 108, energy_regen_add: 1, armor_hp_pct: 104, inf_cost_pct: 100 },
+    FactionBonus { code: "FERRUM",  optics_bonus_pct: 100, energy_regen_add: 0, armor_hp_pct: 103, inf_cost_pct: 100 },
+    FactionBonus { code: "CHIMERA", optics_bonus_pct: 105, energy_regen_add: 2, armor_hp_pct: 96,  inf_cost_pct: 100 },
 ];
 
 // Guided Mission Objectives bitmask
@@ -487,6 +523,7 @@ pub const CMD_SPAWN_CARD: u8 = 18;    // Deploy unit (+ optional paired transpor
 pub const CMD_FIRE_POS: u8 = 19;      // Ground/indirect artillery fire-position order (flags bit 0 = smoke shell)!
 pub const CMD_SET_AI_DIFF: u8 = 20;   // Set deterministic AI difficulty tier (0=EASY..3=BRUTAL in `flags`)!
 pub const CMD_SPAWN_PLATOON: u8 = 21; // 1-Click Regiment Platoon Wave call-in (`flags` = platoon 0..9)!
+pub const CMD_TOGGLE_STEALTH: u8 = 22; // Toggle Stealth Mode ([H]): hold fire, 0 AoC/zone influence, close-spot only (`flags`: 0=toggle, 1=on, 2=off)!
 
 impl Command {
     pub fn move_units(team: u8, unit_ids: Vec<u16>, x_fp: i32, y_fp: i32, flags: u8) -> Self {
@@ -551,6 +588,10 @@ impl Command {
     }
     pub fn spawn_platoon(team: u8, platoon: u8, x_fp: i32, y_fp: i32) -> Self {
         Self { op: CMD_SPAWN_PLATOON, team, unit_ids: Vec::new(), x_fp, y_fp, flags: platoon.min((MAX_PLATOONS - 1) as u8), target_id: -1, unit_type: 0, count: 0 }
+    }
+    /// Toggle or set Stealth Mode (`mode`: `0 = toggle`, `1 = enable`, `2 = disable`).
+    pub fn toggle_stealth(team: u8, unit_ids: Vec<u16>, mode: u8) -> Self {
+        Self { op: CMD_TOGGLE_STEALTH, team, unit_ids, x_fp: 0, y_fp: 0, flags: mode.min(2), target_id: -1, unit_type: 0, count: 0 }
     }
 }
 

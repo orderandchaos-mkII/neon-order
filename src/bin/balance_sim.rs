@@ -11,6 +11,7 @@
 
 use std::time::Instant;
 
+use neon_order::engine::ai::{matchup_multiplier_pct, resolve_team_axis, resolve_team_strategy};
 use neon_order::engine::deck::ArmyDeck;
 use neon_order::engine::factions::*;
 use neon_order::engine::math::FP_SHIFT;
@@ -40,6 +41,7 @@ struct DuelSummary {
     ticks: i32,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_duel(
     seed: u32,
     terrain: u8,
@@ -659,15 +661,1180 @@ fn run_economy_ap_avail_audit() {
     }
 }
 
+fn run_tactical_proof_suite() {
+    println!("\n=============================================================================");
+    println!(" STAGE E: EMPIRICAL TACTICAL DOCTRINE & STEALTH PROOFS (LAWS T1 - T9)");
+    println!("=============================================================================");
+
+    let mut passed = 0usize;
+    let mut total = 0usize;
+
+    // -------------------------------------------------------------------------
+    // E1 (Law T1): Anti-Trickle Wave vs 1-by-1 Piece-Meal Feeding!
+    // -------------------------------------------------------------------------
+    println!("\n[E1] LAW T1 — ANTI-TRICKLE WAVE (4x-5x Wave Together vs Sent 1-by-1 into 3x Defenders):");
+    for &(fac_name, atk_ut, def_ut, n_atk) in &[
+        ("AEGIS  (4x PKP vs 3x PKP)", 13u8, 13u8, 4usize),
+        ("FERRUM (5x T72 vs 3x T72)", 49u8, 49u8, 5usize),
+        ("CHIMERA (4x REP vs 3x REP)", 66u8, 66u8, 4usize),
+    ] {
+        // Wave: all attackers advance together
+        let mut wave_blues = Vec::with_capacity(n_atk);
+        for k in 0..n_atk {
+            let y_off = (k as i32) * 4 - ((n_atk as i32 - 1) * 2);
+            wave_blues.push((atk_ut, 88, 120 + y_off, 1));
+        }
+        let wave = run_duel(
+            0xE100 + atk_ut as u32,
+            TERRAIN_OPEN,
+            &wave_blues,
+            &[(def_ut, 108, 116, 1), (def_ut, 108, 120, 1), (def_ut, 108, 124, 1)],
+            None,
+            560,
+            None,
+            Some(108),
+        );
+        // Trickle: send 1 attacker every 120 ticks into the same 3 defenders!
+        let mut s = setup_arena(0xE150 + atk_ut as u32, TERRAIN_OPEN);
+        let mut d_ids = Vec::new();
+        for &dy in &[116, 120, 124] {
+            let d = s.spawn_unit(1, def_ut, 108 * TILE_FP, dy * TILE_FP, 1) as usize;
+            s.u_heading[d] = 128;
+            s.u_turret_heading[d] = 128;
+            d_ids.push(d);
+        }
+        let mut sim = Simulation::new();
+        sim.enable_red_ai = false;
+        sim.emit_visual_events = false;
+        let mut a_ids = Vec::new();
+        for t in 0..1020 {
+            let mut cmds = Vec::new();
+            if t % 195 == 0 && a_ids.len() < n_atk {
+                let a = s.spawn_unit(0, atk_ut, 88 * TILE_FP, 120 * TILE_FP, 1) as usize;
+                s.u_heading[a] = 0;
+                s.u_turret_heading[a] = 0;
+                a_ids.push(a);
+                cmds.push(Command::move_units(0, vec![a as u16], 108 * TILE_FP, 120 * TILE_FP, 1));
+            }
+            sim.step_tick(&mut s, &cmds);
+            if d_ids.iter().all(|&id| s.u_active[id] == 0) { break; }
+        }
+        let trk_atk_alive = a_ids.iter().filter(|&&id| s.u_active[id] != 0).count();
+        let trk_def_alive = d_ids.iter().filter(|&&id| s.u_active[id] != 0).count();
+        let ok = wave.blue_alive > trk_atk_alive && wave.red_alive < trk_def_alive;
+        total += 1;
+        if ok { passed += 1; }
+        println!(
+            "  [{}] {:<28} | WAVE: {}A vs {}D ({:>3}%:{:>3}% HP) | TRICKLE: {}A vs {}D",
+            if ok { "PASS" } else { "FAIL" },
+            fac_name, wave.blue_alive, wave.red_alive, wave.blue_hp_pct, wave.red_hp_pct,
+            trk_atk_alive, trk_def_alive
+        );
+    }
+
+    // -------------------------------------------------------------------------
+    // E2 (Laws T2 & T3): Outnumbered 1v2 in Open (LOSE) vs 3F Building / Dense Woods (ADVANTAGE)!
+    // -------------------------------------------------------------------------
+    println!("\n[E2] LAWS T2 & T3 — 1v2 OUTNUMBERED IN OPEN vs 3F BUILDING & DENSE WOODS:");
+    for &(label, ut) in &[
+        ("AEGIS PKP", 13u8),
+        ("FERRUM RIVET-HUSKS", 35u8),
+        ("CHIMERA REP", 66u8),
+    ] {
+        // Open 1v2
+        let open = run_duel(
+            0xE200 + ut as u32,
+            TERRAIN_OPEN,
+            &[(ut, 94, 120, 1)],
+            &[(ut, 102, 118, 1), (ut, 102, 122, 1)],
+            None,
+            420,
+            Some(95),
+            None,
+        );
+        // 3F Building 1v2 (Defender garrisoned inside 3F spire vs 2 open attackers!)
+        let mut sb = setup_arena(0xE240 + ut as u32, TERRAIN_OPEN);
+        let b = sb.register_building(92, 119, 2, 2, 3, 0, 620);
+        sb.terrain_ver += 1;
+        let db = sb.spawn_unit(0, ut, 92 * TILE_FP, 120 * TILE_FP, 1) as usize;
+        sb.garrison_unit_into_building(db, b as usize);
+        let a1 = sb.spawn_unit(1, ut, 100 * TILE_FP, 118 * TILE_FP, 1) as usize;
+        let a2 = sb.spawn_unit(1, ut, 100 * TILE_FP, 122 * TILE_FP, 1) as usize;
+        let mut sim_b = Simulation::new();
+        sim_b.enable_red_ai = false;
+        sim_b.emit_visual_events = false;
+        let cmds_b = [Command::move_units(1, vec![a1 as u16, a2 as u16], 94 * TILE_FP, 120 * TILE_FP, 1)];
+        for t in 0..520 {
+            sim_b.step_tick(&mut sb, if t == 0 { &cmds_b } else { &[] });
+            if sb.u_active[db] == 0 || (sb.u_active[a1] == 0 && sb.u_active[a2] == 0) { break; }
+        }
+        let bldg_d_hp = if sb.u_active[db] != 0 { (sb.u_hp[db].max(0) as i32 * 100) / sb.u_max_hp[db].max(1) as i32 } else { 0 };
+        let bldg_a_hp = (((if sb.u_active[a1] != 0 { sb.u_hp[a1].max(0) } else { 0 })
+            + (if sb.u_active[a2] != 0 { sb.u_hp[a2].max(0) } else { 0 })) as i32 * 100)
+            / ((sb.u_max_hp[a1] + sb.u_max_hp[a2]).max(1) as i32);
+
+        // Dense Woods 1v2 (Defender on treeline edge vs 2 attackers in open!)
+        let woods = run_duel(
+            0xE280 + ut as u32,
+            TERRAIN_OPEN,
+            &[(ut, 94, 120, 1)],
+            &[(ut, 102, 118, 1), (ut, 102, 122, 1)],
+            Some((90, 94)),
+            520,
+            Some(95),
+            None,
+        );
+
+        let open_net = open.blue_hp_pct - open.red_hp_pct;
+        let bldg_net = bldg_d_hp - bldg_a_hp;
+        let woods_net = woods.blue_hp_pct - woods.red_hp_pct;
+        let ok = open.blue_alive == 0 && bldg_net > open_net + 45 && woods_net > open_net + 25;
+        total += 1;
+        if ok { passed += 1; }
+        println!(
+            "  [{}] {:<20} | OPEN 1v2: {:>3}%:{:>3}% | 3F BLDG 1v2: {:>3}%:{:>3}% (swing {:>+4}) | WOODS 1v2: {:>3}%:{:>3}% (swing {:>+4})",
+            if ok { "PASS" } else { "FAIL" },
+            label, open.blue_hp_pct, open.red_hp_pct,
+            bldg_d_hp, bldg_a_hp, bldg_net - open_net,
+            woods.blue_hp_pct, woods.red_hp_pct, woods_net - open_net
+        );
+    }
+
+    // -------------------------------------------------------------------------
+    // E3 (Law T4): Fighting Weaker Hard-Counters While Outnumbered (1v2 / 1v3)!
+    // -------------------------------------------------------------------------
+    println!("\n[E3] LAW T4 — OUTNUMBERED HARD-COUNTER WINS (Proving Matchup Calculus):");
+    #[allow(clippy::type_complexity)]
+    let counter_cases: [(&str, Vec<(u8, i32, i32, u8)>, Vec<(u8, i32, i32, u8)>, Option<(usize, usize)>); 5] = [
+        (
+            "1x PALADIN MBT vs 3x PKP RIFLES (Open)",
+            vec![(19, 92, 120, 1)],
+            vec![(13, 108, 116, 1), (13, 108, 120, 1), (13, 108, 124, 1)],
+            None,
+        ),
+        (
+            "1x PIKE SAM vs 2x WASP GUNSHIPS",
+            vec![(59, 92, 120, 1)],
+            vec![(61, 118, 117, 1), (61, 118, 123, 1)],
+            None,
+        ),
+        (
+            "1x ARBITER HMG vs 2x RIVET-HUSKS (Open)",
+            vec![(15, 92, 120, 1)],
+            vec![(35, 106, 118, 1), (35, 106, 122, 1)],
+            None,
+        ),
+        (
+            "1x BOAR IFV vs 2x RIVET-HUSKS (Open)",
+            vec![(43, 92, 120, 1)],
+            vec![(35, 106, 118, 1), (35, 106, 122, 1)],
+            None,
+        ),
+        (
+            "2x SENTINEL ATGM (Woods) vs 2x T72 MBT",
+            vec![(14, 90, 117, 1), (14, 90, 123, 1)],
+            vec![(49, 116, 118, 1), (49, 116, 122, 1)],
+            Some((84, 90)),
+        ),
+    ];
+    for (k, (label, blues, reds, forest)) in counter_cases.iter().enumerate() {
+        let res = run_duel(
+            0xE300 + k as u32,
+            TERRAIN_OPEN,
+            blues,
+            reds,
+            *forest,
+            560,
+            Some(94),
+            None,
+        );
+        let mul = matchup_multiplier_pct(
+            &UNIT_DEFS[blues[0].0 as usize],
+            &UNIT_DEFS[reds[0].0 as usize],
+            false,
+            false,
+        );
+        let ok = res.blue_alive > 0 && res.red_alive == 0;
+        total += 1;
+        if ok { passed += 1; }
+        println!(
+            "  [{}] {:<40} | Matchup:{:>3}% | B: {}u ({:>3}% HP) vs R: {}u ({:>3}% HP) in {:>3}t",
+            if ok { "PASS" } else { "FAIL" },
+            label, mul, res.blue_alive, res.blue_hp_pct, res.red_alive, res.red_hp_pct, res.ticks
+        );
+    }
+
+    // -------------------------------------------------------------------------
+    // E4 (Laws T8 & T9): WARNO Stealth Mode [H], Cover Concealment, Recon Zero-AoC & Strict CV Contest!
+    // -------------------------------------------------------------------------
+    println!("\n[E4] LAWS T8 & T9 — COVER CONCEALMENT, [H] STEALTH MODE, WARNO RECON & ZERO INFLUENCE:");
+    let measure_spot = |seed: u32, hider_ut: u8, in_bldg: bool, in_woods: bool, stealth_on: bool, seeker_ut: u8| -> i32 {
+        let mut s = setup_arena(seed, TERRAIN_OPEN);
+        if in_woods {
+            for y in 116..=124 {
+                for x in 86..=90 {
+                    s.tile_type[y * MAP_W + x] = TERRAIN_DENSE_COVER;
+                }
+            }
+            s.terrain_ver += 1;
+        }
+        let b_id = if in_bldg {
+            let b = s.register_building(89, 119, 2, 2, 2, 0, 420);
+            s.terrain_ver += 1;
+            b
+        } else {
+            -1
+        };
+        let h = s.spawn_unit(0, hider_ut, 90 * TILE_FP, 120 * TILE_FP, 1) as usize;
+        if b_id >= 0 {
+            s.garrison_unit_into_building(h, b_id as usize);
+        }
+        let sk = s.spawn_unit(1, seeker_ut, 118 * TILE_FP, 120 * TILE_FP, 1) as usize;
+        s.u_ammo[h] = 0;
+        s.u_ammo[sk] = 0;
+        let mut sim = Simulation::new();
+        sim.enable_red_ai = false;
+        sim.emit_visual_events = false;
+        let mut c0 = vec![Command::move_units(1, vec![sk as u16], 90 * TILE_FP, 120 * TILE_FP, 0)];
+        if stealth_on {
+            c0.push(Command::toggle_stealth(0, vec![h as u16], 1));
+        }
+        let mut spot_d = 0i32;
+        for t in 0..420 {
+            sim.step_tick(&mut s, if t == 0 { &c0 } else { &[] });
+            let d = ((s.u_x[sk] - s.u_x[h]) >> FP_SHIFT).abs();
+            if spot_d == 0 && (s.u_spotted[h] & 2) != 0 {
+                spot_d = d;
+                break;
+            }
+            if d <= 20 { break; }
+        }
+        spot_d
+    };
+
+    let d_open = measure_spot(0xE401, 13, false, false, false, 13);
+    let d_woods = measure_spot(0xE402, 13, false, true, false, 13);
+    let d_bldg = measure_spot(0xE403, 13, true, false, false, 13);
+    let d_bldg_stl = measure_spot(0xE404, 13, true, false, true, 13);
+    let d_snp_bldg_stl = measure_spot(0xE405, 3, true, false, true, 13);
+    let d_owl_mbt = measure_spot(0xE406, 75, false, false, false, 19);
+    let d_owl_radar = measure_spot(0xE407, 75, false, false, false, 27);
+    let ok_cov = d_open > d_woods && d_woods >= d_bldg && d_bldg > d_bldg_stl && d_bldg_stl <= 46 && d_snp_bldg_stl <= 32;
+    let ok_owl = d_owl_mbt <= 245 && d_owl_radar >= 380 && (d_owl_radar - d_owl_mbt) >= 140;
+    total += 2;
+    if ok_cov { passed += 1; }
+    if ok_owl { passed += 1; }
+    println!(
+        "  [{}] PKP Spot Dist vs PKP: Open={:>3}px -> Woods={:>3}px -> Bldg={:>3}px -> Bldg+[H]Stealth={:>3}px | SNP Bldg+[H]={:>3}px",
+        if ok_cov { "PASS" } else { "FAIL" },
+        d_open, d_woods, d_bldg, d_bldg_stl, d_snp_bldg_stl
+    );
+    println!(
+        "  [{}] CHIMERA OWL Stealth-Air Spot Dist: vs Non-Radar MBT={:>3}px | vs Active Radar AA={:>3}px",
+        if ok_owl { "PASS" } else { "FAIL" },
+        d_owl_mbt, d_owl_radar
+    );
+
+    // Zero-influence check for Recon & [H] Stealth units inside enemy Control Zone!
+    let mut sess = GameSession::new_on_map(0xE410, 0, 0);
+    sess.sim.enable_red_ai = false;
+    sess.sim.emit_visual_events = false;
+    for i in 0..MAX_UNITS {
+        if sess.state.u_active[i] != 0 {
+            if sess.state.u_garrison_bldg[i] >= 0 {
+                sess.state.evacuate_unit_from_building(i, 40 * TILE_FP, 40 * TILE_FP);
+            }
+            sess.state.u_active[i] = 0;
+        }
+    }
+    sess.state.unit_alive = 0;
+    sess.state.sec_owner = [0, -1, 0, -1, 1];
+    sess.state.sec_cap = [100, 0, 100, 0, -100];
+    sess.state.sec_contested = [0; NUM_SECTORS];
+    sess.state.aoc_val.fill(0);
+    let r_snp = sess.state.spawn_unit(1, 3, 130 * TILE_FP, 122 * TILE_FP, 1) as usize;
+    let r_cv = sess.state.spawn_unit(1, 8, 132 * TILE_FP, 122 * TILE_FP, 1) as usize;
+    sess.enqueue_command(Command::toggle_stealth(1, vec![r_cv as u16], 1));
+    for _ in 0..60 { sess.step_live(); }
+    let ok_zero_inf = sess.state.sec_contested[2] == 0
+        && sess.state.sec_force_red[2] == 0
+        && sess.state.aoc_at_world(130 * TILE_PX, 122 * TILE_PX) >= 0;
+    let _ = r_snp;
+    total += 1;
+    if ok_zero_inf { passed += 1; }
+    println!(
+        "  [{}] Recon + Stealthed CV inside Blue Bravo -> sec_contested={}, red_force={}, aoc_bravo={}",
+        if ok_zero_inf { "PASS" } else { "FAIL" },
+        sess.state.sec_contested[2], sess.state.sec_force_red[2],
+        sess.state.aoc_at_world(130 * TILE_PX, 122 * TILE_PX)
+    );
+    println!("\n  >>> STAGE E RESULT: {passed}/{total} EMPIRICAL TACTICAL PROOFS PASSED!");
+}
+
+struct MatchSpec {
+    seed: u32,
+    map_id: usize,
+    b_fac: u8,
+    r_fac: u8,
+    b_reg: usize,
+    r_reg: usize,
+    b_strat: u8,
+    r_strat: u8,
+    b_axis: u8,
+    r_axis: u8,
+    b_deck: ArmyDeck,
+    r_deck: ArmyDeck,
+}
+
+struct MatchResult {
+    map_id: usize,
+    b_fac: u8,
+    r_fac: u8,
+    b_reg: usize,
+    r_reg: usize,
+    b_strat_eff: u8,
+    r_strat_eff: u8,
+    b_axis_eff: u8,
+    r_axis_eff: u8,
+    winner_team: i8, // 0=Blue, 1=Red, -1=Draw
+    b_vp: i32,
+    r_vp: i32,
+    _ticks: i32,
+    deploy_spend_pct: [i32; 2],
+    deploy_reserve: [i32; 2],
+    avg_unspent_req: [i32; 2],
+    reinf_units: [i32; 2],
+    end_alive: [i32; 2],
+    cvs_lost: [i32; 2],
+    ut_stats: [UnitTelemetry; NUM_UNIT_TYPES],
+}
+
+fn run_single_core_match(spec: &MatchSpec) -> MatchResult {
+    let mut sess = GameSession::new_on_map(spec.seed, 1, spec.map_id as i32);
+    sess.init_custom_match_with_diff(
+        spec.seed,
+        1, // Core Game Mode: Pre-Battle Deploy Phase -> Live Conquest!
+        spec.map_id as i32,
+        spec.b_deck.clone(),
+        spec.r_deck.clone(),
+        AI_DIFF_HARD,
+    );
+    sess.sim.emit_visual_events = false;
+    sess.state.blue_ai = 1;
+    sess.state.ai_strategy = [spec.b_strat, spec.r_strat];
+    sess.state.ai_axis = [spec.b_axis, spec.r_axis];
+
+    let b_strat_eff = resolve_team_strategy(&sess.state, 0);
+    let r_strat_eff = resolve_team_strategy(&sess.state, 1);
+    let b_axis_eff = resolve_team_axis(&sess.state, 0, b_strat_eff);
+    let r_axis_eff = resolve_team_axis(&sess.state, 1, r_strat_eff);
+    let req0 = sess.state.req;
+
+    // Launch Battle -> runs BOTH Blue & Red Deploy-Phase AI (`run_deploy_phase_ai`) cleanly via Commands!
+    sess.enqueue_command(Command::launch_battle());
+    sess.step_live();
+
+    let deploy_reserve = sess.state.req;
+    let deploy_spend_pct = [
+        (((req0[0] - deploy_reserve[0]).max(0) * 100) / req0[0].max(1)).clamp(0, 100),
+        (((req0[1] - deploy_reserve[1]).max(0) * 100) / req0[1].max(1)).clamp(0, 100),
+    ];
+
+    let mut ut_stats = [UnitTelemetry::default(); NUM_UNIT_TYPES];
+    let mut was_active = [false; MAX_UNITS];
+    let mut prev_ut = [0u8; MAX_UNITS];
+    let mut prev_team = [0u8; MAX_UNITS];
+    for u in 0..MAX_UNITS {
+        if sess.state.u_active[u] != 0 {
+            was_active[u] = true;
+            prev_ut[u] = sess.state.u_type[u];
+            prev_team[u] = sess.state.u_team[u];
+            ut_stats[prev_ut[u] as usize].spawned += 1;
+        }
+    }
+
+    let mut unspent_sum = [0i64; 2];
+    let mut unspent_samples = 0i64;
+    let mut reinf_units = [0i32; 2];
+    let mut cvs_lost = [0i32; 2];
+
+    let max_ticks = 2200;
+    for t in 0..max_ticks {
+        if sess.state.winner != -1 {
+            break;
+        }
+        sess.step_live();
+        if t % 100 == 0 {
+            unspent_sum[0] += sess.state.req[0] as i64;
+            unspent_sum[1] += sess.state.req[1] as i64;
+            unspent_samples += 1;
+        }
+        for u in 0..MAX_UNITS {
+            let now_act = sess.state.u_active[u] != 0;
+            if now_act && !was_active[u] {
+                let ut = sess.state.u_type[u];
+                let tm = (sess.state.u_team[u] as usize) & 1;
+                was_active[u] = true;
+                prev_ut[u] = ut;
+                prev_team[u] = sess.state.u_team[u];
+                ut_stats[ut as usize].spawned += 1;
+                reinf_units[tm] += 1;
+            } else if !now_act && was_active[u] {
+                let lost_ut = prev_ut[u] as usize;
+                let tm = (prev_team[u] as usize) & 1;
+                ut_stats[lost_ut].lost += 1;
+                ut_stats[lost_ut].req_lost += UNIT_DEFS[lost_ut].cost as i64;
+                if UNIT_DEFS[lost_ut].is_command {
+                    cvs_lost[tm] += 1;
+                }
+                let killer_team = prev_team[u] ^ 1;
+                let lx = sess.state.u_x[u] >> FP_SHIFT;
+                let ly = sess.state.u_y[u] >> FP_SHIFT;
+                let mut best_k: Option<(usize, i64)> = None;
+                for k in 0..MAX_UNITS {
+                    if sess.state.u_active[k] == 0 || sess.state.u_team[k] != killer_team { continue; }
+                    let dx = ((sess.state.u_x[k] >> FP_SHIFT) - lx) as i64;
+                    let dy = ((sess.state.u_y[k] >> FP_SHIFT) - ly) as i64;
+                    let d2 = dx * dx + dy * dy;
+                    let indirect_match = (sess.state.u_fire_pos_active[k] != 0 || sess.state.u_cb_ping_ttl[k] > 0)
+                        && (UNIT_DEFS[sess.state.u_type[k] as usize].traits & TRAIT_INDIRECT_ARTY) != 0
+                        && {
+                            let fx = (sess.state.u_fire_pos_x[k] >> FP_SHIFT) - lx;
+                            let fy = (sess.state.u_fire_pos_y[k] >> FP_SHIFT) - ly;
+                            fx * fx + fy * fy <= 145 * 145
+                        };
+                    let sc = if indirect_match {
+                        // Active firing indirect battery whose impact zone covers the kill gets credit!
+                        if sess.state.u_cb_ping_ttl[k] > 0 { 0 } else { 15_000 }
+                    } else if sess.state.u_target_unit[k] == u as i16 || sess.state.u_last_target[k] == u as i16 {
+                        d2
+                    } else {
+                        d2 + 400_000
+                    };
+                    if best_k.is_none_or(|(_, bs)| sc < bs) {
+                        best_k = Some((k, sc));
+                    }
+                }
+                if let Some((ku, _)) = best_k {
+                    let kut = sess.state.u_type[ku] as usize;
+                    ut_stats[kut].kills_est += 1;
+                    ut_stats[kut].req_dealt_val += UNIT_DEFS[lost_ut].cost as i64;
+                }
+                was_active[u] = false;
+            }
+        }
+    }
+
+    let b_vp = sess.state.score[0];
+    let r_vp = sess.state.score[1];
+    let winner_team: i8 = if sess.state.winner == 0 || (sess.state.winner == -1 && b_vp > r_vp + 60) {
+        0
+    } else if sess.state.winner == 1 || (sess.state.winner == -1 && r_vp > b_vp + 60) {
+        1
+    } else {
+        -1
+    };
+
+    let mut end_alive = [0i32; 2];
+    for u in 0..MAX_UNITS {
+        if sess.state.u_active[u] != 0 {
+            end_alive[(sess.state.u_team[u] as usize) & 1] += 1;
+        }
+    }
+
+    MatchResult {
+        map_id: spec.map_id,
+        b_fac: spec.b_fac,
+        r_fac: spec.r_fac,
+        b_reg: spec.b_reg,
+        r_reg: spec.r_reg,
+        b_strat_eff,
+        r_strat_eff,
+        b_axis_eff,
+        r_axis_eff,
+        winner_team,
+        b_vp,
+        r_vp,
+        _ticks: sess.state.tick,
+        deploy_spend_pct,
+        deploy_reserve,
+        avg_unspent_req: [
+            (unspent_sum[0] / unspent_samples.max(1)) as i32,
+            (unspent_sum[1] / unspent_samples.max(1)) as i32,
+        ],
+        reinf_units,
+        end_alive,
+        cvs_lost,
+        ut_stats,
+    }
+}
+
+fn run_parallel_matches(specs: &[MatchSpec]) -> Vec<MatchResult> {
+    let n_threads = std::thread::available_parallelism()
+        .map(|n| n.get().clamp(1, 12))
+        .unwrap_or(4);
+    let chunk_sz = specs.len().div_ceil(n_threads).max(1);
+    let mut all_out: Vec<Vec<MatchResult>> = Vec::new();
+    std::thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for chunk in specs.chunks(chunk_sz) {
+            handles.push(scope.spawn(move || {
+                chunk.iter().map(run_single_core_match).collect::<Vec<_>>()
+            }));
+        }
+        for h in handles {
+            all_out.push(h.join().expect("match worker thread panicked"));
+        }
+    });
+    all_out.into_iter().flatten().collect()
+}
+
+fn run_grand_regiment_and_strategy_tournament() {
+    println!("\n=============================================================================");
+    println!(" STAGE D: 18-REGIMENT (6/FACTION) + 5x5 STRATEGY CORE-MODE GRAND TOURNAMENT");
+    println!("=============================================================================");
+
+    let regs: [Vec<ArmyDeck>; 3] = [
+        ArmyDeck::faction_regiments(FACTION_AEGIS),
+        ArmyDeck::faction_regiments(FACTION_FERRUM),
+        ArmyDeck::faction_regiments(FACTION_CHIMERA),
+    ];
+
+    // Validate all 18 Regiments first!
+    for (f, fac_regs) in regs.iter().enumerate() {
+        assert_eq!(fac_regs.len(), 6, "Faction {f} must provide 6 distinct Regiments!");
+        for (ri, d) in fac_regs.iter().enumerate() {
+            if let Err(e) = d.validate() {
+                panic!("Regiment [F{f} R{ri}] {} invalid: {e}", d.name);
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // D1: 216-Match Side-Swapped 18-Regiment Cross-Faction Round-Robin (Deploy + Live Conquest!)
+    //     Every one of the 108 cross-faction Regiment pairs plays TWICE — ONCE as BLUE (West)
+    //     and ONCE as RED (East) across all 3 maps -> 24 matches per Regiment (12 Blue + 12 Red)!
+    // -------------------------------------------------------------------------
+    let mut d1_specs: Vec<MatchSpec> = Vec::with_capacity(216);
+    let fac_pairs = [(0usize, 1usize), (1, 2), (2, 0)];
+    for (pidx, &(fa, fb)) in fac_pairs.iter().enumerate() {
+        for ra in 0..6usize {
+            for rb in 0..6usize {
+                for side in 0..2usize {
+                    let map_id = (ra + rb + pidx + side) % NUM_MAPS;
+                    let (b_fac, b_reg, r_fac, r_reg) = if side == 0 {
+                        (fa as u8, ra, fb as u8, rb)
+                    } else {
+                        (fb as u8, rb, fa as u8, ra)
+                    };
+                    let seed = 0xD100_0000u32
+                        + (pidx as u32) * 2000
+                        + (ra as u32) * 64
+                        + (rb as u32) * 4
+                        + (side as u32);
+                    d1_specs.push(MatchSpec {
+                        seed,
+                        map_id,
+                        b_fac,
+                        r_fac,
+                        b_reg,
+                        r_reg,
+                        b_strat: AI_STRAT_AUTO,
+                        r_strat: AI_STRAT_AUTO,
+                        b_axis: AI_AXIS_AUTO,
+                        r_axis: AI_AXIS_AUTO,
+                        b_deck: regs[b_fac as usize][b_reg].clone(),
+                        r_deck: regs[r_fac as usize][r_reg].clone(),
+                    });
+                }
+            }
+        }
+    }
+
+    let t0 = Instant::now();
+    let d1_res = run_parallel_matches(&d1_specs);
+    let el1 = t0.elapsed().as_secs_f64();
+
+    let mut fac_w = [0i32; 3];
+    let mut fac_l = [0i32; 3];
+    let mut fac_d = [0i32; 3];
+    let mut fac_vp = [0i64; 3];
+    let mut map_fw = [[0i32; 3]; 3];
+    let mut pair_w = [[0i32; 3]; 3];
+    let mut side_w = [0i32; 2];
+
+    // Per-Regiment [fac][reg_idx] telemetry (including Blue/Red side splits & per-Map wins!)
+    let mut reg_w = [[0i32; 6]; 3];
+    let mut reg_l = [[0i32; 6]; 3];
+    let mut reg_d = [[0i32; 6]; 3];
+    let mut reg_bw = [[0i32; 6]; 3];
+    let mut reg_rw = [[0i32; 6]; 3];
+    let mut reg_map_w = [[[0i32; NUM_MAPS]; 6]; 3];
+    let mut reg_map_n = [[[0i32; NUM_MAPS]; 6]; 3];
+    let mut reg_vp = [[0i64; 6]; 3];
+    let mut reg_dep_pct = [[0i64; 6]; 3];
+    let mut reg_dep_res = [[0i64; 6]; 3];
+    let mut reg_unspent = [[0i64; 6]; 3];
+    let mut reg_reinf = [[0i64; 6]; 3];
+    let mut reg_alive = [[0i64; 6]; 3];
+    let mut reg_cv_lost = [[0i64; 6]; 3];
+    let mut reg_strat = [[0u8; 6]; 3];
+    let mut ut_all = [UnitTelemetry::default(); NUM_UNIT_TYPES];
+
+    for r in &d1_res {
+        let bf = r.b_fac as usize;
+        let rf = r.r_fac as usize;
+        let diff = (r.b_vp - r.r_vp) as i64;
+        fac_vp[bf] += diff;
+        fac_vp[rf] -= diff;
+        reg_vp[bf][r.b_reg] += diff;
+        reg_vp[rf][r.r_reg] -= diff;
+        reg_strat[bf][r.b_reg] = r.b_strat_eff;
+        reg_strat[rf][r.r_reg] = r.r_strat_eff;
+        reg_map_n[bf][r.b_reg][r.map_id] += 1;
+        reg_map_n[rf][r.r_reg][r.map_id] += 1;
+
+        reg_dep_pct[bf][r.b_reg] += r.deploy_spend_pct[0] as i64;
+        reg_dep_pct[rf][r.r_reg] += r.deploy_spend_pct[1] as i64;
+        reg_dep_res[bf][r.b_reg] += r.deploy_reserve[0] as i64;
+        reg_dep_res[rf][r.r_reg] += r.deploy_reserve[1] as i64;
+        reg_unspent[bf][r.b_reg] += r.avg_unspent_req[0] as i64;
+        reg_unspent[rf][r.r_reg] += r.avg_unspent_req[1] as i64;
+        reg_reinf[bf][r.b_reg] += r.reinf_units[0] as i64;
+        reg_reinf[rf][r.r_reg] += r.reinf_units[1] as i64;
+        reg_alive[bf][r.b_reg] += r.end_alive[0] as i64;
+        reg_alive[rf][r.r_reg] += r.end_alive[1] as i64;
+        reg_cv_lost[bf][r.b_reg] += r.cvs_lost[0] as i64;
+        reg_cv_lost[rf][r.r_reg] += r.cvs_lost[1] as i64;
+
+        match r.winner_team {
+            0 => {
+                side_w[0] += 1;
+                fac_w[bf] += 1;
+                fac_l[rf] += 1;
+                map_fw[r.map_id][bf] += 1;
+                pair_w[bf][rf] += 1;
+                reg_w[bf][r.b_reg] += 1;
+                reg_bw[bf][r.b_reg] += 1;
+                reg_map_w[bf][r.b_reg][r.map_id] += 1;
+                reg_l[rf][r.r_reg] += 1;
+            }
+            1 => {
+                side_w[1] += 1;
+                fac_w[rf] += 1;
+                fac_l[bf] += 1;
+                map_fw[r.map_id][rf] += 1;
+                pair_w[rf][bf] += 1;
+                reg_w[rf][r.r_reg] += 1;
+                reg_rw[rf][r.r_reg] += 1;
+                reg_map_w[rf][r.r_reg][r.map_id] += 1;
+                reg_l[bf][r.b_reg] += 1;
+            }
+            _ => {
+                fac_d[bf] += 1;
+                fac_d[rf] += 1;
+                reg_d[bf][r.b_reg] += 1;
+                reg_d[rf][r.r_reg] += 1;
+            }
+        }
+        for ut in 0..NUM_UNIT_TYPES {
+            ut_all[ut].spawned += r.ut_stats[ut].spawned;
+            ut_all[ut].lost += r.ut_stats[ut].lost;
+            ut_all[ut].kills_est += r.ut_stats[ut].kills_est;
+            ut_all[ut].req_lost += r.ut_stats[ut].req_lost;
+            ut_all[ut].req_dealt_val += r.ut_stats[ut].req_dealt_val;
+        }
+    }
+
+    println!("\n[D1] 216-MATCH SIDE-SWAPPED 18-REGIMENT CROSS-FACTION ROUND-ROBIN ({el1:.1}s, Blue {}W vs Red {}W):", side_w[0], side_w[1]);
+    for f in 0..3usize {
+        let tot = (fac_w[f] + fac_l[f] + fac_d[f]).max(1);
+        let wr = ((fac_w[f] * 100) + (fac_d[f] * 50)) / tot;
+        println!(
+            "  {:<9}: {:>3}W - {:>3}L - {:>2}D ({:>3}% Score) | Avg VP: {:>+5} | Maps [Fulda:{:>2}W, Forest:{:>2}W, Airfield:{:>2}W]",
+            FACTION_META[f].code, fac_w[f], fac_l[f], fac_d[f], wr,
+            fac_vp[f] / tot as i64,
+            map_fw[0][f], map_fw[1][f], map_fw[2][f]
+        );
+    }
+    println!("\n  Head-to-Head Wins (out of 72 side-swapped matches per pair):");
+    println!("               AEGIS  FERRUM  CHIMERA");
+    for a in 0..3usize {
+        println!("    {:<9}   {:>2}      {:>2}      {:>2}", FACTION_META[a].code, pair_w[a][0], pair_w[a][1], pair_w[a][2]);
+    }
+
+    println!("\n  ALL 18 REGIMENTS LEADERBOARD (24 matches each: 12 Blue + 12 Red | Per-Map, Economy & Army Health):");
+    println!("  FAC      REGIMENT               STRAT        W-L-D   B/R-W   WR   VP   M0/M1/M2   DEP% RES REQ REINF END-U CVL");
+    for f in 0..3usize {
+        for ri in 0..6usize {
+            let tot = (reg_w[f][ri] + reg_l[f][ri] + reg_d[f][ri]).max(1);
+            let wr = ((reg_w[f][ri] * 100) + (reg_d[f][ri] * 50)) / tot;
+            let m0p = (reg_map_w[f][ri][0] * 100) / reg_map_n[f][ri][0].max(1);
+            let m1p = (reg_map_w[f][ri][1] * 100) / reg_map_n[f][ri][1].max(1);
+            let m2p = (reg_map_w[f][ri][2] * 100) / reg_map_n[f][ri][2].max(1);
+            println!(
+                "  {:<8} {:<22} {:<11} {:>2}-{:>2}-{:>1} {:>2}/{:>2}  {:>3}% {:>+5} {:>2}/{:>2}/{:>2}%  {:>3}% {:>3} {:>3} {:>4}  {:>4} {:>3.1}",
+                FACTION_META[f].code,
+                regs[f][ri].name,
+                AI_STRAT_NAMES[(reg_strat[f][ri] as usize).min(NUM_AI_STRATS - 1)],
+                reg_w[f][ri], reg_l[f][ri], reg_d[f][ri],
+                reg_bw[f][ri], reg_rw[f][ri],
+                wr,
+                reg_vp[f][ri] / tot as i64,
+                m0p.min(99), m1p.min(99), m2p.min(99),
+                reg_dep_pct[f][ri] / tot as i64,
+                reg_dep_res[f][ri] / tot as i64,
+                reg_unspent[f][ri] / tot as i64,
+                reg_reinf[f][ri] / tot as i64,
+                reg_alive[f][ri] / tot as i64,
+                (reg_cv_lost[f][ri] as f64) / (tot as f64),
+            );
+        }
+    }
+
+    // Combat Unit Outliers across all 216 matches
+    println!("\n  TOP & LOWEST COMBAT UNIT EFFICIENCY ACROSS 216 MATCHES (Utility Exempt):");
+    let mut rows: Vec<(usize, f64, UnitTelemetry)> = Vec::new();
+    for (ut, st) in ut_all.iter().enumerate() {
+        let def = &UNIT_DEFS[ut];
+        let is_utility = def.is_supply || def.is_command || def.tab == TAB_REC || def.is_jammer
+            || (def.traits & TRAIT_SMOKE_ARTY) != 0 || (def.traits & TRAIT_OVERSEER) != 0
+            || def.transport_cap >= 2;
+        if is_utility || st.spawned < 16 { continue; }
+        let denom = st.req_lost.max(def.cost as i64);
+        let eff = (st.req_dealt_val as f64) / (denom as f64);
+        rows.push((ut, eff, *st));
+    }
+    rows.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
+    for &(ut, eff, st) in rows.iter().take(8) {
+        let d = &UNIT_DEFS[ut];
+        println!(
+            "    [TOP {:>5.2}x] [{:>2}] {:<8} {:<5} {:<20} | Cost:{:>3} | Spw:{:>4} Lost:{:>4} Kill:{:>4}",
+            eff, ut, FACTION_META[d.faction as usize].code, d.code, d.name, d.cost, st.spawned, st.lost, st.kills_est
+        );
+    }
+    for &(ut, eff, st) in rows.iter().rev().take(8) {
+        let d = &UNIT_DEFS[ut];
+        println!(
+            "    [LOW {:>5.2}x] [{:>2}] {:<8} {:<5} {:<20} | Cost:{:>3} | Spw:{:>4} Lost:{:>4} Kill:{:>4}",
+            eff, ut, FACTION_META[d.faction as usize].code, d.code, d.name, d.cost, st.spawned, st.lost, st.kills_est
+        );
+    }
+
+    // -------------------------------------------------------------------------
+    // D2: 180-Match Side-Swapped MAP x FACTION x STRATEGY Discovery Tournament!
+    //     For every (Map 0..3) x (Faction 0..3) x (Strategy 1..5), play against BOTH enemy
+    //     factions (running BALANCED baseline) from BOTH Blue (West) and Red (East) sides!
+    //     Teases out exact map-specific optimal strategies per faction with zero side bias!
+    // -------------------------------------------------------------------------
+    let mut d2_specs: Vec<MatchSpec> = Vec::with_capacity(180);
+    for map_id in 0..NUM_MAPS {
+        for fac in 0..3usize {
+            let foes = [(fac + 1) % 3, (fac + 2) % 3];
+            for strat in 1..NUM_AI_STRATS as u8 {
+                for (fi, &foe) in foes.iter().enumerate() {
+                    // Use varied Regiment per faction (0 = balanced starter, 1..5 rotated by fi/map)
+                    let my_reg = 0usize;
+                    let foe_reg = (map_id + fi) % 3; // tests against diverse enemy regiments too!
+                    for side in 0..2usize {
+                        let (b_fac, r_fac, b_reg, r_reg, b_strat, r_strat) = if side == 0 {
+                            (fac as u8, foe as u8, my_reg, foe_reg, strat, AI_STRAT_BALANCED)
+                        } else {
+                            (foe as u8, fac as u8, foe_reg, my_reg, AI_STRAT_BALANCED, strat)
+                        };
+                        let seed = 0xD200_0000u32
+                            + (map_id as u32) * 10000
+                            + (fac as u32) * 1000
+                            + (strat as u32) * 100
+                            + (fi as u32) * 10
+                            + (side as u32);
+                        d2_specs.push(MatchSpec {
+                            seed,
+                            map_id,
+                            b_fac,
+                            r_fac,
+                            b_reg,
+                            r_reg,
+                            b_strat,
+                            r_strat,
+                            b_axis: AI_AXIS_AUTO,
+                            r_axis: AI_AXIS_AUTO,
+                            b_deck: regs[b_fac as usize][b_reg].clone(),
+                            r_deck: regs[r_fac as usize][r_reg].clone(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    let t1 = Instant::now();
+    let d2_res = run_parallel_matches(&d2_specs);
+    let el2 = t1.elapsed().as_secs_f64();
+
+    // Aggregate [map][fac][strat] score & VP diff (strictly for the focal tested strategy side!)
+    let mut mfs_w = [[[0i32; NUM_AI_STRATS]; 3]; NUM_MAPS];
+    let mut mfs_d = [[[0i32; NUM_AI_STRATS]; 3]; NUM_MAPS];
+    let mut mfs_n = [[[0i32; NUM_AI_STRATS]; 3]; NUM_MAPS];
+    let mut mfs_vp = [[[0i64; NUM_AI_STRATS]; 3]; NUM_MAPS];
+
+    let mut sw = [0i32; NUM_AI_STRATS];
+    let mut sl = [0i32; NUM_AI_STRATS];
+    let mut sd = [0i32; NUM_AI_STRATS];
+    let mut svp = [0i64; NUM_AI_STRATS];
+    let mut s_dep = [0i64; NUM_AI_STRATS];
+    let mut s_res = [0i64; NUM_AI_STRATS];
+    let mut s_req = [0i64; NUM_AI_STRATS];
+    let mut s_reinf = [0i64; NUM_AI_STRATS];
+    let mut d2_side_w = [0i32; 2];
+
+    for (idx, r) in d2_res.iter().enumerate() {
+        let side = idx & 1; // 0 = focal strategy was Blue, 1 = focal strategy was Red
+        let (fac, st, won, drew, vpd, dep, res, req, reinf) = if side == 0 {
+            (
+                r.b_fac as usize,
+                r.b_strat_eff as usize,
+                r.winner_team == 0,
+                r.winner_team == -1,
+                (r.b_vp - r.r_vp) as i64,
+                r.deploy_spend_pct[0] as i64,
+                r.deploy_reserve[0] as i64,
+                r.avg_unspent_req[0] as i64,
+                r.reinf_units[0] as i64,
+            )
+        } else {
+            (
+                r.r_fac as usize,
+                r.r_strat_eff as usize,
+                r.winner_team == 1,
+                r.winner_team == -1,
+                (r.r_vp - r.b_vp) as i64,
+                r.deploy_spend_pct[1] as i64,
+                r.deploy_reserve[1] as i64,
+                r.avg_unspent_req[1] as i64,
+                r.reinf_units[1] as i64,
+            )
+        };
+        if r.winner_team == 0 { d2_side_w[0] += 1; } else if r.winner_team == 1 { d2_side_w[1] += 1; }
+
+        mfs_n[r.map_id][fac][st] += 1;
+        mfs_vp[r.map_id][fac][st] += vpd;
+        if won { mfs_w[r.map_id][fac][st] += 1; sw[st] += 1; }
+        else if drew { mfs_d[r.map_id][fac][st] += 1; sd[st] += 1; }
+        else { sl[st] += 1; }
+
+        svp[st] += vpd;
+        s_dep[st] += dep;
+        s_res[st] += res;
+        s_req[st] += req;
+        s_reinf[st] += reinf;
+    }
+
+    println!("\n[D2] 180-MATCH SIDE-SWAPPED MAP x FACTION x STRATEGY DISCOVERY ({el2:.1}s, Blue {}W vs Red {}W):", d2_side_w[0], d2_side_w[1]);
+    println!("  GLOBAL STRATEGY AVERAGES (36 side-swapped cross-faction matches each):");
+    println!("  STRATEGY      W - L - D    WR    AVG-VP  DEP%  RES  LIVE-REQ  REINF");
+    for s_idx in 1..NUM_AI_STRATS {
+        let tot = (sw[s_idx] + sl[s_idx] + sd[s_idx]).max(1);
+        let wr = ((sw[s_idx] * 100) + (sd[s_idx] * 50)) / tot;
+        println!(
+            "  {:<12} {:>2} - {:>2} - {:>2}  {:>3}%  {:>+6}   {:>3}%  {:>3}    {:>4}     {:>4}",
+            AI_STRAT_NAMES[s_idx],
+            sw[s_idx], sl[s_idx], sd[s_idx], wr,
+            svp[s_idx] / tot as i64,
+            s_dep[s_idx] / tot as i64,
+            s_res[s_idx] / tot as i64,
+            s_req[s_idx] / tot as i64,
+            s_reinf[s_idx] / tot as i64,
+        );
+    }
+
+    let map_labels = ["MAP 0: FULDA SPRAWL (Urban+Fields)", "MAP 1: BLACK FOREST (Dense Woods)", "MAP 2: BLACKOUT AIRFIELD (Open/Air)"];
+    println!("\n  MAP-SPECIFIC OPTIMAL STRATEGY PER FACTION (Score% / AvgVP across 4 side-swapped matches per cell):");
+    for m in 0..NUM_MAPS {
+        println!("\n  --- {} ---", map_labels[m]);
+        println!("    FACTION     BALANCED       BLITZ          ATTRITION      FLANK_RAID     COUNTER_TECH   -> BEST");
+        for f in 0..3usize {
+            let mut best_s = 1usize;
+            let mut best_key = i64::MIN;
+            let mut cells = Vec::new();
+            for st in 1..NUM_AI_STRATS {
+                let n = mfs_n[m][f][st].max(1);
+                let wr = ((mfs_w[m][f][st] * 100) + (mfs_d[m][f][st] * 50)) / n;
+                let avg_vp = mfs_vp[m][f][st] / n as i64;
+                let key = (wr as i64) * 10_000 + avg_vp;
+                if key > best_key {
+                    best_key = key;
+                    best_s = st;
+                }
+                cells.push(format!("{:>3}%({:>+5})", wr, avg_vp));
+            }
+            println!(
+                "    {:<9}  {:<13}  {:<13}  {:<13}  {:<13}  {:<13}  -> {}",
+                FACTION_META[f].code,
+                cells[0], cells[1], cells[2], cells[3], cells[4],
+                AI_STRAT_NAMES[best_s]
+            );
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // D3: 180-Match Side-Swapped 6x6 OFFENSIVE vs DEFENSIVE MANEUVER AXIS TOURNAMENT!
+    //     Pairs ALL 6 Operational Maneuver/Defense Plans (`CENTER`, `LEFT-FLANK`, `RIGHT-FLANK`,
+    //     `PINCER`, `DEF-DEPTH`, `FLANK-DENY`) against EVERY OTHER PLAN across all 3 Maps &
+    //     from BOTH Blue (West) and Red (East) sides!
+    //     Answers directly:
+    //       1) Does Center Drive, Left Flank, Right Flank, or Pincer win best on each Map & Side?
+    //       2) Which Defensive Counter (`DEF-DEPTH` / `FLANK-DENY`) beats which Offensive Maneuver?
+    // -------------------------------------------------------------------------
+    let mut d3_specs: Vec<MatchSpec> = Vec::with_capacity(180);
+    for a1 in 1..NUM_AI_AXES as u8 {
+        for a2 in 1..NUM_AI_AXES as u8 {
+            if a1 == a2 { continue; }
+            for map_id in 0..NUM_MAPS {
+                // Rotate factions symmetrically across pairs; mirrored starter regiments isolate pure maneuver!
+                let fac = ((a1 as usize + a2 as usize + map_id) % 3) as u8;
+                let seed = 0xD300_0000u32 + (a1 as u32) * 1000 + (a2 as u32) * 100 + (map_id as u32);
+                d3_specs.push(MatchSpec {
+                    seed,
+                    map_id,
+                    b_fac: fac,
+                    r_fac: fac,
+                    b_reg: 0,
+                    r_reg: 0,
+                    b_strat: AI_STRAT_BALANCED,
+                    r_strat: AI_STRAT_BALANCED,
+                    b_axis: a1,
+                    r_axis: a2,
+                    b_deck: regs[fac as usize][0].clone(),
+                    r_deck: regs[fac as usize][0].clone(),
+                });
+            }
+        }
+    }
+
+    let t2 = Instant::now();
+    let d3_res = run_parallel_matches(&d3_specs);
+    let el3 = t2.elapsed().as_secs_f64();
+
+    let mut ax_w = [0i32; NUM_AI_AXES];
+    let mut ax_l = [0i32; NUM_AI_AXES];
+    let mut ax_d = [0i32; NUM_AI_AXES];
+    let mut ax_vp = [0i64; NUM_AI_AXES];
+    let mut ax_mat_w = [[0i32; NUM_AI_AXES]; NUM_AI_AXES];
+    let mut ax_mat_n = [[0i32; NUM_AI_AXES]; NUM_AI_AXES];
+    // Per-Map x Per-Side (0=Blue/West, 1=Red/East) x Per-Axis wins/games/VP!
+    let mut ms_ax_w = [[[0i32; NUM_AI_AXES]; 2]; NUM_MAPS];
+    let mut ms_ax_d = [[[0i32; NUM_AI_AXES]; 2]; NUM_MAPS];
+    let mut ms_ax_n = [[[0i32; NUM_AI_AXES]; 2]; NUM_MAPS];
+    let mut ms_ax_vp = [[[0i64; NUM_AI_AXES]; 2]; NUM_MAPS];
+    // Per-Map x Per-Faction x Per-Axis wins/games/VP!
+    let mut mf_ax_w = [[[0i32; NUM_AI_AXES]; 3]; NUM_MAPS];
+    let mut mf_ax_d = [[[0i32; NUM_AI_AXES]; 3]; NUM_MAPS];
+    let mut mf_ax_n = [[[0i32; NUM_AI_AXES]; 3]; NUM_MAPS];
+    let mut mf_ax_vp = [[[0i64; NUM_AI_AXES]; 3]; NUM_MAPS];
+    let mut d3_side_w = [0i32; 2];
+
+    for r in &d3_res {
+        let ba = r.b_axis_eff as usize;
+        let ra = r.r_axis_eff as usize;
+        let m = r.map_id;
+        let f = r.b_fac as usize;
+        let diff = (r.b_vp - r.r_vp) as i64;
+        ax_vp[ba] += diff;
+        ax_vp[ra] -= diff;
+        ax_mat_n[ba][ra] += 1;
+        ax_mat_n[ra][ba] += 1;
+        ms_ax_n[m][0][ba] += 1;
+        ms_ax_n[m][1][ra] += 1;
+        ms_ax_vp[m][0][ba] += diff;
+        ms_ax_vp[m][1][ra] -= diff;
+        mf_ax_n[m][f][ba] += 1;
+        mf_ax_n[m][f][ra] += 1;
+        mf_ax_vp[m][f][ba] += diff;
+        mf_ax_vp[m][f][ra] -= diff;
+
+        match r.winner_team {
+            0 => {
+                d3_side_w[0] += 1;
+                ax_w[ba] += 1; ax_l[ra] += 1;
+                ax_mat_w[ba][ra] += 1;
+                ms_ax_w[m][0][ba] += 1;
+                mf_ax_w[m][f][ba] += 1;
+            }
+            1 => {
+                d3_side_w[1] += 1;
+                ax_w[ra] += 1; ax_l[ba] += 1;
+                ax_mat_w[ra][ba] += 1;
+                ms_ax_w[m][1][ra] += 1;
+                mf_ax_w[m][f][ra] += 1;
+            }
+            _ => {
+                ax_d[ba] += 1; ax_d[ra] += 1;
+                ms_ax_d[m][0][ba] += 1;
+                ms_ax_d[m][1][ra] += 1;
+                mf_ax_d[m][f][ba] += 1;
+                mf_ax_d[m][f][ra] += 1;
+            }
+        }
+    }
+
+    println!("\n[D3] 90-MATCH SIDE-SWAPPED 6x6 OFFENSIVE vs DEFENSIVE MANEUVER MATRIX ({el3:.1}s, Blue {}W vs Red {}W):", d3_side_w[0], d3_side_w[1]);
+    println!("  DOCTRINE       TYPE         W - L - D    WR    AVG-VP");
+    for a in 1..NUM_AI_AXES {
+        let tot = (ax_w[a] + ax_l[a] + ax_d[a]).max(1);
+        let wr = ((ax_w[a] * 100) + (ax_d[a] * 50)) / tot;
+        let kind = if a <= 4 { "OFFENSIVE" } else { "DEFENSIVE" };
+        println!(
+            "  {:<13}  {:<10}  {:>2} - {:>2} - {:>2}  {:>3}%  {:>+6}",
+            AI_AXIS_NAMES[a], kind, ax_w[a], ax_l[a], ax_d[a], wr, ax_vp[a] / tot as i64
+        );
+    }
+
+    println!("\n  6x6 COUNTER-MATRIX (Row Win% vs Col across 6 side-swapped matches per pair):");
+    println!("                 CTR   L-FLK R-FLK PNCR  DEF-D FLK-D");
+    for a in 1..NUM_AI_AXES {
+        print!("    {:<12}", AI_AXIS_NAMES[a]);
+        for b in 1..NUM_AI_AXES {
+            if a == b {
+                print!("  --- ");
+            } else {
+                let pct = (ax_mat_w[a][b] * 100) / ax_mat_n[a][b].max(1);
+                print!(" {:>3}% ", pct);
+            }
+        }
+        println!();
+    }
+
+    println!("\n  MAP x SIDE (BLUE/WEST vs RED/EAST) OPTIMAL MANEUVER PLAN (Score% / AvgVP):");
+    for m in 0..NUM_MAPS {
+        println!("\n  --- {} ---", map_labels[m]);
+        println!("    SIDE        CENTER        LEFT-FLANK    RIGHT-FLANK   PINCER        DEF-DEPTH     FLANK-DENY    -> BEST");
+        for side in 0..2usize {
+            let slbl = if side == 0 { "BLUE (WEST)" } else { "RED  (EAST)" };
+            let mut best_a = 1usize;
+            let mut best_k = i64::MIN;
+            let mut cells = Vec::new();
+            for a in 1..NUM_AI_AXES {
+                let n = ms_ax_n[m][side][a].max(1);
+                let wr = ((ms_ax_w[m][side][a] * 100) + (ms_ax_d[m][side][a] * 50)) / n;
+                let vp = ms_ax_vp[m][side][a] / n as i64;
+                let key = (wr as i64) * 10_000 + vp;
+                if key > best_k { best_k = key; best_a = a; }
+                cells.push(format!("{:>3}%({:>+4})", wr, vp));
+            }
+            println!(
+                "    {:<11} {:<13} {:<13} {:<13} {:<13} {:<13} {:<13} -> {}",
+                slbl, cells[0], cells[1], cells[2], cells[3], cells[4], cells[5], AI_AXIS_NAMES[best_a]
+            );
+        }
+        println!("    FACTION     CENTER        LEFT-FLANK    RIGHT-FLANK   PINCER        DEF-DEPTH     FLANK-DENY    -> BEST");
+        for f in 0..3usize {
+            let mut best_a = 1usize;
+            let mut best_k = i64::MIN;
+            let mut cells = Vec::new();
+            for a in 1..NUM_AI_AXES {
+                let n = mf_ax_n[m][f][a].max(1);
+                let wr = ((mf_ax_w[m][f][a] * 100) + (mf_ax_d[m][f][a] * 50)) / n;
+                let vp = mf_ax_vp[m][f][a] / n as i64;
+                let key = (wr as i64) * 10_000 + vp;
+                if key > best_k { best_k = key; best_a = a; }
+                cells.push(format!("{:>3}%({:>+4})", wr, vp));
+            }
+            println!(
+                "    {:<11} {:<13} {:<13} {:<13} {:<13} {:<13} {:<13} -> {}",
+                FACTION_META[f].code, cells[0], cells[1], cells[2], cells[3], cells[4], cells[5], AI_AXIS_NAMES[best_a]
+            );
+        }
+    }
+}
+
+fn run_diag_side() {
+    let regs = ArmyDeck::faction_regiments(FACTION_AEGIS);
+    // 1. Test 100% SYMMETRICAL FLAT BLANK ARENA (eliminates map geometry completely!)
+    let mut flat_bw = 0; let mut flat_rw = 0; let mut flat_d = 0;
+    let mut flat_bk = 0; let mut flat_rk = 0;
+    for seed_i in 0..12u32 {
+        let mut sess = GameSession::new_on_map(0x7700 + seed_i, 1, 0);
+        sess.init_custom_match_with_diff(0x7700 + seed_i, 1, 0, regs[0].clone(), regs[0].clone(), AI_DIFF_HARD);
+        sess.sim.emit_visual_events = false;
+        // Flatten terrain to 100% symmetric open meadow, remove buildings, equalize home/entry positions!
+        sess.state.tile_type.fill(TERRAIN_OPEN);
+        sess.state.tile_elev.fill(1);
+        sess.state.tile_bldg.fill(BLDG_NONE);
+        sess.state.b_active.fill(0);
+        sess.state.bldg_count = 0;
+        sess.state.terrain_ver += 1;
+        sess.state.blue_ai = 1;
+        sess.state.ai_strategy = [AI_STRAT_BALANCED, AI_STRAT_BALANCED];
+        sess.state.ai_axis = [AI_AXIS_CENTER, AI_AXIS_CENTER];
+        sess.enqueue_command(Command::launch_battle());
+        sess.step_live();
+        for _ in 0..2200 {
+            if sess.state.winner != -1 { break; }
+            sess.step_live();
+        }
+        flat_bk += sess.state.kills[0];
+        flat_rk += sess.state.kills[1];
+        if sess.state.score[0] > sess.state.score[1] + 60 { flat_bw += 1; }
+        else if sess.state.score[1] > sess.state.score[0] + 60 { flat_rw += 1; }
+        else { flat_d += 1; }
+    }
+    println!("=== 12 FLAT-OPEN MAP-0 SECTOR MIRRORS: Blue {}W - Red {}W - {}D | Total Kills B:{} vs R:{} ===",
+        flat_bw, flat_rw, flat_d, flat_bk, flat_rk);
+
+    // 2. Test 12 mirrors per Map across all 3 Factions (36 matches) printing exact Blue vs Red W/L + Kills!
+    for map_id in 0..NUM_MAPS {
+        let mut bw = 0; let mut rw = 0; let mut dr = 0;
+        let mut bk = 0; let mut rk = 0;
+        let mut bvp = 0i64; let mut rvp = 0i64;
+        for fac in 0..3u8 {
+            let fregs = ArmyDeck::faction_regiments(fac);
+            for k in 0..4u32 {
+                let mut sess = GameSession::new_on_map(0x8800 + (map_id as u32)*100 + (fac as u32)*10 + k, 1, map_id as i32);
+                sess.init_custom_match_with_diff(0x8800 + (map_id as u32)*100 + (fac as u32)*10 + k, 1, map_id as i32, fregs[0].clone(), fregs[0].clone(), AI_DIFF_HARD);
+                sess.sim.emit_visual_events = false;
+                sess.state.blue_ai = 1;
+                sess.state.ai_strategy = [AI_STRAT_BALANCED, AI_STRAT_BALANCED];
+                sess.state.ai_axis = [AI_AXIS_CENTER, AI_AXIS_CENTER];
+                sess.enqueue_command(Command::launch_battle());
+                sess.step_live();
+                for _ in 0..2200 {
+                    if sess.state.winner != -1 { break; }
+                    sess.step_live();
+                }
+                bk += sess.state.kills[0];
+                rk += sess.state.kills[1];
+                bvp += sess.state.score[0] as i64;
+                rvp += sess.state.score[1] as i64;
+                if sess.state.score[0] > sess.state.score[1] + 60 { bw += 1; }
+                else if sess.state.score[1] > sess.state.score[0] + 60 { rw += 1; }
+                else { dr += 1; }
+            }
+        }
+        println!("=== MAP {map_id} 12 MIRRORS (ALL 3 FAC): Blue {}W - Red {}W - {}D | AvgVP B:{} vs R:{} | Kills B:{} vs R:{} ===",
+            bw, rw, dr, bvp / 12, rvp / 12, bk, rk);
+    }
+}
+
 fn main() {
-    if std::env::args().any(|a| a == "--stage-c") {
-        run_economy_ap_avail_audit();
+    let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--diag-side") {
+        run_diag_side();
+        return;
+    }
+    let has_c = args.iter().any(|a| a == "--stage-c");
+    let has_a = args.iter().any(|a| a == "--stage-a");
+    let has_e = args.iter().any(|a| a == "--stage-e");
+    let has_d = args.iter().any(|a| a == "--stage-d");
+    if has_c || has_a || has_e || has_d {
+        if has_a { run_role_fitness_suite(); }
+        if has_c { run_economy_ap_avail_audit(); }
+        if has_e { run_tactical_proof_suite(); }
+        if has_d { run_grand_regiment_and_strategy_tournament(); }
         return;
     }
     run_role_fitness_suite();
     run_economy_ap_avail_audit();
-    if std::env::args().any(|a| a == "--stage-a") {
-        return;
-    }
+    run_tactical_proof_suite();
     run_tournament();
 }

@@ -791,6 +791,7 @@ impl Simulation {
             s.u_load_target[i] = -1;
             s.u_unload_bldg[i] = -1;
             s.u_fire_pos_active[i] = 0;
+            s.u_stealth_mode[i] = 0; // Explicit demolition springs ambush!
             s.u_order_flags[i] &= !FLAG_UNLOAD_AT_DEST;
             s.u_order_flags[i] |= FLAG_ATTACK_BLDG;
             if st != STATE_GARRISONED {
@@ -850,6 +851,9 @@ impl Simulation {
                     s.u_fire_pos_active[i] = 0;
                     s.u_stall_ticks[i] = 0;
                     s.u_order_flags[i] &= !(FLAG_ATTACK_BLDG | FLAG_UNLOAD_AT_DEST);
+                    if (cmd.flags & 1) != 0 {
+                        s.u_stealth_mode[i] = 0; // Attack-Move breaks Stealth Mode to engage!
+                    }
                     s.u_state[i] = if (cmd.flags & 1) != 0 { STATE_ATTACK_MOVE } else { STATE_MOVE };
                     if (cmd.flags & 2) != 0 { s.u_order_flags[i] |= FLAG_REVERSE; }
                     else { s.u_order_flags[i] &= !FLAG_REVERSE; }
@@ -875,6 +879,9 @@ impl Simulation {
                     s.u_fire_pos_active[i] = 0;
                     s.u_stall_ticks[i] = 0;
                     s.u_order_flags[i] &= !(FLAG_ATTACK_BLDG | FLAG_UNLOAD_AT_DEST);
+                    if (cmd.flags & 1) != 0 {
+                        s.u_stealth_mode[i] = 0; // Attack-Move breaks Stealth Mode to engage!
+                    }
                     s.u_state[i] = if (cmd.flags & 1) != 0 { STATE_ATTACK_MOVE } else { STATE_MOVE };
                     if (cmd.flags & 2) != 0 { s.u_order_flags[i] |= FLAG_REVERSE; }
                     else { s.u_order_flags[i] &= !FLAG_REVERSE; }
@@ -1089,6 +1096,7 @@ impl Simulation {
                     s.u_load_target[i] = -1;
                     s.u_unload_bldg[i] = -1;
                     s.u_fire_pos_active[i] = 0;
+                    s.u_stealth_mode[i] = 0; // Explicit attack breaks Stealth Mode to spring ambush!
                     s.u_order_flags[i] &= !(FLAG_ATTACK_BLDG | FLAG_UNLOAD_AT_DEST);
                     if s.u_state[i] != STATE_GARRISONED {
                         s.u_target_x[i] = s.u_x[tgt];
@@ -1462,6 +1470,53 @@ impl Simulation {
                     }
                 }
             }
+            CMD_TOGGLE_STEALTH => {
+                // Toggle or set Stealth Mode ([H]): hold fire silently, zero AoC/zone influence,
+                // ultra-close spotting distance (especially when hiding in buildings or woods!).
+                let mut valid_ids: Vec<usize> = Vec::with_capacity(cmd.unit_ids.len());
+                let mut any_unstealthed = false;
+                for &uid in &cmd.unit_ids {
+                    let i = uid as usize;
+                    if i >= MAX_UNITS || s.u_active[i] == 0 || s.u_team[i] != team { continue; }
+                    let st = s.u_state[i];
+                    if matches!(st, STATE_ROUTED | STATE_EMBARKED | STATE_JUMPING) { continue; }
+                    if UNIT_DEFS[s.u_type[i] as usize].is_air { continue; }
+                    if s.u_stealth_mode[i] == 0 {
+                        any_unstealthed = true;
+                    }
+                    valid_ids.push(i);
+                }
+                let target_on: u8 = match cmd.flags {
+                    1 => 1,
+                    2 => 0,
+                    _ => if any_unstealthed { 1 } else { 0 },
+                };
+                for (k_idx, i) in valid_ids.into_iter().enumerate() {
+                    if s.u_stealth_mode[i] == target_on { continue; }
+                    s.u_stealth_mode[i] = target_on;
+                    if target_on != 0 {
+                        s.u_target_unit[i] = -1;
+                        s.u_aim_timer[i] = 0;
+                        s.u_fire_pos_active[i] = 0;
+                        s.u_order_flags[i] &= !FLAG_ATTACK_BLDG;
+                        if s.u_state[i] == STATE_ATTACK_MOVE {
+                            s.u_state[i] = STATE_MOVE;
+                        }
+                    }
+                    if k_idx < 4 {
+                        self.push_event(
+                            VEV_FLOAT_TEXT,
+                            team,
+                            s.u_x[i] >> FP_SHIFT,
+                            (s.u_y[i] >> FP_SHIFT) - 12,
+                            0,
+                            0,
+                            0,
+                            if target_on != 0 { "STEALTH ON" } else { "STEALTH OFF" },
+                        );
+                    }
+                }
+            }
             CMD_FIRE_POS => {
                 let fx = cmd.x_fp.clamp(TILE_FP, WORLD_W_FP - TILE_FP);
                 let fy = cmd.y_fp.clamp(TILE_FP, WORLD_H_FP - TILE_FP);
@@ -1478,6 +1533,7 @@ impl Simulation {
                     s.u_fire_pos_x[i] = fx;
                     s.u_fire_pos_y[i] = fy;
                     s.u_fire_pos_active[i] = if want_smoke { 2 } else { 1 };
+                    s.u_stealth_mode[i] = 0; // Explicit Fire-Position breaks Stealth Mode!
                     s.u_target_unit[i] = -1;
                     s.u_target_bldg[i] = BLDG_NONE;
                     s.u_load_target[i] = -1;
@@ -2382,18 +2438,18 @@ impl Simulation {
                                     s.u_order_flags[ji] |= FLAG_OVERSEER_BUFF;
                                     s.u_stress[ji] = (s.u_stress[ji] - 10).max(0);
                                 }
-                                if def.is_supply && s.u_ammo[i] > 0 && d2 <= 105 * 105 {
+                                if def.is_supply && s.u_ammo[i] > 0 && d2 <= 115 * 115 {
                                     let jd = &UNIT_DEFS[s.u_type[ji] as usize];
                                     if !jd.is_supply {
                                         let mut used = 0i16;
-                                        if s.u_hp[ji] < s.u_max_hp[ji] { s.u_hp[ji] = (s.u_hp[ji] + 6).min(s.u_max_hp[ji]); used += 2; }
-                                        if s.u_ammo[ji] < jd.ammo { s.u_ammo[ji] = (s.u_ammo[ji] + 5).min(jd.ammo); used += 1; }
-                                        if s.u_energy[ji] < 1000 { s.u_energy[ji] = (s.u_energy[ji] + 75).min(1000); used += 1; }
-                                        if jd.era > 0 && s.u_era[ji] < jd.era && s.u_hp[ji] == s.u_max_hp[ji] && s.u_ammo[i] >= 30 && (tick & 31) == 0 {
+                                        if s.u_hp[ji] < s.u_max_hp[ji] { s.u_hp[ji] = (s.u_hp[ji] + 9).min(s.u_max_hp[ji]); used += 2; }
+                                        if s.u_ammo[ji] < jd.ammo { s.u_ammo[ji] = (s.u_ammo[ji] + 8).min(jd.ammo); used += 1; }
+                                        if s.u_energy[ji] < 1000 { s.u_energy[ji] = (s.u_energy[ji] + 90).min(1000); used += 1; }
+                                        if jd.era > 0 && s.u_era[ji] < jd.era && s.u_hp[ji] >= (s.u_max_hp[ji] * 9) / 10 && s.u_ammo[i] >= 25 && (tick & 15) == 0 {
                                             s.u_era[ji] += 1;
-                                            used += 25;
+                                            used += 20;
                                         }
-                                        s.u_stress[ji] = (s.u_stress[ji] - 28).max(0);
+                                        s.u_stress[ji] = (s.u_stress[ji] - 36).max(0);
                                         if used > 0 {
                                             s.u_ammo[i] = (s.u_ammo[i] - used).max(0);
                                             if (tick & 7) == 0 {
@@ -2458,12 +2514,16 @@ impl Simulation {
         let mut sead_cnt = [0usize; 2];
         let mut has_cb_sensor = [false; 2];
         let mut has_stat_gsr = [false; 2];
+        let mut has_air_radar = [false; 2];
 
         for a in 0..active_cnt {
             let u = self.active_units[a] as usize;
             if s.u_active[u] == 0 || s.u_state[u] == STATE_EMBARKED { continue; }
             let ut = (s.u_team[u] as usize) & 1;
             let def = &UNIT_DEFS[s.u_type[u] as usize];
+            if (def.traits & TRAIT_RADAR_AA) != 0 && s.u_radar_off[u] == 0 {
+                has_air_radar[ut] = true;
+            }
             let fac = &FACTIONS[s.team_faction_id(s.u_team[u]) as usize];
             let stories = Self::unit_garrison_stories(s, u);
             let mut optics = (def.optics * fac.optics_bonus_pct) / 100;
@@ -2545,20 +2605,52 @@ impl Simulation {
             if !seen {
                 let mut stealth10 = my_def.stealth10;
                 let in_air = my_def.is_air || s.u_state[i] == STATE_JUMPING;
+                let stealth_on = s.u_stealth_mode[i] != 0 && !in_air;
                 if !in_air {
-                    let conceal = if s.u_state[i] == STATE_GARRISONED { 30 } else { TERRAIN_PROPS[tile as usize].conceal_mul10 };
+                    let conceal = if s.u_state[i] == STATE_GARRISONED { 34 } else { TERRAIN_PROPS[tile as usize].conceal_mul10 };
                     stealth10 = (stealth10 * conceal) / 10;
                     // Law 7: `AFFINITY_WOODS` (+35% stealth inside forest/hedgerow!)
                     if my_def.terrain_affinity == AFFINITY_WOODS && in_woods {
                         stealth10 = (stealth10 * 135) / 100;
                     }
+                    if stealth_on {
+                        let in_cov = s.u_state[i] == STATE_GARRISONED
+                            || matches!(tile, TERRAIN_DENSE_COVER | TERRAIN_LIGHT_COVER | TERRAIN_RUIN | TERRAIN_WRECK);
+                        stealth10 = (stealth10 * if in_cov { 24 } else { 18 }) / 10;
+                    }
                     if Self::is_in_smoke(s, ux, uy) { stealth10 = (stealth10 * 45) / 10; }
                 }
                 if s.u_state[i] == STATE_PHASING { stealth10 *= 2; }
                 if s.u_sub_depth[i] > 0 { stealth10 *= 5; }
-                if s.u_noise_timer[i] > 0 { stealth10 = (stealth10 >> 1).max(8); }
-                else if s.u_vx[i] != 0 || s.u_vy[i] != 0 { stealth10 = ((stealth10 * 8) / 10).max(10); }
+                // WARNO Stationary `TRAIT_SNIPER` (`Exceptional+` stealth tier while stationary & silent!)
+                if !in_air
+                    && (my_def.traits & TRAIT_SNIPER) != 0
+                    && s.u_vx[i] == 0
+                    && s.u_vy[i] == 0
+                    && s.u_noise_timer[i] == 0
+                {
+                    stealth10 = (stealth10 * 135) / 100;
+                }
+                if s.u_noise_timer[i] > 0 {
+                    // Suppressed Sniper rifles degrade stealth less severely (68%) than unsuppressed guns (50%)!
+                    stealth10 = if (my_def.traits & TRAIT_SNIPER) != 0 {
+                        ((stealth10 * 68) / 100).max(10)
+                    } else {
+                        (stealth10 >> 1).max(8)
+                    };
+                } else if s.u_vx[i] != 0 || s.u_vy[i] != 0 {
+                    stealth10 = if stealth_on {
+                        ((stealth10 * 92) / 100).max(12)
+                    } else {
+                        ((stealth10 * 8) / 10).max(10)
+                    };
+                }
 
+                let min_spot_r = if stealth_on { 26 } else { 36 };
+                // Stealth air recon (OWL / NIGHTJAR, stealth10 >= 20) evades casual ground vision down to 195px,
+                // while active Radar AA / stationary GSR still lock them out to 340px!
+                let base_air_floor = if my_def.is_air && my_def.stealth10 >= 20 { 195 } else { 320 };
+                let max_air_floor = if has_air_radar[enemy_idx] || has_stat_gsr[enemy_idx] { 340 } else { base_air_floor };
                 let stealth_denom = (stealth10 * 10).max(10);
                 // Account for stationary GSR piercing woods concealment when computing spatial search radius!
                 let search_denom = if in_woods && has_stat_gsr[enemy_idx] {
@@ -2567,11 +2659,11 @@ impl Simulation {
                     stealth_denom
                 };
                 let mut max_spot_r = (max_team_opt[enemy_idx] * 22) / search_denom;
-                if in_air { max_spot_r = max_spot_r.max(320); }
+                if in_air { max_spot_r = max_spot_r.max(max_air_floor); }
                 if s.u_sub_depth[i] > 0 && has_stat_gsr[enemy_idx] {
                     max_spot_r = max_spot_r.max(120);
                 }
-                max_spot_r = max_spot_r.clamp(36, 480);
+                max_spot_r = max_spot_r.clamp(min_spot_r, 480);
                 let max_spot_sq = max_spot_r * max_spot_r;
                 let span = ((max_spot_r >> 7) + 1).min(3);
 
@@ -2606,8 +2698,11 @@ impl Simulation {
                                     stealth_denom
                                 };
                                 let mut spot_dist = self.obs_optics[oi] / eff_denom;
-                                if in_air { spot_dist = spot_dist.max(320); }
-                                spot_dist = spot_dist.clamp(36, 480);
+                                if in_air {
+                                    let obs_radar_air = ((obs_def.traits & TRAIT_RADAR_AA) != 0 && s.u_radar_off[oi] == 0) || obs_stat_gsr;
+                                    spot_dist = spot_dist.max(if obs_radar_air { 340 } else { base_air_floor });
+                                }
+                                spot_dist = spot_dist.clamp(min_spot_r, 480);
 
                                 if d2 <= spot_dist * spot_dist {
                                     let los_ok = if obs_stat_gsr && in_woods && d2 <= 220 * 220 {
@@ -2711,6 +2806,7 @@ impl Simulation {
                 s.u_unload_bldg[i] = -1;
                 s.u_fire_pos_active[i] = 0;
                 s.u_sub_depth[i] = 0;
+                s.u_stealth_mode[i] = 0;
                 s.u_order_flags[i] &= !(FLAG_ATTACK_BLDG | FLAG_UNLOAD_AT_DEST);
                 self.push_event(VEV_FLOAT_TEXT, team, s.u_x[i] >> FP_SHIFT, (s.u_y[i] >> FP_SHIFT) - 10, 0, 0, 0, "ROUTED!");
             } else if s.u_state[i] == STATE_ROUTED && s.u_stress[i] < 520 {
@@ -2887,6 +2983,7 @@ impl Simulation {
             if tgt == -1
                 && bldg_attack_target < 0
                 && s.u_fire_pos_active[i] == 0
+                && s.u_stealth_mode[i] == 0
                 && def.range_px > 0
                 && coh < 4
                 && s.u_sub_depth[i] == 0
@@ -3137,6 +3234,9 @@ impl Simulation {
                                 };
                                 t_spd = (t_spd * slope_pct) / 100;
                             }
+                        }
+                        if s.u_stealth_mode[i] != 0 && !def.is_air {
+                            t_spd = (t_spd * 72) / 100; // Silent cautious creep while in Stealth Mode!
                         }
                         let spd_fp = ((def.speed_fp * t_spd * COHESION_SPEED_PCT[coh]) / 10000).max(32);
                         // Prevent final-approach overshoot oscillation
@@ -3566,6 +3666,7 @@ impl Simulation {
 
     fn find_best_target(&self, s: &SimState, unit_id: usize, def: &UnitDef, my_team: u8, enemy_team: u8) -> i16 {
         if def.range_px <= 0
+            || s.u_stealth_mode[unit_id] != 0
             || ((def.traits & TRAIT_RADAR_AA) != 0 && s.u_radar_off[unit_id] != 0)
             || s.u_sub_depth[unit_id] > 0
         {
@@ -3782,7 +3883,15 @@ impl Simulation {
             base_supp = (base_supp * 120) / 100;
         }
 
-        // Law 6 (`TRAIT_SNIPER`): +65% damage vs enemy Command Units (`is_command`) & Overseers (`TRAIT_OVERSEER`)!
+        // Law 6 (`TRAIT_SNIPER`): +65% damage vs enemy Command Units (`is_command`) & Overseers (`TRAIT_OVERSEER`),
+        // PLUS WARNO Stationary Sniper first-shot ambush bonus (+25% dmg & +12% acc when stationary & silent)!
+        let stationary_sniper_ambush = (def.traits & TRAIT_SNIPER) != 0
+            && s.u_vx[src] == 0
+            && s.u_vy[src] == 0
+            && s.u_noise_timer[src] == 0;
+        if stationary_sniper_ambush {
+            base_dmg = (base_dmg * 125) / 100;
+        }
         if (def.traits & TRAIT_SNIPER) != 0
             && (tgt_def.is_command || (tgt_def.traits & TRAIT_OVERSEER) != 0)
         {
@@ -3816,6 +3925,9 @@ impl Simulation {
         let stories = Self::unit_garrison_stories(s, src);
         let eff_max_r = Self::unit_effective_range_px(s, src, 1).max(1);
         let mut acc = def.base_acc + VET_ACC_ADD[eff_vet] + BLDG_ACC_ADD[stories] + (s.u_successive[src] as i32) * 3;
+        if stationary_sniper_ambush {
+            acc += 12;
+        }
         let ratio100 = (dist_px * 100) / eff_max_r;
         if ratio100 <= 20 { acc += 40; } else if ratio100 <= 45 { acc += 22; } else if ratio100 <= 70 { acc += 10; }
         // Law 6 (`TRAIT_STABILIZED`): 0% moving accuracy penalty vs -25% unstabilized!
@@ -4296,7 +4408,7 @@ impl Simulation {
                 && s.u_state[tgt] != STATE_JUMPING
                 && !matches!(fam, DMG_THERMOBARIC | DMG_NEURO_TOXIN)
             {
-                let cov_pct = if garrison_b >= 0 { 45 } else { TERRAIN_PROPS[tile as usize].inf_dmg_pct };
+                let cov_pct = if garrison_b >= 0 { 40 } else { TERRAIN_PROPS[tile as usize].inf_dmg_pct };
                 dmg = ((dmg * cov_pct) / 100).max(1);
             }
             if garrison_b >= 0 && matches!(fam, DMG_THERMOBARIC | DMG_NEURO_TOXIN) {
@@ -4628,11 +4740,16 @@ impl Simulation {
             return (0, false);
         }
         let st = s.u_state[i];
-        if st == STATE_ROUTED || st == STATE_EMBARKED {
+        if st == STATE_ROUTED || st == STATE_EMBARKED || s.u_stealth_mode[i] != 0 {
             return (0, false);
         }
         let ut = s.u_type[i];
         let def = &UNIT_DEFS[(ut as usize).min(NUM_UNIT_TYPES - 1)];
+        // WARNO Recon Doctrine: Recon units (`TAB_REC`) NEVER push frontline AoC / zone influence
+        // so scouts can infiltrate buildings & treelines completely unseen!
+        if def.tab == TAB_REC {
+            return (0, false);
+        }
         let base = match ut {
             UTYPE_WALKER => 55,
             UTYPE_IFV => 34,
@@ -4860,7 +4977,7 @@ impl Simulation {
             if s.u_active[i] == 0 { continue; }
             let team = (s.u_team[i] as usize) & 1;
             let def = &UNIT_DEFS[s.u_type[i] as usize];
-            if s.u_state[i] == STATE_ROUTED || s.u_state[i] == STATE_EMBARKED {
+            if s.u_state[i] == STATE_ROUTED || s.u_state[i] == STATE_EMBARKED || s.u_stealth_mode[i] != 0 || def.tab == TAB_REC {
                 continue;
             }
             let ux = s.u_x[i] >> FP_SHIFT;
@@ -4973,26 +5090,9 @@ impl Simulation {
                     s.sec_contested[k] = 1;
                 }
                 (false, false) => {
-                    // No CV inside: sticky ownership holds UNLESS an overwhelming enemy force occupies/surrounds it
-                    // -> neutralizes back to 0 (still strictly requires a friendly Command Unit to claim ownership!).
+                    // Strict Command-Unit Rule: an area is NEVER contested or neutralized without a
+                    // Command Unit inside the zone — sticky ownership holds untouched!
                     s.sec_contested[k] = 0;
-                    if s.sec_owner[k] == 0 && eff_r >= eff_b * 2 + 45 && eff_r >= 60 {
-                        s.sec_contested[k] = 1;
-                        let step = (10 + (eff_r - eff_b) / 14).clamp(10, 28);
-                        s.sec_cap[k] = (s.sec_cap[k] - step).max(0);
-                        if s.sec_cap[k] <= 0 {
-                            s.sec_owner[k] = -1;
-                            self.push_event(VEV_FLOAT_TEXT, 1, sx, sy - 14, 0, 0, 0, "ZONE NEUTRALIZED!");
-                        }
-                    } else if s.sec_owner[k] == 1 && eff_b >= eff_r * 2 + 45 && eff_b >= 60 {
-                        s.sec_contested[k] = 1;
-                        let step = (10 + (eff_b - eff_r) / 14).clamp(10, 28);
-                        s.sec_cap[k] = (s.sec_cap[k] + step).min(0);
-                        if s.sec_cap[k] >= 0 {
-                            s.sec_owner[k] = -1;
-                            self.push_event(VEV_FLOAT_TEXT, 0, sx, sy - 14, 0, 0, 0, "ZONE NEUTRALIZED!");
-                        }
-                    }
                 }
             }
 

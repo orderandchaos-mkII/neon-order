@@ -316,6 +316,7 @@ pub struct UiLayout {
     // Live Squad Control Group pills & context action pills along bottom-left of viewport
     pub group_pills: [Rect; 10],
     pub btn_platoon_wave: Rect,
+    pub btn_stealth_toggle: Rect,
     pub btn_radar_toggle: Rect,
     pub btn_fire_pos: Rect,
     pub btn_fire_smoke: Rect,
@@ -715,6 +716,7 @@ impl UiLayout {
 
         let group_pills = [Rect::new(0, 0, 0, 0); 10];
         let btn_platoon_wave = Rect::new(0, 0, 0, 0);
+        let btn_stealth_toggle = Rect::new(0, 0, 0, 0);
         let btn_radar_toggle = Rect::new(0, 0, 0, 0);
         let btn_fire_pos = Rect::new(0, 0, 0, 0);
         let btn_fire_smoke = Rect::new(0, 0, 0, 0);
@@ -849,7 +851,7 @@ impl UiLayout {
             btn_music, btn_mute, btn_keys, btn_video, btn_save, btn_load, btn_menu,
             inspector_rect, deck_rect, deck_btns, tab_btns, callin_card_rects, callin_card_cnt,
             btn_formation, controls_rect, minimap_rect,
-            group_pills, btn_platoon_wave, btn_radar_toggle, btn_fire_pos, btn_fire_smoke,
+            group_pills, btn_platoon_wave, btn_stealth_toggle, btn_radar_toggle, btn_fire_pos, btn_fire_smoke,
             btn_launch_battle, launch_card, launch_map_tabs, launch_modes,
             launch_btn_armory, launch_btn_video, launch_btn_keys,
             launch_blue_panel, launch_red_panel,
@@ -3655,11 +3657,8 @@ impl PixelRenderer {
                 let sx = sec.x_tiles * TILE_PX + 8;
                 let sy = sec.y_tiles * TILE_PX + 8;
                 let vis_ok = !self.fog_of_war || s.sec_owner[k] == 0 || self.world_fog_vis(sx, sy) > 0;
-                // Only show Blue-vs-Red AoC split inside contested or actively fought-over Control Zones!
-                // Uncontested owned zones render cleanly solid Blue or solid Red; empty neutral zones stay subtle slate.
-                let show_split = vis_ok
-                    && (s.sec_contested[k] != 0
-                        || (s.sec_owner[k] == -1 && (s.sec_force_blue[k] > 0 || s.sec_force_red[k] > 0)));
+                // Only show Blue-vs-Red AoC split strictly inside CONTESTED Control Zones (requires a Command Unit in zone!).
+                let show_split = vis_ok && s.sec_contested[k] != 0;
                 let (tcol, ta) = if !vis_ok {
                     (0x64748b, 10u32)
                 } else if show_split {
@@ -4680,6 +4679,19 @@ impl PixelRenderer {
                 if (s.u_order_flags[i] & FLAG_LEADER_AURA) != 0 { self.fill_rect(bx + bw + 2, by, 2, 2, 0xfacc15); }
                 if (s.u_order_flags[i] & FLAG_JAMMED) != 0 { self.fill_rect(bx - 4, by, 2, 2, 0xf472b6); }
 
+                // Stealth Mode (`[H]`) overhead indicator on friendly units (hidden / hold-fire / 0 AoC!)
+                if s.u_stealth_mode[i] != 0 && (team == 0 || is_sel) {
+                    let slbl = "STL";
+                    let sw = (slbl.len() as i32) * 6 + 4;
+                    let sx_p = ux - sw / 2;
+                    let sy_p = by - 20;
+                    if sy_p >= lay.map_y0 + 2 {
+                        self.fill_rect_alpha(sx_p, sy_p, sw, 9, 0x160d2e, 215);
+                        self.stroke_rect(sx_p, sy_p, sw, 9, 0xa78bfa);
+                        draw_text_centered(&mut self.fb, fw, fh, ux, sy_p + 1, slbl, 0xc4b5fd, 1);
+                    }
+                }
+
                 // Radar AA active/muted overhead badge ([R] SEAD counterplay!)
                 if (def.traits & TRAIT_RADAR_AA) != 0 && (team == 0 || is_sel) {
                     let rdr_off = s.u_radar_off[i] != 0 || (s.u_order_flags[i] & FLAG_RADAR_OFF) != 0;
@@ -5440,8 +5452,7 @@ impl PixelRenderer {
         let mut zone_is_split = [false; NUM_SECTORS];
         let mut any_split = false;
         for k in 0..NUM_SECTORS {
-            let split = s.sec_contested[k] != 0
-                || (s.sec_owner[k] == -1 && (s.sec_force_blue[k] > 0 || s.sec_force_red[k] > 0));
+            let split = s.sec_contested[k] != 0;
             zone_is_split[k] = split;
             any_split |= split;
         }
@@ -5676,7 +5687,13 @@ impl PixelRenderer {
         };
         let moving = (s.u_vx[i].abs() + s.u_vy[i].abs()) >= 48;
         let firing = s.u_noise_timer[i] > (def.noise_ticks - 8).max(1) || s.u_aim_timer[i] > 0;
-        let ghost = if s.u_state[i] == STATE_PHASING { if (tick & 2) != 0 { 185 } else { 115 } } else { 255 };
+        let ghost = if s.u_state[i] == STATE_PHASING {
+            if (tick & 2) != 0 { 185 } else { 115 }
+        } else if s.u_stealth_mode[i] != 0 {
+            168
+        } else {
+            255
+        };
         let u_zoom = zoom * atlas.unit_sheet(ut).render_scale;
 
         let cur_tx = ((wx_f as i32) / TILE_PX).clamp(0, MAP_W as i32 - 1) as usize;
@@ -6879,14 +6896,23 @@ impl PixelRenderer {
             px += pw + 4;
         }
 
-        // Context-sensitive WARNO Command Strip pills for Radar AA ([R]) & Indirect Artillery ([B] / [SH+B])!
+        // Context-sensitive WARNO Command Strip pills for Stealth Mode ([H]), Radar AA ([R]) & Artillery ([B])!
+        let mut stealth_total = 0usize;
+        let mut stealth_on = 0usize;
         let mut radar_total = 0usize;
         let mut radar_on = 0usize;
         let mut has_arty = false;
         let mut arty_firing = false;
         for &u in selected {
             if u < MAX_UNITS && s.u_active[u] != 0 && s.u_team[u] == 0 {
-                let tr = UNIT_DEFS[s.u_type[u] as usize].traits;
+                let udef = &UNIT_DEFS[s.u_type[u] as usize];
+                if !udef.is_air {
+                    stealth_total += 1;
+                    if s.u_stealth_mode[u] != 0 {
+                        stealth_on += 1;
+                    }
+                }
+                let tr = udef.traits;
                 if (tr & TRAIT_RADAR_AA) != 0 {
                     radar_total += 1;
                     if s.u_radar_off[u] == 0 && (s.u_order_flags[u] & FLAG_RADAR_OFF) == 0 {
@@ -6901,9 +6927,27 @@ impl PixelRenderer {
                 }
             }
         }
+        self.layout.btn_stealth_toggle = Rect::new(0, 0, 0, 0);
         self.layout.btn_radar_toggle = Rect::new(0, 0, 0, 0);
         self.layout.btn_fire_pos = Rect::new(0, 0, 0, 0);
         self.layout.btn_fire_smoke = Rect::new(0, 0, 0, 0);
+
+        if stealth_total > 0 {
+            let is_on = stealth_on > 0;
+            let lbl = if is_on { "[H] STEALTH: ON" } else { "[H] STEALTH: OFF" };
+            let pw = (lbl.len() as i32) * 6 + 12;
+            if px + pw < fw as i32 - 8 {
+                let r = Rect::new(px, py, pw, 17);
+                self.layout.btn_stealth_toggle = r;
+                let hov = r.contains(self.mouse_fb_x, self.mouse_fb_y);
+                let col = if is_on { 0xc4b5fd } else { 0x94a3b8 };
+                let bg = if is_on { 0x241242 } else { 0x111827 };
+                self.fill_rect_alpha(r.x, r.y, r.w, r.h, if hov { 0x311859 } else { bg }, 235);
+                self.stroke_rect(r.x, r.y, r.w, r.h, if is_on { 0xa78bfa } else { 0x475569 });
+                draw_text_centered(&mut self.fb, fw, fh, r.x + r.w / 2, r.y + 5, lbl, col, 1);
+                px += pw + 4;
+            }
+        }
 
         if radar_total > 0 {
             let is_on = radar_on > 0;
@@ -7362,7 +7406,7 @@ impl PixelRenderer {
         draw_text_centered(&mut self.fb, fw, fh, 109, 10, mb, mc, 1);
 
         let next_inc_s = ((INCOME_PULSE_TICKS - (s.tick % INCOME_PULSE_TICKS)) + 19) / 20;
-        let req_str = format!("REQ:{} (+30/{}S)", s.req[0], next_inc_s);
+        let req_str = format!("REQ:{} (+{}/{}S)", s.req[0], INCOME_PULSE_REQ, next_inc_s);
         draw_text(&mut self.fb, fw, fh, 138, 10, &req_str, 0xfacc15, 1);
         let mut cx = 138 + (req_str.len() as i32) * 6 + 8;
 
@@ -7646,8 +7690,10 @@ impl PixelRenderer {
                     };
                     draw_text(&mut self.fb, fw, fh, ir.x + 7, ir.y + 42, &clip(l3), 0xfacc15, 1);
 
-                    // Context special line: Radar AA toggle, Indirect Artillery Fire Pos, or Terrain Affinity + Traits!
-                    if (def.traits & TRAIT_RADAR_AA) != 0 {
+                    // Context special line: Stealth Mode, Radar AA toggle, Indirect Artillery Fire Pos, or Terrain Affinity!
+                    if s.u_stealth_mode[id] != 0 {
+                        draw_text(&mut self.fb, fw, fh, ir.x + 7, ir.y + 55, &clip("[H] STEALTH: HIDDEN (0 AOC)".to_string()), 0xc4b5fd, 1);
+                    } else if (def.traits & TRAIT_RADAR_AA) != 0 {
                         let rdr_off = s.u_radar_off[id] != 0 || (s.u_order_flags[id] & FLAG_RADAR_OFF) != 0;
                         let (rtxt, rcol) = if rdr_off {
                             ("[R] RADAR: OFF (SEAD SAFE)", 0xf59e0b)
@@ -7886,8 +7932,7 @@ impl PixelRenderer {
                         || (tx + 1 < MAP_W && s.tile_zone[idx + 1] != z)
                         || (ty > 0 && s.tile_zone[idx - MAP_W] != z)
                         || (ty + 1 < MAP_H && s.tile_zone[idx + MAP_W] != z);
-                    let is_split = s.sec_contested[zk] != 0
-                        || (s.sec_owner[zk] == -1 && (s.sec_force_blue[zk] > 0 || s.sec_force_red[zk] > 0));
+                    let is_split = s.sec_contested[zk] != 0;
                     if is_split {
                         let a00 = s.aoc_val[aoc_r0 + ax0] as f32;
                         let a10 = s.aoc_val[aoc_r0 + ax1] as f32;
@@ -8237,6 +8282,7 @@ impl PixelRenderer {
         yr += 14;
         for (k, d) in [
             ("F1-F7/ALT1-8", "SWITCH WARNO TAB / CALL-IN CARD"),
+            ("H",            "TOGGLE STEALTH (HIDE / 0 AOC / HOLD)"),
             ("R / SH+R",     "TOGGLE RADAR AA (SEAD) / RAIN FX"),
             ("B / SH+B",     "ARTY FIRE POS HE / SMOKE (ALT+RMB)"),
             ("G / J / P",    "SMOKE / JETPACK VAULT / PHASE BLINK"),

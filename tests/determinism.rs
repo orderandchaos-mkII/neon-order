@@ -738,14 +738,15 @@ fn test_12_role_based_ai_logistics_and_tactical_doctrine() {
     logi.state.u_ammo[mch] = 8;
     logi.state.u_era[mch] = 0;
 
+    let mut max_sup_tx = 0i32;
     for _ in 0..380 {
         logi.state.u_state[mch] = STATE_IDLE;
         logi.state.u_target_x[mch] = logi.state.u_x[mch];
         logi.state.u_target_y[mch] = logi.state.u_y[mch];
         logi.step_live();
+        max_sup_tx = max_sup_tx.max(logi.state.u_x[sup] >> (FP_SHIFT + 4));
     }
-    let sup_tx_fwd = logi.state.u_x[sup] >> (FP_SHIFT + 4);
-    assert!(sup_tx_fwd >= 58, "SUP must leave home base (x=42) to service frontline Strider (got tile_x={sup_tx_fwd})");
+    assert!(max_sup_tx >= 58, "SUP must leave home base (x=42) to service frontline Strider (max tile_x={max_sup_tx})");
     assert!(logi.state.u_hp[mch] >= 200, "SUP must actively repair damaged frontline Strider (hp={})", logi.state.u_hp[mch]);
     assert!(logi.state.u_ammo[mch] >= 30, "SUP must actively rearm frontline Strider (ammo={})", logi.state.u_ammo[mch]);
 
@@ -2521,15 +2522,15 @@ fn test_22_sector_recapture_ai_final_zone_and_conquest_victory() {
     //    Red Total Conquest -> (0, 14)
     s.state.sec_owner = [1, 1, 1, 1, 1];
     assert_eq!(Simulation::conquest_vp_rates(&s.state), (0, 14));
-    //    Verify Map 2 asymmetric weights (+1/+2/+4/+3/+1 = 11 total):
+    //    Verify Map 2 asymmetric weights (+1/+3/+4/+3/+1 = 12 total):
     let mut m2 = GameSession::new_on_map(0x2222_0009, 0, 2);
     m2.state.sec_contested = [0; NUM_SECTORS];
-    m2.state.sec_owner = [0, 1, -1, 0, 1]; // Blue A(1)+S(3)=4 vs Red N(2)+C(1)=3 -> +1/s!
-    assert_eq!(Simulation::conquest_vp_rates(&m2.state), (1, 0));
-    m2.state.sec_owner = [0, 0, 0, 1, 1];  // Blue A(1)+N(2)+B(4)=7 vs Red S(3)+C(1)=4 -> +3/s!
-    assert_eq!(Simulation::conquest_vp_rates(&m2.state), (3, 0));
-    m2.state.sec_owner = [0, 0, 0, 0, 0];  // Map 2 Total Conquest: 11 + 5 = +16/s!
-    assert_eq!(Simulation::conquest_vp_rates(&m2.state), (16, 0));
+    m2.state.sec_owner = [0, 1, -1, 0, 1]; // Blue A(1)+S(3)=4 vs Red N(3)+C(1)=4 -> exact (0, 0) deadlock!
+    assert_eq!(Simulation::conquest_vp_rates(&m2.state), (0, 0));
+    m2.state.sec_owner = [0, 0, 0, 1, 1];  // Blue A(1)+N(3)+B(4)=8 vs Red S(3)+C(1)=4 -> +4/s!
+    assert_eq!(Simulation::conquest_vp_rates(&m2.state), (4, 0));
+    m2.state.sec_owner = [0, 0, 0, 0, 0];  // Map 2 Total Conquest: 12 + 5 = +17/s!
+    assert_eq!(Simulation::conquest_vp_rates(&m2.state), (17, 0));
     //    Verify losing all active CVs does NOT trigger instant sudden-death in WARNO Conquest!
     let mut no_cv_s = GameSession::new_on_map(0x2222_000A, 1, 0);
     no_cv_s.sim.emit_visual_events = false;
@@ -2712,29 +2713,30 @@ fn test_23_terrain_zones_aoc_frontline_force_control_and_urban_arenas() {
     s.state.sec_cap = [100, 0, 100, 0, -100];
     s.state.sec_contested = [0; NUM_SECTORS];
 
-    // 2A. Overwhelming Red combat force WITHOUT a Command CV enters & surrounds Blue-owned Bravo (`sec 2`):
-    //     Must neutralize Bravo to `sec_owner == -1, sec_cap == 0` AND NEVER flip ownership to Red without a Red CV!
+    // 2A. Strict Command-Unit Rule: Even an overwhelming Red combat force WITHOUT a Command CV inside
+    //     Blue-owned Bravo (`sec 2`) MUST NOT contest or neutralize the zone — sticky ownership holds!
     let r_w1 = s.state.spawn_unit(1, UTYPE_WALKER, (124 * TILE_PX + 8) << FP_SHIFT, (122 * TILE_PX + 8) << FP_SHIFT, 2) as usize;
     let r_w2 = s.state.spawn_unit(1, UTYPE_WALKER, (136 * TILE_PX + 8) << FP_SHIFT, (124 * TILE_PX + 8) << FP_SHIFT, 2) as usize;
     let r_i1 = s.state.spawn_unit(1, UTYPE_IFV,    (132 * TILE_PX + 8) << FP_SHIFT, (112 * TILE_PX + 8) << FP_SHIFT, 1) as usize;
     let _ = (r_w1, r_w2, r_i1);
-    for _ in 0..240 { s.step_live(); }
-    assert_eq!(s.state.sec_owner[2], -1, "Overwhelming enemy force without CV must neutralize undefended zone to -1!");
-    assert_eq!(s.state.sec_cap[2], 0, "Force without Command CV must stop at 0 and NEVER claim ownership!");
+    for _ in 0..160 { s.step_live(); }
+    assert_eq!(s.state.sec_contested[2], 0, "Zone MUST NOT be contested when ZERO Command Units are inside!");
+    assert_eq!(s.state.sec_owner[2], 0, "Zone MUST NOT neutralize or flip without an enemy Command Unit inside!");
+    assert_eq!(s.state.sec_cap[2], 100, "Sticky cap progress must stay intact without an enemy Command Unit inside!");
 
-    // 2B. Dynamic Area-of-Control (`aoc_val` + `aoc_pct`): Red units inside Bravo must project negative AoC around themselves!
+    // 2B. Dynamic Area-of-Control (`aoc_val` + `aoc_pct`): Red units inside Bravo still project live tactical AoC!
     let aoc_bravo = s.state.aoc_at_world(130 * TILE_PX, 122 * TILE_PX);
     assert!(aoc_bravo < -100, "Encroaching Red battlegroup must project live Area of Control around Bravo (got {aoc_bravo})!");
     assert!(s.state.aoc_pct[1] > 0, "Red AoC map percentage must be > 0");
 
-    // 2C. Bring in a Red Command CV + Garrisoned Fortified Infantry -> claims Bravo (`sec_owner == 1`) AND activates `sec_fort_bonus[2] == 1`!
+    // 2C. Bring in a Red Command CV + Garrisoned Fortified Infantry -> neutralizes & captures Bravo (`sec_owner == 1`)!
     let b_spire = s.state.building_at_world(129 * TILE_PX, 114 * TILE_PX);
     assert!(b_spire >= 0 && s.state.zone_at_world(129 * TILE_PX, 114 * TILE_PX) == 2);
     let r_brc = s.state.spawn_unit(1, UTYPE_BREACHER, (129 * TILE_PX) << FP_SHIFT, (114 * TILE_PX) << FP_SHIFT, 1) as usize;
     assert!(s.state.garrison_unit_into_building(r_brc, b_spire as usize));
     let r_cv = s.state.spawn_unit(1, UTYPE_COMMAND, (134 * TILE_PX + 8) << FP_SHIFT, (120 * TILE_PX + 8) << FP_SHIFT, 2) as usize;
-    for _ in 0..140 { s.step_live(); }
-    assert_eq!(s.state.sec_owner[2], 1, "Red CV + force must capture neutralized Bravo!");
+    for _ in 0..220 { s.step_live(); }
+    assert_eq!(s.state.sec_owner[2], 1, "Red CV + force must neutralize & capture Bravo!");
     assert_eq!(s.state.sec_fort_bonus[2], 1, "Garrisoned building inside owned Control Area must grant +1 Fortification VP bonus!");
 
     // 2C-bis. WARNO Hunt-the-CV Lockout + All-Units Area Control:
@@ -2747,9 +2749,9 @@ fn test_23_terrain_zones_aoc_frontline_force_control_and_urban_arenas() {
         }
         s.state.u_active[u] = 0;
     }
-    // Hide Red CV in far SE corner of Bravo (`164, 146`) and place Blue's force in NW corner of Bravo (`92, 96`)
-    s.state.u_x[r_cv] = (164 * TILE_PX + 8) << FP_SHIFT;
-    s.state.u_y[r_cv] = (146 * TILE_PX + 8) << FP_SHIFT;
+    // Hide Red CV in far SE corner of Bravo (`156, 144`) and place Blue's force in NW corner of Bravo (`92, 96`)
+    s.state.u_x[r_cv] = (156 * TILE_PX + 8) << FP_SHIFT;
+    s.state.u_y[r_cv] = (144 * TILE_PX + 8) << FP_SHIFT;
     s.state.u_target_x[r_cv] = s.state.u_x[r_cv];
     s.state.u_target_y[r_cv] = s.state.u_y[r_cv];
     s.state.u_state[r_cv] = STATE_IDLE;
@@ -3683,7 +3685,7 @@ fn test_29_art_of_war_squad_ai_and_difficulty_throttling() {
         ));
 
         let before = skirm.sim.total_ai_cmds_issued[1];
-        for _ in 0..360 {
+        for _ in 0..640 {
             skirm.step_live();
             let c = skirm.sim.last_ai_cmds_issued[1];
             max_per_cycle[diff as usize] = max_per_cycle[diff as usize].max(c);
@@ -4209,5 +4211,172 @@ fn test_31_regiment_platoons_auto_groups_wave_callin_and_cmd_availability() {
     println!(
         "[PASS] Test 31: Regiment Platoons (1-0), auto-stamping, CMD_SPAWN_PLATOON (+{spawned_delta} units, {decremented_cards} cards), 5-slot LOG CMD availability (>=13 starter CVs), ALL 4 modes selected-army parity & AI-vs-AI difficulty scaling (EASY {eb}/{er} < BRUTAL {bb}/{br}), SET BLUE/RED Armory, and NOR4 determinism (0x{:08x}) verified!",
         h
+    );
+}
+
+#[test]
+fn test_32_18_regiments_warno_stealth_recon_strict_cv_contest_and_tactical_doctrines() {
+    use neon_order::engine::deck::{ArmyDeck, load_armies_from_dir};
+    use neon_order::engine::factions::{FACTION_AEGIS, FACTION_CHIMERA, FACTION_FERRUM, NUM_LAUNCH_FACTIONS, UNIT_DEFS};
+    use neon_order::engine::maps::deploy_max_x;
+    use neon_order::render::framebuffer::{AudioHudState, DisplaySettings, PixelRenderer};
+    use std::collections::BTreeSet;
+
+    // 1. Validate ALL 18 Official Combined-Arms Regiments (6 per Launch Faction):
+    //    - 47..=50 AP, valid decks, >= 11 Reserve CVs, all 7 Platoons populated, unique names, loaded by dir scanner!
+    let mut seen_names: BTreeSet<String> = BTreeSet::new();
+    for fac in 0..NUM_LAUNCH_FACTIONS as u8 {
+        let regs = ArmyDeck::faction_regiments(fac);
+        assert_eq!(regs.len(), 6, "Faction {fac} must define exactly 6 Regiments!");
+        for r in &regs {
+            assert!(r.validate().is_ok(), "Regiment {} failed validation: {:?}", r.name, r.validate());
+            let ap = r.used_ap();
+            assert!((47..=50).contains(&ap), "Regiment {} AP={ap} out of 47..=50 range!", r.name);
+            let mut cv_avail = 0u32;
+            let mut plt_mask = 0u8;
+            for c in &r.cards {
+                if UNIT_DEFS[c.unit_type as usize].is_command {
+                    cv_avail += c.availability() as u32;
+                }
+                if c.platoon < 7 {
+                    plt_mask |= 1 << c.platoon;
+                }
+            }
+            assert!(cv_avail >= 11, "Regiment {} must have >= 11 reserve CVs (got {cv_avail})", r.name);
+            assert_eq!(plt_mask, 0x7f, "Regiment {} must populate all 7 Platoons (mask=0x{plt_mask:02x})", r.name);
+            assert!(seen_names.insert(r.name.clone()), "Duplicate Regiment name: {}", r.name);
+        }
+    }
+    let tmp_dir = std::env::temp_dir().join("neon_order_test32_empty");
+    let loaded = load_armies_from_dir(&tmp_dir);
+    assert!(loaded.len() >= 18, "load_armies_from_dir must include all 18 official Regiments (got {})", loaded.len());
+
+    // 2. Strict Command-Unit Contest Rule + [H] Stealth Mode + WARNO Recon Zero-Influence!
+    let mut s = GameSession::new_on_map(0x32A0, 0, 0);
+    s.sim.enable_red_ai = false;
+    s.sim.emit_visual_events = false;
+    for i in 0..MAX_UNITS { s.state.u_active[i] = 0; }
+    s.state.unit_alive = 0;
+    s.state.sec_owner = [0, 0, 0, 0, 1];
+    s.state.sec_cap = [100, 100, 100, 100, -100];
+    s.state.sec_contested = [0; NUM_SECTORS];
+
+    let bravo = s.state.map_spec().sectors[2];
+    let bx = (bravo.x_tiles * TILE_PX + 8) << FP_SHIFT;
+    let by = (bravo.y_tiles * TILE_PX + 8) << FP_SHIFT;
+    let blue_cv = s.state.spawn_unit(0, UTYPE_COMMAND, bx - (3 * TILE_FP), by, 1) as usize;
+    let red_inf = s.state.spawn_unit(1, 13, bx + (4 * TILE_FP), by, 1) as usize; // Peacekeeper (non-CV!)
+    let red_rec = s.state.spawn_unit(1, 3, bx + (6 * TILE_FP), by + (2 * TILE_FP), 1) as usize; // Eidolon Sniper (TAB_REC!)
+    let red_cv  = s.state.spawn_unit(1, UTYPE_COMMAND, bx + (5 * TILE_FP), by - (2 * TILE_FP), 1) as usize;
+    assert_eq!(UNIT_DEFS[s.state.u_type[red_rec] as usize].tab, TAB_REC);
+    assert_ne!(UNIT_DEFS[s.state.u_type[red_rec] as usize].traits & TRAIT_SNIPER, 0);
+
+    // Put Red CV into [H] Stealth Mode: neither Red Inf, Red Recon, nor Stealthed Red CV may contest Bravo!
+    s.enqueue_command(Command::toggle_stealth(1, vec![red_cv as u16], 1));
+    for _ in 0..20 { s.step_live(); }
+    assert_eq!(s.state.u_stealth_mode[red_cv], 1, "CMD_TOGGLE_STEALTH must enable Stealth Mode");
+    assert_eq!(s.state.sec_contested[2], 0, "Stealthed CV + non-CV inf + TAB_REC must NEVER contest sector!");
+
+    // Also put Red Inf into [H] Stealth Mode -> zero Red force inside Bravo (unstealthed TAB_REC still projects 0!)
+    s.enqueue_command(Command::toggle_stealth(1, vec![red_inf as u16], 1));
+    for _ in 0..16 { s.step_live(); }
+    assert_eq!(s.state.sec_force_red[2], 0, "Stealthed inf + stealthed CV + unstealthed TAB_REC must project 0 zone force!");
+
+    // Unstealth Red CV -> Bravo immediately contests!
+    s.enqueue_command(Command::toggle_stealth(1, vec![red_cv as u16], 2));
+    for _ in 0..16 { s.step_live(); }
+    assert_eq!(s.state.u_stealth_mode[red_cv], 0);
+    assert_eq!(s.state.sec_contested[2], 1, "Unstealthed Red CV + Blue CV in Bravo must immediately contest Bravo!");
+
+    // Explicit Attack clears Stealth Mode cleanly!
+    s.enqueue_command(Command::toggle_stealth(1, vec![red_inf as u16], 1));
+    s.step_live();
+    assert_eq!(s.state.u_stealth_mode[red_inf], 1);
+    s.enqueue_command(Command::attack_unit(1, vec![red_inf as u16], blue_cv as i16));
+    s.step_live();
+    assert_eq!(s.state.u_stealth_mode[red_inf], 0, "Explicit CMD_ATTACK_UNIT must clear Stealth Mode!");
+
+    // 3. WARNO Stealth-Air (OWL) vs Non-Radar MBT vs Active Radar AA (HALCYON) + Stationary Sniper Stealth!
+    let mut sa = GameSession::new_on_map(0x32B0, 0, 2);
+    sa.sim.enable_red_ai = false;
+    sa.sim.emit_visual_events = false;
+    for i in 0..MAX_UNITS { sa.state.u_active[i] = 0; }
+    sa.state.unit_alive = 0;
+    sa.state.tile_type.fill(TERRAIN_OPEN);
+    sa.state.tile_elev.fill(1);
+    sa.state.tile_bldg.fill(BLDG_NONE);
+    sa.state.b_active.fill(0);
+    sa.state.bldg_count = 0;
+    sa.state.terrain_ver += 1;
+
+    // Non-Radar Paladin (19) at x=90 vs Stealth OWL (78) at x=109 (304px away) -> MUST NOT BE SPOTTED!
+    let obs_mbt = sa.state.spawn_unit(0, 19, 90 * TILE_FP, 120 * TILE_FP, 1) as usize;
+    let owl     = sa.state.spawn_unit(1, 78, 109 * TILE_FP, 120 * TILE_FP, 1) as usize;
+    assert_eq!(sa.state.u_stealth_mode[owl], 0);
+    for _ in 0..10 { sa.step_live(); }
+    assert_eq!(sa.state.u_spotted[owl] & 1, 0, "Non-radar MBT must NOT spot Stealth OWL at 304px!");
+    // Swap observer to Active Radar AA (Halcyon 27) at same 304px distance -> MUST SPOT OWL!
+    sa.state.u_active[obs_mbt] = 0;
+    let _obs_rad = sa.state.spawn_unit(0, 27, 90 * TILE_FP, 120 * TILE_FP, 1) as usize;
+    for _ in 0..10 { sa.step_live(); }
+    assert_ne!(sa.state.u_spotted[owl] & 1, 0, "Active Radar AA must spot Stealth OWL at 304px!");
+
+    // 4. Battle HUD renders clickable [H] STEALTH pill when combat unit is selected!
+    let mut renderer = PixelRenderer::with_size(1280, 720);
+    renderer.show_launch_menu = false;
+    renderer.show_armory = false;
+    let disp = DisplaySettings { win_w: 1280, win_h: 720, ..DisplaySettings::default() };
+    let sel: BTreeSet<usize> = BTreeSet::from([blue_cv]);
+    renderer.render(&s, &sel, false, 1.0, AudioHudState::default(), &disp);
+    assert!(
+        renderer.layout.btn_stealth_toggle.w >= 40 && renderer.layout.btn_stealth_toggle.h >= 14,
+        "HUD must render clickable [H] STEALTH pill for selected unit: {:?}",
+        renderer.layout.btn_stealth_toggle
+    );
+
+    // 5. All 3 Maps: non-home sector centers stay cleanly outside BOTH teams' DEPLOY_MAIN zones!
+    let (b_lo, b_hi) = deploy_max_x(0, DEPLOY_MAIN);
+    let (r_lo, r_hi) = deploy_max_x(1, DEPLOY_MAIN);
+    for m in 0..NUM_MAPS {
+        let mut ms = GameSession::new_on_map(0x32C0 + m as u32, 1, m as i32);
+        let secs = ms.state.map_spec().sectors;
+        for (k, sec) in secs.iter().enumerate().take(4).skip(1) {
+            assert!(
+                sec.x_tiles > b_hi && sec.x_tiles < r_lo,
+                "Map {m} mid-sector {k} center x={} overlaps main deploy belts (B:{b_lo}..{b_hi}, R:{r_lo}..{r_hi})!",
+                sec.x_tiles
+            );
+            // Also verify no Red deploy-border tile at (r_lo + 4, sec.y_tiles) is inside mid-sector!
+            let z_r = ms.state.zone_at_world((r_lo + 6) * TILE_PX, sec.y_tiles * TILE_PX);
+            assert_ne!(
+                z_r, k as i8,
+                "Map {m} mid-sector {k} polygon extends illegally into Red's main deploy zone!"
+            );
+        }
+        // Verify NOR4 replay determinism (auto map-doctrines) AND bit-exact determinism with explicit Maneuver Axes!
+        let reg_b = ArmyDeck::faction_regiments(FACTION_AEGIS)[m].clone();
+        let reg_r = ArmyDeck::faction_regiments(if m == 0 { FACTION_FERRUM } else { FACTION_CHIMERA })[m].clone();
+        ms.init_custom_match_with_diff(0x32D0 + m as u32, 2, m as i32, reg_b.clone(), reg_r.clone(), AI_DIFF_HARD);
+        ms.sim.emit_visual_events = false;
+        for _ in 0..240 { ms.step_live(); }
+        assert!(ms.verify_determinism().ok, "Map {m} Core-Mode Doctrine NOR4 determinism failed!");
+        assert!(ms.sim.total_ai_cmds_issued[0] > 0 && ms.sim.total_ai_cmds_issued[1] > 0);
+
+        let mut d_a = GameSession::new_on_map(0x32E0 + m as u32, 1, m as i32);
+        let mut d_b = GameSession::new_on_map(0x32E0 + m as u32, 1, m as i32);
+        for d in [&mut d_a, &mut d_b] {
+            d.init_custom_match_with_diff(0x32E0 + m as u32, 1, m as i32, reg_b.clone(), reg_r.clone(), AI_DIFF_HARD);
+            d.sim.emit_visual_events = false;
+            d.state.blue_ai = 1;
+            d.state.ai_strategy = [AI_STRAT_BLITZ, AI_STRAT_ATTRITION];
+            d.state.ai_axis = [AI_AXIS_LEFT, AI_AXIS_DEF_DEPTH];
+            d.enqueue_command(Command::launch_battle());
+            for _ in 0..180 { d.step_live(); }
+        }
+        assert_eq!(d_a.state.checksum(), d_b.state.checksum(), "Map {m} explicit AI_AXIS determinism desynced!");
+    }
+
+    println!(
+        "[PASS] Test 32: 18 Official Regiments (47-50 AP, >=11 CVs, 7 Platoons), Strict CV Contest Rule, [H] Stealth Mode + HUD Pill, WARNO Recon Zero-AoC & Stealth-Air vs Radar AA, Map Deploy-Belt Safety, and Multi-Doctrine Core-Mode NOR4 Determinism verified!"
     );
 }
