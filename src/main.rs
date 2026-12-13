@@ -757,13 +757,23 @@ impl App {
     fn new() -> Self {
         let audio = SoundEngine::new(true);
         println!("NEON ORDER Audio Engine: {}", audio.backend_label);
+        let renderer = PixelRenderer::new();
+        let mut session = GameSession::new_on_map(0x51a7_c0de, 1, 0);
+        session.init_custom_match_with_diff(
+            0x51a7_c0de,
+            1,
+            0,
+            renderer.armory.launch_deck_for(0),
+            renderer.armory.launch_deck_for(1),
+            renderer.selected_ai_diff,
+        );
         Self {
             window: None,
             surface: None,
             surf_w: 0,
             surf_h: 0,
-            session: GameSession::new_on_map(0x51a7_c0de, 0, 0),
-            renderer: PixelRenderer::new(),
+            session,
+            renderer,
             display: DisplaySettings::default(),
             audio,
             selected: BTreeSet::new(),
@@ -1078,9 +1088,14 @@ impl App {
         }
         let msg = self.renderer.apply_armory_action(action);
         match action {
-            ArmoryAction::PickerAddCard | ArmoryAction::LaunchWithDeck => self.audio.play_ui(SfxId::UiSpawn),
+            ArmoryAction::PickerAddCard | ArmoryAction::LaunchWithDeck | ArmoryAction::LaunchWithRedDeck => {
+                self.audio.play_ui(SfxId::UiSpawn);
+            }
             ArmoryAction::DeleteArmy | ArmoryAction::RemoveDeckCard(_) => self.audio.play_ui(SfxId::UiAlert),
             _ => self.audio.play_ui(SfxId::UiSelect),
+        }
+        if matches!(action, ArmoryAction::LaunchWithDeck | ArmoryAction::LaunchWithRedDeck | ArmoryAction::BackToMenu) {
+            self.sync_launch_preview(false);
         }
         if !self.renderer.show_armory
             && let Some(m) = msg
@@ -1220,14 +1235,24 @@ impl App {
         }
     }
 
-    fn select_preview_map(&mut self, map_id: i32) {
-        self.renderer.selected_map_id = map_id.rem_euclid(NUM_MAPS as i32);
-        self.session.init_new_match_on_map(0x51a7_c0de, 1, self.renderer.selected_map_id);
+    fn sync_launch_preview(&mut self, reset_cam: bool) {
+        let map_id = self.renderer.selected_map_id;
+        let ai_diff = self.renderer.selected_ai_diff;
+        let blue_deck = self.renderer.armory.launch_deck_for(0);
+        let red_deck = self.renderer.armory.launch_deck_for(1);
+        self.session.init_custom_match_with_diff(0x51a7_c0de, 1, map_id, blue_deck, red_deck, ai_diff);
         self.renderer.clear_cosmetics();
         self.renderer.fog_of_war = false; // Show full map cleanly in launch menu preview
-        let fit = self.renderer.fit_overview_zoom();
-        self.renderer.set_zoom_instant(fit);
-        self.renderer.center_camera_on_world(WORLD_W_PX / 2, WORLD_H_PX / 2);
+        if reset_cam {
+            let fit = self.renderer.fit_overview_zoom();
+            self.renderer.set_zoom_instant(fit);
+            self.renderer.center_camera_on_world(WORLD_W_PX / 2, WORLD_H_PX / 2);
+        }
+    }
+
+    fn select_preview_map(&mut self, map_id: i32) {
+        self.renderer.selected_map_id = map_id.rem_euclid(NUM_MAPS as i32);
+        self.sync_launch_preview(true);
         self.audio.play_ui(SfxId::UiSelect);
     }
 
@@ -1449,8 +1474,7 @@ impl App {
         // 2. Launch Overlay
         if self.renderer.show_launch_menu {
             if lay.launch_btn_armory.contains(fx, fy) {
-                self.renderer.armory.refresh_from_disk();
-                self.renderer.armory.select_faction(self.renderer.armory.blue_faction);
+                self.renderer.armory.open_for_launch_team(0);
                 self.renderer.show_armory = true;
                 self.renderer.show_launch_menu = false;
                 self.audio.play_ui(SfxId::UiSelect);
@@ -1472,27 +1496,29 @@ impl App {
                     return true;
                 }
             }
-            // Blue & Red Faction + Saved Army Selectors
+            // Blue & Red Faction + Saved Army Selectors (sync preview immediately!)
             for (fi, r) in lay.launch_blue_fac_btns.iter().enumerate() {
                 if r.contains(fx, fy) {
                     self.renderer.armory.set_launch_faction(0, fi as u8);
+                    self.sync_launch_preview(false);
                     self.audio.play_ui(SfxId::UiSelect);
                     return true;
                 }
             }
             if lay.launch_blue_army_prev.contains(fx, fy) {
                 self.renderer.armory.cycle_launch_army(0, -1);
+                self.sync_launch_preview(false);
                 self.audio.play_ui(SfxId::UiSelect);
                 return true;
             }
             if lay.launch_blue_army_next.contains(fx, fy) {
                 self.renderer.armory.cycle_launch_army(0, 1);
+                self.sync_launch_preview(false);
                 self.audio.play_ui(SfxId::UiSelect);
                 return true;
             }
             if lay.launch_blue_army_box.contains(fx, fy) {
-                self.renderer.armory.refresh_from_disk();
-                self.renderer.armory.select_faction(self.renderer.armory.blue_faction);
+                self.renderer.armory.open_for_launch_team(0);
                 self.renderer.show_armory = true;
                 self.renderer.show_launch_menu = false;
                 self.audio.play_ui(SfxId::UiSelect);
@@ -1501,17 +1527,27 @@ impl App {
             for (fi, r) in lay.launch_red_fac_btns.iter().enumerate() {
                 if r.contains(fx, fy) {
                     self.renderer.armory.set_launch_faction(1, fi as u8);
+                    self.sync_launch_preview(false);
                     self.audio.play_ui(SfxId::UiSelect);
                     return true;
                 }
             }
             if lay.launch_red_army_prev.contains(fx, fy) {
                 self.renderer.armory.cycle_launch_army(1, -1);
+                self.sync_launch_preview(false);
                 self.audio.play_ui(SfxId::UiSelect);
                 return true;
             }
             if lay.launch_red_army_next.contains(fx, fy) {
                 self.renderer.armory.cycle_launch_army(1, 1);
+                self.sync_launch_preview(false);
+                self.audio.play_ui(SfxId::UiSelect);
+                return true;
+            }
+            if lay.launch_red_army_box.contains(fx, fy) {
+                self.renderer.armory.open_for_launch_team(1);
+                self.renderer.show_armory = true;
+                self.renderer.show_launch_menu = false;
                 self.audio.play_ui(SfxId::UiSelect);
                 return true;
             }
@@ -1605,7 +1641,12 @@ impl App {
         if lay.btn_rollback.contains(fx, fy) {
             let cur = self.session.state.tick;
             if cur >= 25 {
-                let rb = self.session.inject_late_command_and_rollback(cur - 20, Command::spawn(0, UTYPE_JETPACK, (WORLD_W_PX / 2) << FP_SHIFT, (WORLD_H_PX / 2) << FP_SHIFT));
+                let rb_ut = if self.session.state.deck_card_cnt[0] > 0 {
+                    self.session.state.deck_unit[0][0]
+                } else {
+                    UTYPE_JETPACK
+                };
+                let rb = self.session.inject_late_command_and_rollback(cur - 20, Command::spawn(0, rb_ut, (WORLD_W_PX / 2) << FP_SHIFT, (WORLD_H_PX / 2) << FP_SHIFT));
                 self.audio.play_ui(SfxId::UiAlert);
                 self.renderer.toast(format!("GGPO ROLLBACK {}T IN {:.0}US!", rb.rolled_back, rb.micros), 180);
             }
@@ -2312,8 +2353,7 @@ impl ApplicationHandler for App {
                         if self.renderer.show_launch_menu {
                             match code {
                                 KeyCode::KeyA => {
-                                    self.renderer.armory.refresh_from_disk();
-                                    self.renderer.armory.select_faction(self.renderer.armory.blue_faction);
+                                    self.renderer.armory.open_for_launch_team(0);
                                     self.renderer.show_armory = true;
                                     self.renderer.show_launch_menu = false;
                                     self.audio.play_ui(SfxId::UiSelect);

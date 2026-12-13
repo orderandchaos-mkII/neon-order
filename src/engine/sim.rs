@@ -1823,42 +1823,96 @@ impl Simulation {
                 for side in 0..2u8 {
                     let t_idx = side as usize;
                     let card_cnt = (s.deck_card_cnt[t_idx].max(0) as usize).min(MAX_DECK_CARDS);
-                    for _ in 0..per_side {
-                        let (ut, vet) = if card_cnt > 0 {
-                            let slot = s.rand_int(card_cnt as i32) as usize;
+                    // Build deterministic availability-weighted draw table directly from this side's selected ArmyDeck!
+                    // Keep CMD & Supply cards at realistic low Regiment ratios (weight 1) so combat arms dominate.
+                    let mut weighted_slots: Vec<usize> = Vec::with_capacity(160);
+                    for slot in 0..card_cnt {
+                        let ut = s.deck_unit[t_idx][slot];
+                        if (ut as usize) >= NUM_UNIT_TYPES {
+                            continue;
+                        }
+                        let d = &UNIT_DEFS[ut as usize];
+                        let avail = (s.deck_max[t_idx][slot].max(1) as usize).min(12);
+                        let w = if d.is_command || d.is_supply { 1 } else { avail };
+                        for _ in 0..w {
+                            weighted_slots.push(slot);
+                        }
+                    }
+
+                    let mut spawned_side = 0usize;
+                    let max_attempts = per_side * 2;
+                    for _ in 0..max_attempts {
+                        if spawned_side >= per_side || s.unit_alive >= (MAX_UNITS as i32) - 4 {
+                            break;
+                        }
+                        let (ut, vet, trn_opt, plt) = if !weighted_slots.is_empty() {
+                            let slot = weighted_slots[s.rand_int(weighted_slots.len() as i32) as usize];
                             let base_ut = s.deck_unit[t_idx][slot];
                             let trn = s.deck_trn[t_idx][slot];
-                            let pick_ut = if trn != NO_TRANSPORT
+                            let trn_valid = if trn != NO_TRANSPORT
                                 && (trn as usize) < NUM_UNIT_TYPES
-                                && s.rand_int(4) == 0
+                                && UNIT_DEFS[trn as usize].transport_cap > 0
+                                && spawned_side + 2 <= per_side
+                                && s.unit_alive + 2 < (MAX_UNITS as i32) - 2
                             {
-                                trn
-                            } else if (base_ut as usize) < NUM_UNIT_TYPES {
-                                base_ut
+                                Some(trn)
                             } else {
-                                legacy_types[0]
+                                None
                             };
-                            (pick_ut, s.deck_vet[t_idx][slot].min(3))
+                            (
+                                base_ut,
+                                s.deck_vet[t_idx][slot].min(3),
+                                trn_valid,
+                                s.deck_platoon[t_idx][slot],
+                            )
                         } else {
                             (
                                 legacy_types[s.rand_int(legacy_types.len() as i32) as usize],
                                 s.rand_int(3) as u8,
+                                None,
+                                NO_PLATOON,
                             )
                         };
+                        let lead_ut = trn_opt.unwrap_or(ut);
                         let tx = if side == 0 { 6 + s.rand_int(26) } else { (MAP_W as i32) - 32 + s.rand_int(26) } as usize;
                         let ty = (6 + s.rand_int((MAP_H as i32) - 12)) as usize;
                         let tt = s.tile_type[ty * MAP_W + tx];
-                        if TERRAIN_PROPS[tt as usize].blocks_veh && UNIT_DEFS[ut as usize].move_class != MOVE_AIR_DRONE {
+                        if TERRAIN_PROPS[tt as usize].blocks_veh && UNIT_DEFS[lead_ut as usize].move_class != MOVE_AIR_DRONE {
                             continue;
                         }
-                        let uid = s.spawn_unit(side, ut, ((tx as i32) * TILE_PX + 8) << FP_SHIFT, ((ty as i32) * TILE_PX + 8) << FP_SHIFT, vet);
-                        if uid >= 0 {
-                            let u = uid as usize;
-                            let lane = 1 + s.rand_int(3) as usize;
-                            let sec = &sectors[lane];
-                            s.u_target_x[u] = ((sec.x_tiles + s.rand_int(11) - 5) * TILE_PX) << FP_SHIFT;
-                            s.u_target_y[u] = ((sec.y_tiles + s.rand_int(11) - 5) * TILE_PX) << FP_SHIFT;
-                            s.u_state[u] = STATE_ATTACK_MOVE;
+                        let sx_fp = ((tx as i32) * TILE_PX + 8) << FP_SHIFT;
+                        let sy_fp = ((ty as i32) * TILE_PX + 8) << FP_SHIFT;
+                        let lane = 1 + s.rand_int(3) as usize;
+                        let sec = &sectors[lane];
+                        let tgt_x = ((sec.x_tiles + s.rand_int(11) - 5) * TILE_PX) << FP_SHIFT;
+                        let tgt_y = ((sec.y_tiles + s.rand_int(11) - 5) * TILE_PX) << FP_SHIFT;
+
+                        if let Some(trn_ut) = trn_opt {
+                            let tid = s.spawn_unit(side, trn_ut, sx_fp, sy_fp, vet);
+                            let pid = s.spawn_unit(side, ut, sx_fp, sy_fp, vet);
+                            if tid >= 0 && pid >= 0 {
+                                s.u_platoon[tid as usize] = plt;
+                                s.u_platoon[pid as usize] = plt;
+                                s.embark_unit(pid as usize, tid as usize);
+                                let tu = tid as usize;
+                                s.u_target_x[tu] = tgt_x;
+                                s.u_target_y[tu] = tgt_y;
+                                s.u_state[tu] = STATE_ATTACK_MOVE;
+                                spawned_side += 2;
+                            } else {
+                                if tid >= 0 { s.u_active[tid as usize] = 0; s.unit_alive -= 1; }
+                                if pid >= 0 { s.u_active[pid as usize] = 0; s.unit_alive -= 1; }
+                            }
+                        } else {
+                            let uid = s.spawn_unit(side, ut, sx_fp, sy_fp, vet);
+                            if uid >= 0 {
+                                let u = uid as usize;
+                                s.u_platoon[u] = plt;
+                                s.u_target_x[u] = tgt_x;
+                                s.u_target_y[u] = tgt_y;
+                                s.u_state[u] = STATE_ATTACK_MOVE;
+                                spawned_side += 1;
+                            }
                         }
                     }
                 }

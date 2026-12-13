@@ -1207,8 +1207,13 @@ impl SimState {
         };
 
         // 1. Two Command Units (Home CV right inside Home sector + Forward Assault CV!)
+        let fac_cmd_fallback = match self.team_faction_id(team) {
+            FACTION_FERRUM => 31u8,
+            FACTION_CHIMERA => 62u8,
+            _ => UTYPE_COMMAND,
+        };
         let cmd1_slot = find_slot(self, None, &|d, _| d.is_command);
-        let cmd1_ut = cmd1_slot.map(|s| self.deck_unit[t_idx][s]).unwrap_or(UTYPE_COMMAND);
+        let cmd1_ut = cmd1_slot.map(|s| self.deck_unit[t_idx][s]).unwrap_or(fac_cmd_fallback);
         let cmd1_vet = cmd1_slot.map(|s| self.deck_vet[t_idx][s].max(1)).unwrap_or(2);
         let id = self.spawn_unit(team, cmd1_ut, home_sec.x_tiles * t, home_sec.y_tiles * t, cmd1_vet);
         stamp_platoon(self, id, cmd1_slot);

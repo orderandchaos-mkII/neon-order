@@ -381,6 +381,7 @@ pub struct ArmoryLayout {
     pub btn_view_platoons: Rect,
     pub valid_badge_rect: Rect,
     pub btn_launch_deck: Rect,
+    pub btn_launch_red: Rect,
 
     pub matrix_rect: Rect,
     pub tab_hdr_rects: [Rect; NUM_TABS],
@@ -459,8 +460,9 @@ impl ArmoryLayout {
         let army_name_box = Rect::new(rx_after_next - army_box_w, 6, army_box_w, 24);
         let btn_army_prev = Rect::new(army_name_box.x - 4 - 22, 6, 22, 24);
 
-        // Row 2: AP progress bar, [BY TAB | PLATOONS] toggle & validation
-        let btn_launch_deck = Rect::new(w - 156, 38, 148, 24);
+        // Row 2: AP progress bar, [BY TAB | PLATOONS] toggle & validation + [SET BLUE | SET RED]
+        let btn_launch_deck = Rect::new(w - 156, 38, 72, 24);
+        let btn_launch_red = Rect::new(w - 80, 38, 72, 24);
         let valid_badge_rect = Rect::new(btn_launch_deck.x - 126, 38, 120, 24);
         let btn_view_platoons = Rect::new(valid_badge_rect.x - 84, 38, 78, 24);
         let btn_view_tabs = Rect::new(btn_view_platoons.x - 66, 38, 62, 24);
@@ -610,7 +612,7 @@ impl ArmoryLayout {
         Self {
             header_rect, btn_back, fac_tabs, exp_tabs,
             btn_army_prev, army_name_box, btn_army_next, btn_new, btn_save, btn_clone, btn_del,
-            ap_bar_rect, btn_view_tabs, btn_view_platoons, valid_badge_rect, btn_launch_deck,
+            ap_bar_rect, btn_view_tabs, btn_view_platoons, valid_badge_rect, btn_launch_deck, btn_launch_red,
             matrix_rect, tab_hdr_rects, slot_rects,
             plt_add_tab_btns, btn_plt_page, plt_hdr_rects, plt_form_btns, plt_card_rects,
             sidebar_rect, turntable_rect, sidebar_vet_btns, sidebar_plt_btns, sidebar_trn_btns, btn_remove_card, btn_dup_card,
@@ -907,6 +909,7 @@ pub enum ArmoryAction {
     CyclePlatoonFormation(u8),
     SetSelectedPlatoon(u8),
     LaunchWithDeck,
+    LaunchWithRedDeck,
 }
 
 #[derive(Clone, Debug)]
@@ -1042,6 +1045,27 @@ impl ArmoryUiState {
         } else {
             self.red_army_idx = ((self.red_army_idx as isize + delta).rem_euclid(cnt)) as usize;
         }
+    }
+
+    pub fn open_for_launch_team(&mut self, team: u8) {
+        self.preview_expansion = None;
+        self.picker_tab = None;
+        let (fac, rel_idx) = if team == 0 {
+            (self.blue_faction, self.blue_army_idx)
+        } else {
+            (self.red_faction, self.red_army_idx)
+        };
+        let list = self.armies_for_faction(fac);
+        if let Some(&global_idx) = list.get(rel_idx % list.len().max(1))
+            && let Some(d) = self.saved_armies.get(global_idx)
+        {
+            self.active_army_idx = global_idx;
+            self.active_deck = d.clone();
+            self.selected_card_idx = if self.active_deck.cards.is_empty() { None } else { Some(0) };
+            self.inspected_unit = self.active_deck.cards.first().map(|c| c.unit_type).unwrap_or(UTYPE_WALKER);
+            return;
+        }
+        self.select_faction(fac);
     }
 
     pub fn select_faction(&mut self, fac: u8) {
@@ -7343,7 +7367,14 @@ impl PixelRenderer {
         let mut cx = 138 + (req_str.len() as i32) * 6 + 8;
 
         let (b_rate, r_rate) = Simulation::conquest_vp_rates(s);
-        let b_str = format!("B:{}/{}", s.score[0], CONQUEST_WIN_VP);
+        let fac_tag = |fid: u8| -> &'static str {
+            match fid {
+                FACTION_FERRUM => "FER",
+                FACTION_CHIMERA => "CHM",
+                _ => "AEG",
+            }
+        };
+        let b_str = format!("B[{}]:{}/{}", fac_tag(s.team_faction_id(0)), s.score[0], CONQUEST_WIN_VP);
         draw_text(&mut self.fb, fw, fh, cx, 10, &b_str, 0x38bdf8, 1);
         cx += (b_str.len() as i32) * 6;
         if b_rate > 0 {
@@ -7382,7 +7413,7 @@ impl PixelRenderer {
         }
         cx += (NUM_SECTORS as i32) * 23 + 4;
 
-        let r_str = format!("R:{}/{}", s.score[1], CONQUEST_WIN_VP);
+        let r_str = format!("R[{}]:{}/{}", fac_tag(s.team_faction_id(1)), s.score[1], CONQUEST_WIN_VP);
         draw_text(&mut self.fb, fw, fh, cx, 10, &r_str, 0xf87171, 1);
         cx += (r_str.len() as i32) * 6;
         if r_rate > 0 {
@@ -7405,8 +7436,8 @@ impl PixelRenderer {
             draw_text(&mut self.fb, fw, fh, cx + 2, 10, &eta_str, eta_col, 1);
             cx += (eta_str.len() as i32) * 6 + 2;
         }
-        // Compact AI Commander Difficulty pill in live Human-vs-AI Skirmish / Replay!
-        if fw >= 1120 && s.blue_ai == 0 {
+        // Compact AI Commander Difficulty pill in ALL live modes (Human-vs-AI & AI-vs-AI)!
+        if fw >= 1120 {
             let d_idx = (s.ai_difficulty.clamp(0, (NUM_AI_DIFFS - 1) as i32)) as usize;
             let (d_lbl, d_col) = match d_idx as u8 {
                 AI_DIFF_EASY => ("AI:ESY", 0x4ade80),
@@ -7547,10 +7578,19 @@ impl PixelRenderer {
                 format!("SPD INF:{}% WHL:{}% MCH:{}%", mtp.speed_inf_pct, mtp.speed_whl_pct, mtp.speed_wlk_pct)
             };
             draw_text(&mut self.fb, fw, fh, ir.x + 7, ir.y + 18, &clip(spd_txt), 0x38bdf8, 1);
-            draw_text(&mut self.fb, fw, fh, ir.x + 7, ir.y + 32, &clip(format!("FORCE: {}", blue_meta.name)), blue_meta.primary_rgb, 1);
-            draw_text(&mut self.fb, fw, fh, ir.x + 7, ir.y + 45, &clip(format!("DECK: {}", session.blue_deck.name)), 0xdce6f2, 1);
-            draw_text(&mut self.fb, fw, fh, ir.x + 7, ir.y + 58, &clip("F1-F7:TABS | R:RADAR | B:ARTY".to_string()), 0x94a3b8, 1);
-            draw_text(&mut self.fb, fw, fh, ir.x + 7, ir.y + 72, &clip("1-0:GRPS | RMB-DRAG:FORM".to_string()), 0x7c8ea6, 1);
+            if s.blue_ai == 1 {
+                let red_fac = s.team_faction_id(1) as usize;
+                let red_meta = &FACTION_META[red_fac % FACTION_META.len()];
+                draw_text(&mut self.fb, fw, fh, ir.x + 7, ir.y + 32, &clip(format!("B:{} ({})", blue_meta.code, session.blue_deck.name)), blue_meta.primary_rgb, 1);
+                draw_text(&mut self.fb, fw, fh, ir.x + 7, ir.y + 45, &clip(format!("R:{} ({})", red_meta.code, session.red_deck.name)), red_meta.primary_rgb, 1);
+                draw_text(&mut self.fb, fw, fh, ir.x + 7, ir.y + 58, &clip(format!("AI VS AI [{}] | F:FOG", AI_DIFF_NAMES[(s.ai_difficulty as usize).min(NUM_AI_DIFFS - 1)])), 0xfacc15, 1);
+                draw_text(&mut self.fb, fw, fh, ir.x + 7, ir.y + 72, &clip("WASD/WHEEL:CAM | MENU:SWAP".to_string()), 0x7c8ea6, 1);
+            } else {
+                draw_text(&mut self.fb, fw, fh, ir.x + 7, ir.y + 32, &clip(format!("FORCE: {}", blue_meta.name)), blue_meta.primary_rgb, 1);
+                draw_text(&mut self.fb, fw, fh, ir.x + 7, ir.y + 45, &clip(format!("DECK: {}", session.blue_deck.name)), 0xdce6f2, 1);
+                draw_text(&mut self.fb, fw, fh, ir.x + 7, ir.y + 58, &clip("F1-F7:TABS | R:RADAR | B:ARTY".to_string()), 0x94a3b8, 1);
+                draw_text(&mut self.fb, fw, fh, ir.x + 7, ir.y + 72, &clip("1-0:GRPS | RMB-DRAG:FORM".to_string()), 0x7c8ea6, 1);
+            }
         } else if selected.len() == 1 {
             let id = *selected.iter().next().unwrap();
             if s.u_active[id] != 0 {
@@ -7945,8 +7985,8 @@ impl PixelRenderer {
         let blue_fac_id = self.armory.blue_faction;
         let red_fac_id = self.armory.red_faction;
         let sides = [
-            (0u8, "BLUE FORCE (PLAYER)", 0x38bdf8, blue_fac_id, &blue_deck, lay.launch_blue_panel, lay.launch_blue_fac_btns, lay.launch_blue_army_prev, lay.launch_blue_army_box, lay.launch_blue_army_next),
-            (1u8, "RED FORCE (ENEMY AI)", 0xf87171, red_fac_id, &red_deck, lay.launch_red_panel, lay.launch_red_fac_btns, lay.launch_red_army_prev, lay.launch_red_army_box, lay.launch_red_army_next),
+            (0u8, "BLUE FORCE (PLAYER / AI 1)", 0x38bdf8, blue_fac_id, &blue_deck, lay.launch_blue_panel, lay.launch_blue_fac_btns, lay.launch_blue_army_prev, lay.launch_blue_army_box, lay.launch_blue_army_next),
+            (1u8, "RED FORCE (ENEMY AI / AI 2)", 0xf87171, red_fac_id, &red_deck, lay.launch_red_panel, lay.launch_red_fac_btns, lay.launch_red_army_prev, lay.launch_red_army_box, lay.launch_red_army_next),
         ];
         for &(_team, header, team_col, fac_id, deck, panel, fbtns, prev_r, box_r, next_r) in &sides {
             let meta = &FACTION_META[(fac_id as usize) % NUM_LAUNCH_FACTIONS];
@@ -8063,8 +8103,6 @@ impl PixelRenderer {
         if !compact {
             draw_text(&mut self.fb, fw, fh, card.x + 16, lay.launch_modes[0].y - 11, "4. LAUNCH OPERATION (USES SELECTED MAP, ARMIES & AI DIFFICULTY):", 0xfacc15, 1);
         }
-        let b_code = FACTION_META[(blue_fac_id as usize) % NUM_LAUNCH_FACTIONS].code;
-        let r_code = FACTION_META[(red_fac_id as usize) % NUM_LAUNCH_FACTIONS].code;
         let d_name = AI_DIFF_NAMES[(self.selected_ai_diff as usize) % NUM_AI_DIFFS];
         let m_code = MAPS[(self.selected_map_id as usize) % NUM_MAPS].code;
         let b_deck_short = clip_str(&blue_deck.name, 18);
@@ -8085,14 +8123,14 @@ impl PixelRenderer {
             (
                 "LIVE 3-LANE AI VS AI SPECTATOR",
                 "3. AUTO-DEMO THEATER",
-                format!("{} VS {} ON {}", b_deck_short, r_deck_short, m_code),
-                "ART-OF-WAR SQUAD AI COMMANDS BOTH SELECTED ARMIES".to_string(),
+                format!("{} VS {} [{} AI]", b_deck_short, r_deck_short, d_name),
+                format!("AI VS AI ON {} - BOTH SELECTED ARMIES", m_code),
             ),
             (
                 "300+ UNIT MASS THEATER CLASH",
                 "4. MEGA-BATTLE (300+)",
-                format!("MASS {} VS {} WAVES FROM SELECTED DECKS", b_code, r_code),
-                format!("300+ UNITS ON {} + 64-VOICE SPATIAL AUDIO", m_code),
+                format!("{} VS {} (300+ WAVES)", b_deck_short, r_deck_short),
+                format!("DECK-WEIGHTED AI VS AI CLASH ON {}", m_code),
             ),
         ];
         for (i, (tag, title, d1, d2)) in cards.iter().enumerate() {
@@ -9057,7 +9095,8 @@ impl PixelRenderer {
                 draw_text_centered(&mut self.fb, fw, fh, vr.x + vr.w / 2, vr.y + 8, short_err, 0xf87171, 1);
             }
         }
-        self.draw_button(al.btn_launch_deck, "USE FOR SKIRMISH >", deck_valid.is_ok(), if deck_valid.is_ok() { 0x4ade80 } else { 0x64748b });
+        self.draw_button(al.btn_launch_deck, "SET BLUE", deck_valid.is_ok(), if deck_valid.is_ok() { 0x38bdf8 } else { 0x64748b });
+        self.draw_button(al.btn_launch_red, "SET RED", deck_valid.is_ok(), if deck_valid.is_ok() { 0xf87171 } else { 0x64748b });
 
         // 3. Left/Center 7-Tab Escalating-Slot Card Matrix
         let mr = al.matrix_rect;
@@ -10036,6 +10075,7 @@ impl PixelRenderer {
             if al.btn_view_tabs.contains(fx, fy) { return ArmoryAction::SetViewPlatoon(false); }
             if al.btn_view_platoons.contains(fx, fy) { return ArmoryAction::SetViewPlatoon(true); }
             if al.btn_launch_deck.contains(fx, fy) { return ArmoryAction::LaunchWithDeck; }
+            if al.btn_launch_red.contains(fx, fy) { return ArmoryAction::LaunchWithRedDeck; }
         }
 
         // 2. Unit Picker Modal Overlay
@@ -10480,7 +10520,7 @@ impl PixelRenderer {
                 }
                 Some(self.armory.status_msg.clone())
             }
-            ArmoryAction::LaunchWithDeck => {
+            ArmoryAction::LaunchWithDeck | ArmoryAction::LaunchWithRedDeck => {
                 if let Err(e) = self.armory.active_deck.validate() {
                     self.armory.status_msg = format!("DECK INVALID: {}", e);
                     self.armory.status_col = 0xf87171;
@@ -10488,17 +10528,24 @@ impl PixelRenderer {
                 }
                 self.armory.sync_active_back_to_list();
                 let fac = self.armory.active_deck.faction;
-                self.armory.blue_faction = fac;
                 let list = self.armory.armies_for_faction(fac);
-                if let Some(pos) = list.iter().position(|&idx| idx == self.armory.active_army_idx) {
-                    self.armory.blue_army_idx = pos;
+                let rel_pos = list.iter().position(|&idx| idx == self.armory.active_army_idx).unwrap_or(0);
+                let is_red = action == ArmoryAction::LaunchWithRedDeck;
+                if is_red {
+                    self.armory.red_faction = fac;
+                    self.armory.red_army_idx = rel_pos;
                 } else {
-                    self.armory.blue_army_idx = 0;
+                    self.armory.blue_faction = fac;
+                    self.armory.blue_army_idx = rel_pos;
                 }
                 self.armory.picker_tab = None;
                 self.show_armory = false;
                 self.show_launch_menu = true;
-                Some(format!("BLUE FORCE SET TO {}", self.armory.active_deck.name))
+                Some(format!(
+                    "{} FORCE SET TO {}",
+                    if is_red { "RED" } else { "BLUE" },
+                    self.armory.active_deck.name
+                ))
             }
         }
     }

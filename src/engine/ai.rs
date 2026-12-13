@@ -1629,17 +1629,17 @@ fn pick_idle_combat_sector(
 /// Execute one deterministic Art-of-War operational squad decision pass for `team` (0 = Blue, 1 = Red).
 pub fn run_team_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
     let tick = s.tick;
-    let human_fair = team == 1 && s.blue_ai == 0;
     let profile = diff_profile(s.ai_difficulty);
-    if human_fair {
-        if tick % profile.cycle_ticks != profile.cycle_phase {
-            return;
-        }
+    // Apply selected AI Commander Difficulty (cycle cadence, APM cap, focus radius & Art-of-War playbook)
+    // in BOTH Human-vs-AI AND AI-vs-AI modes! Stagger Blue half a cycle from Red so both never spike together.
+    let human_fair = true;
+    let team_phase = if team == 1 {
+        profile.cycle_phase
     } else {
-        let phase_mod = if team == 0 { 5 } else { 15 };
-        if tick % 30 != phase_mod {
-            return;
-        }
+        (profile.cycle_phase / 2).max(1)
+    };
+    if tick % profile.cycle_ticks != team_phase {
+        return;
     }
 
     let t_idx = (team as usize) & 1;

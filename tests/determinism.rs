@@ -3624,6 +3624,7 @@ fn test_28_ninety_two_units_dota2_silhouettes_and_armory_ui() {
     assert!(count_nonzero(&renderer.fb) > 200_000, "Armory picker frame blank!");
 
     renderer.show_armory = false;
+    renderer.show_launch_menu = false;
     renderer.render(&sess, &sel, false, 1.0, AudioHudState::default(), &disp);
     assert!(count_nonzero(&renderer.fb) > 200_000, "7-tab battle HUD frame blank!");
 
@@ -4086,7 +4087,17 @@ fn test_31_regiment_platoons_auto_groups_wave_callin_and_cmd_availability() {
     renderer.render(&sess, &sel, false, 1.0, AudioHudState::default(), &disp);
     assert!(count_nonzero(&renderer.fb) > 200_000, "Armory By-Tab View blank!");
 
+    let b_set = renderer.layout.armory.btn_launch_deck;
+    let r_set = renderer.layout.armory.btn_launch_red;
+    assert!(b_set.w >= 64 && r_set.w >= 64 && b_set.x + b_set.w < r_set.x, "SET BLUE and SET RED must fit cleanly side by side");
+    assert!(matches!(renderer.armory_hit_test(b_set.x + 4, b_set.y + 4, false), ArmoryAction::LaunchWithDeck));
+    assert!(matches!(renderer.armory_hit_test(r_set.x + 4, r_set.y + 4, false), ArmoryAction::LaunchWithRedDeck));
+    renderer.armory.select_faction(FACTION_CHIMERA);
+    renderer.apply_armory_action(ArmoryAction::LaunchWithRedDeck);
+    assert_eq!(renderer.armory.red_faction, FACTION_CHIMERA, "SET RED must assign Red Force faction to CHIMERA!");
+
     renderer.show_armory = false;
+    renderer.show_launch_menu = false;
     renderer.render(&sess, &sel, false, 1.0, AudioHudState::default(), &disp);
     assert!(
         renderer.layout.btn_platoon_wave.w >= 60 && renderer.layout.btn_platoon_wave.h >= 16,
@@ -4094,8 +4105,109 @@ fn test_31_regiment_platoons_auto_groups_wave_callin_and_cmd_availability() {
         renderer.layout.btn_platoon_wave
     );
 
+    // 5. ALL 4 Playable Modes (Deploy Skirmish, Live Conquest, Auto-Demo AI-vs-AI, Mega-Battle 300+ AI-vs-AI)
+    //    strictly honor Selected Blue & Red Faction Armies AND AI Difficulty Modifiers!
+    use neon_order::engine::ai::ai_difficulty_profile_caps;
+    for &(mode, b_fac, r_fac, diff, run_stress, expect_blue_ai) in &[
+        (1i32, FACTION_FERRUM, FACTION_CHIMERA, AI_DIFF_MEDIUM, false, 0i32), // Mode 1: Conquest Skirmish [DEPLOY]
+        (4i32, FACTION_CHIMERA, FACTION_AEGIS,  AI_DIFF_HARD,   false, 0i32), // Mode 2: Instant Battle (LIVE)
+        (2i32, FACTION_FERRUM, FACTION_CHIMERA, AI_DIFF_EASY,   false, 1i32), // Mode 3: Auto-Demo AI vs AI (EASY)
+        (2i32, FACTION_FERRUM, FACTION_CHIMERA, AI_DIFF_BRUTAL, false, 1i32), // Mode 3: Auto-Demo AI vs AI (BRUTAL)
+        (3i32, FACTION_CHIMERA, FACTION_FERRUM, AI_DIFF_HARD,   true,  1i32), // Mode 4: Mega-Battle 300+ AI vs AI
+    ] {
+        let mut m_sess = GameSession::new_on_map(0x31A1 + (mode as u32) * 16 + diff as u32, mode, 1);
+        m_sess.init_custom_match_with_diff(
+            0x31A1 + (mode as u32) * 16 + diff as u32,
+            mode,
+            1,
+            ArmyDeck::starter_deck(b_fac),
+            ArmyDeck::starter_deck(r_fac),
+            diff,
+        );
+        assert_eq!(m_sess.state.blue_ai, expect_blue_ai, "Mode {mode} blue_ai mismatch");
+        assert_eq!(m_sess.state.ai_difficulty, diff as i32);
+        assert_eq!(m_sess.state.team_faction_id(0), b_fac);
+        assert_eq!(m_sess.state.team_faction_id(1), r_fac);
+        if mode == 1 {
+            m_sess.enqueue_command(Command::launch_battle());
+        }
+        if run_stress {
+            m_sess.enqueue_command(Command::stress_test(0, 145));
+        }
+        let (_cyc, cap) = ai_difficulty_profile_caps(diff);
+        let mut max_b_cycle = 0u16;
+        let mut max_r_cycle = 0u16;
+        for _ in 0..140 {
+            m_sess.step_live();
+            max_b_cycle = max_b_cycle.max(m_sess.sim.last_ai_cmds_issued[0]);
+            max_r_cycle = max_r_cycle.max(m_sess.sim.last_ai_cmds_issued[1]);
+        }
+        assert!(
+            max_r_cycle <= cap as u16,
+            "Mode {mode} diff {} Red AI exceeded cap {cap} (got {max_r_cycle})!",
+            AI_DIFF_NAMES[diff as usize]
+        );
+        if expect_blue_ai == 1 {
+            assert!(
+                max_b_cycle <= cap as u16,
+                "AI vs AI Mode {mode} diff {} Blue AI exceeded cap {cap} (got {max_b_cycle})!",
+                AI_DIFF_NAMES[diff as usize]
+            );
+            assert!(
+                m_sess.sim.total_ai_cmds_issued[0] > 0 && m_sess.sim.total_ai_cmds_issued[1] > 0,
+                "AI vs AI Mode {mode} diff {} must actively drive BOTH Blue & Red AIs!",
+                AI_DIFF_NAMES[diff as usize]
+            );
+        }
+        let mut b_cnt = 0usize;
+        let mut r_cnt = 0usize;
+        for u in 0..MAX_UNITS {
+            if m_sess.state.u_active[u] == 0 {
+                continue;
+            }
+            let ut = m_sess.state.u_type[u] as usize;
+            let ufac = UNIT_DEFS[ut].faction;
+            if m_sess.state.u_team[u] == 0 {
+                b_cnt += 1;
+                assert_eq!(
+                    ufac, b_fac,
+                    "Mode {mode}: Blue unit {} belongs to faction {ufac}, expected selected faction {b_fac}!",
+                    UNIT_DEFS[ut].code
+                );
+            } else {
+                r_cnt += 1;
+                assert_eq!(
+                    ufac, r_fac,
+                    "Mode {mode}: Red unit {} belongs to faction {ufac}, expected selected faction {r_fac}!",
+                    UNIT_DEFS[ut].code
+                );
+            }
+        }
+        assert!(b_cnt >= 10 && r_cnt >= 10, "Mode {mode} must field both selected armies (B={b_cnt}, R={r_cnt})");
+        if run_stress {
+            assert!(b_cnt + r_cnt >= 220, "Mega-Battle Mode 3 must field >= 220 units (got {})", b_cnt + r_cnt);
+        }
+        assert!(m_sess.verify_determinism().ok, "Mode {mode} determinism check failed!");
+    }
+
+    // Verify AI vs AI EASY issues strictly fewer total commands than BRUTAL over identical 300-tick battle!
+    let run_aivai_cmd_total = |diff: u8| -> (u32, u32) {
+        let mut s = GameSession::new_on_map(0x31EE, 2, 0);
+        s.init_custom_match_with_diff(0x31EE, 2, 0, ArmyDeck::starter_deck(FACTION_FERRUM), ArmyDeck::starter_deck(FACTION_CHIMERA), diff);
+        for _ in 0..300 {
+            s.step_live();
+        }
+        (s.sim.total_ai_cmds_issued[0], s.sim.total_ai_cmds_issued[1])
+    };
+    let (eb, er) = run_aivai_cmd_total(AI_DIFF_EASY);
+    let (bb, br) = run_aivai_cmd_total(AI_DIFF_BRUTAL);
+    assert!(
+        eb < bb && er < br,
+        "AI vs AI must honor selected difficulty modifiers on BOTH teams (EASY B={eb}/R={er} < BRUTAL B={bb}/R={br})!"
+    );
+
     println!(
-        "[PASS] Test 31: Regiment Platoons (1-0), auto-stamping, CMD_SPAWN_PLATOON (+{spawned_delta} units, {decremented_cards} cards), 5-slot LOG CMD availability (>=8 starter CVs), NOR4 replay determinism (0x{:08x}), and Armory Platoon/Tab + HUD [+WAVE] renders verified!",
+        "[PASS] Test 31: Regiment Platoons (1-0), auto-stamping, CMD_SPAWN_PLATOON (+{spawned_delta} units, {decremented_cards} cards), 5-slot LOG CMD availability (>=13 starter CVs), ALL 4 modes selected-army parity & AI-vs-AI difficulty scaling (EASY {eb}/{er} < BRUTAL {bb}/{br}), SET BLUE/RED Armory, and NOR4 determinism (0x{:08x}) verified!",
         h
     );
 }
