@@ -215,10 +215,14 @@ impl DisplaySettings {
         let s = self.pixel_scale.factor();
         let w = ((self.win_w as f32) * s).round() as usize;
         let h = ((self.win_h as f32) * s).round() as usize;
+        // At 1.0x Full scale, preserve exact odd/even window pixels for 1:1 razor-sharp bitmap text!
+        if self.pixel_scale == PixelScale::Full {
+            return (w.clamp(MIN_FB_W, MAX_FB_W), h.clamp(MIN_FB_H, MAX_FB_H));
+        }
         // Clamp safely while preserving window aspect ratio when above MIN_FB_W/H!
         let mut rw = w.clamp(MIN_FB_W, MAX_FB_W);
         let mut rh = h.clamp(MIN_FB_H, MAX_FB_H);
-        // Keep even dimensions for crisp pixel alignment
+        // Keep even dimensions for crisp 2x retro alignment
         rw &= !1;
         rh &= !1;
         (rw.max(MIN_FB_W), rh.max(MIN_FB_H))

@@ -151,17 +151,48 @@ impl App {
         app.web_canvas = Some(canvas);
         app.display.win_w = init_w.max(MIN_FB_W);
         app.display.win_h = init_h.max(MIN_FB_H);
-        // Single-threaded WASM hits silky 50-60 FPS with 0.75x pixel scale on wide displays
-        // (and 1.0x native sharpness on 1280px viewports — user can switch anytime via [VIDEO] or top bar!).
-        app.display.pixel_scale = if init_w >= 1360 {
-            PixelScale::Medium
-        } else {
-            PixelScale::Full
-        };
+        // Always default to exact 1:1 native pixel sharpness on web so 5x7 bitmap HUD typography
+        // has uniform 1px stems with zero fractional nearest-neighbor distortion!
+        app.display.pixel_scale = PixelScale::Full;
         let (fw, fh) = app.display.target_fb_size();
         app.renderer.resize_fb(fw, fh);
         app.sync_launch_preview(true);
         app
+    }
+
+    /// Compute exact crisp target window dimensions `(w, h)` and pointer coordinate divisor on web.
+    /// - Integer DPR (`1.0`, `2.0`, `3.0`): renders at CSS size (`dpr x dpr` exact integer physical pixels).
+    /// - Fractional DPR (`1.25`, `1.5`, `1.75`) within 1920x1120 physical: renders at exact 1:1 physical pixels!
+    #[cfg(target_arch = "wasm32")]
+    fn web_target_dims(&self) -> (usize, usize, f64) {
+        let dpr = self.window.as_ref().map(|w| w.scale_factor()).unwrap_or(1.0).max(1.0);
+        let (css_w, css_h) = if let Some(c) = &self.web_canvas_ref {
+            let cw = c.client_width();
+            let ch = c.client_height();
+            if cw > 0 && ch > 0 {
+                (cw as usize, ch as usize)
+            } else if let Some(win) = &self.window {
+                let sz = win.inner_size();
+                (((sz.width as f64) / dpr).round() as usize, ((sz.height as f64) / dpr).round() as usize)
+            } else {
+                (self.display.win_w, self.display.win_h)
+            }
+        } else if let Some(win) = &self.window {
+            let sz = win.inner_size();
+            (((sz.width as f64) / dpr).round() as usize, ((sz.height as f64) / dpr).round() as usize)
+        } else {
+            (self.display.win_w, self.display.win_h)
+        };
+
+        let is_fractional_dpr = (dpr - dpr.round()).abs() > 0.02;
+        if is_fractional_dpr {
+            let phys_w = ((css_w as f64) * dpr).round() as usize;
+            let phys_h = ((css_h as f64) * dpr).round() as usize;
+            if phys_w <= 1920 && phys_h <= 1120 && phys_w >= MIN_FB_W && phys_h >= MIN_FB_H {
+                return (phys_w, phys_h, 1.0);
+            }
+        }
+        (css_w, css_h, dpr)
     }
 
     #[inline]
@@ -1424,8 +1455,9 @@ impl App {
                     110,
                 );
             }
-            if let Some((rw, rh)) = crate::wasm::take_resize_req() {
-                if rw != self.display.win_w || rh != self.display.win_h {
+            if crate::wasm::take_resize_req().is_some() {
+                let (rw, rh, _) = self.web_target_dims();
+                if rw > 0 && rh > 0 && (rw != self.display.win_w || rh != self.display.win_h) {
                     self.display.win_w = rw;
                     self.display.win_h = rh;
                     let (fw, fh) = self.display.target_fb_size();
@@ -1553,6 +1585,8 @@ impl App {
         self.renderer.render(&self.session, &self.selected, self.paused, self.speed, hud, &self.display);
 
         // Present with EXACT square-pixel aspect preservation (ZERO stretching!)
+        #[cfg(target_arch = "wasm32")]
+        let web_dims = self.web_target_dims();
         if let (Some(win), Some(surf)) = (&self.window, &mut self.surface) {
             #[cfg(not(target_arch = "wasm32"))]
             let (ww, wh) = {
@@ -1561,21 +1595,8 @@ impl App {
             };
             #[cfg(target_arch = "wasm32")]
             let (ww, wh) = {
-                if let Some(c) = &self.web_canvas_ref {
-                    let cw = c.client_width();
-                    let ch = c.client_height();
-                    if cw > 0 && ch > 0 {
-                        (cw as usize, ch as usize)
-                    } else {
-                        let dpr = win.scale_factor().max(1.0);
-                        let sz = win.inner_size();
-                        (((sz.width as f64) / dpr).round() as usize, ((sz.height as f64) / dpr).round() as usize)
-                    }
-                } else {
-                    let dpr = win.scale_factor().max(1.0);
-                    let sz = win.inner_size();
-                    (((sz.width as f64) / dpr).round() as usize, ((sz.height as f64) / dpr).round() as usize)
-                }
+                let _ = win;
+                (web_dims.0, web_dims.1)
             };
 
             if ww > 0 && wh > 0 {
@@ -1723,14 +1744,12 @@ impl ApplicationHandler for App {
         }
         #[cfg(target_arch = "wasm32")]
         {
-            if let Some(c) = &self.web_canvas_ref {
-                let cw = c.client_width().max(MIN_FB_W as i32) as usize;
-                let ch = c.client_height().max(MIN_FB_H as i32) as usize;
-                self.display.win_w = cw;
-                self.display.win_h = ch;
-                let (fw, fh) = self.display.target_fb_size();
-                self.renderer.resize_fb(fw, fh);
-            }
+            self.window = Some(win.clone());
+            let (cw, ch, _) = self.web_target_dims();
+            self.display.win_w = cw.max(MIN_FB_W);
+            self.display.win_h = ch.max(MIN_FB_H);
+            let (fw, fh) = self.display.target_fb_size();
+            self.renderer.resize_fb(fw, fh);
         }
         let ctx = Context::new(win.clone()).expect("softbuffer context");
         let surf = Surface::new(&ctx, win.clone()).expect("softbuffer surface");
@@ -1753,12 +1772,8 @@ impl ApplicationHandler for App {
                 }
                 #[cfg(target_arch = "wasm32")]
                 {
-                    let (cw, ch) = if let Some(c) = &self.web_canvas_ref {
-                        (c.client_width().max(0) as usize, c.client_height().max(0) as usize)
-                    } else {
-                        let dpr = self.window.as_ref().map(|w| w.scale_factor()).unwrap_or(1.0).max(1.0);
-                        (((sz.width as f64) / dpr).round() as usize, ((sz.height as f64) / dpr).round() as usize)
-                    };
+                    let _ = sz;
+                    let (cw, ch, _) = self.web_target_dims();
                     if cw > 0 && ch > 0 {
                         self.display.win_w = cw;
                         self.display.win_h = ch;
@@ -1777,8 +1792,8 @@ impl ApplicationHandler for App {
                 let (px, py) = (position.x, position.y);
                 #[cfg(target_arch = "wasm32")]
                 let (px, py) = {
-                    let dpr = self.window.as_ref().map(|w| w.scale_factor()).unwrap_or(1.0).max(1.0);
-                    (position.x / dpr, position.y / dpr)
+                    let (_, _, coord_div) = self.web_target_dims();
+                    (position.x / coord_div, position.y / coord_div)
                 };
                 let (fx, fy) = self.display.window_to_fb(px, py, self.renderer.fb_w, self.renderer.fb_h);
                 if let Some((lx, ly)) = self.mid_drag_last {

@@ -58,10 +58,10 @@
           </div>
         </div>
 
-        <div class="scale-group" role="group" aria-label="Render Pixel Scale" title="Internal pixel density (higher = sharper, lower = faster & bigger UI)">
-          <button type="button" class="scale-btn" data-scale="0" title="1.0x Native Sharp">1.0X</button>
-          <button type="button" class="scale-btn active" data-scale="1" title="0.75x Crisp Big UI">0.75X</button>
-          <button type="button" class="scale-btn" data-scale="2" title="0.5x Chunky Retro 2x">0.5X</button>
+        <div class="scale-group" role="group" aria-label="Render Pixel Scale" title="Internal pixel density (1.0X = exact 1:1 crisp fonts, 0.75X = scaled Big UI, 0.5X = exact 2x Retro)">
+          <button type="button" class="scale-btn active" data-scale="0" title="1.0x Exact Native Pixel Sharpness">1.0X</button>
+          <button type="button" class="scale-btn" data-scale="1" title="0.75x Smooth Scaled Big UI">0.75X</button>
+          <button type="button" class="scale-btn" data-scale="2" title="0.5x Exact 2x Chunky Retro">0.5X</button>
         </div>
       </div>
 
@@ -369,9 +369,25 @@
       audioHint.classList.remove('visible');
     }
 
+    function syncCanvasScaling(fbW, fbH) {
+      if (!canvas || !fbW || !fbH) return;
+      const dpr = window.devicePixelRatio || 1;
+      const physW = canvas.clientWidth * dpr;
+      const physH = canvas.clientHeight * dpr;
+      const rx = physW / fbW;
+      const ry = physH / fbH;
+      const intX = Math.abs(rx - Math.round(rx)) < 0.015 && rx >= 0.98;
+      const intY = Math.abs(ry - Math.round(ry)) < 0.015 && ry >= 0.98;
+      // Use crisp nearest-neighbor ONLY on exact integer ratios (1x, 2x, 3x).
+      // On fractional ratios (e.g. 0.75x Big UI or 4K 1.5x), use smooth GPU filtering
+      // so 1px bitmap font strokes never double unevenly!
+      canvas.style.imageRendering = (intX && intY) ? 'pixelated' : 'auto';
+    }
+
     // ---- Rust -> JS Callbacks ----
     window.__neonReady = (fbW, fbH, audioLabel) => {
       engineReady = true;
+      syncCanvasScaling(fbW, fbH);
       const elapsed = Math.round(performance.now() - bootStartMs);
       setStep('step-boot', 'done', `${elapsed}MS`);
       setProgress(100, `SECTOR 07 ONLINE // ${fbW}x${fbH}`);
@@ -400,6 +416,7 @@
 
       valMs.textContent = `${(t.renderMs || 0).toFixed(1)}MS`;
       valRes.textContent = `${t.fbW}x${t.fbH}`;
+      syncCanvasScaling(t.fbW, t.fbH);
 
       if (t.phase) {
         phaseBadge.dataset.phase = t.phase;
