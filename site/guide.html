@@ -1,0 +1,363 @@
+<!DOCTYPE html>
+<html lang="en" data-active-faction="aegis">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>NEON ORDER — Commander's Field Manual & Tactical Game Guide</title>
+  <meta name="description" content="Complete Commander's Field Manual for NEON ORDER: Deployment belts, Conquest CV rules, the 7 WARNO Combat Laws, Stealth & Urban Garrisons, all 15 Action hotkeys, Faction & Map guides, and 50-AP Armory deck-building.">
+  <meta name="theme-color" content="#05080d">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' fill='%2305080d'/%3E%3Cpolygon points='32,6 56,20 56,44 32,58 8,44 8,20' fill='none' stroke='%2338bdf8' stroke-width='4'/%3E%3Cpolygon points='32,16 46,32 32,48 18,32' fill='%2338bdf8' fill-opacity='0.22' stroke='%23fb923c' stroke-width='2.5'/%3E%3Ccircle cx='32' cy='32' r='4' fill='%23eef4fc'/%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Chakra+Petch:wght@600;700&family=Cinzel:wght@600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+
+  <!-- Sticky Command Bar -->
+  <nav class="site-nav" aria-label="Primary Navigation">
+    <div class="container nav-inner">
+      <a href="index.html" class="brand-lockup">
+        <svg class="brand-mark" viewBox="0 0 48 48" fill="none" aria-hidden="true">
+          <polygon points="24,3 43,14 43,34 24,45 5,34 5,14" stroke="currentColor" stroke-width="2" style="color:var(--accent)"/>
+          <polygon points="24,10 37,24 24,38 11,24" fill="currentColor" fill-opacity="0.14" stroke="#eef4fc" stroke-width="1.5" style="color:var(--accent)"/>
+          <circle cx="24" cy="24" r="3.5" fill="#ffffff"/>
+        </svg>
+        <span class="brand-text">
+          <span class="brand-name">NEON ORDER</span>
+          <span class="brand-sub">FIELD MANUAL // REV V10</span>
+        </span>
+      </a>
+
+      <div class="nav-links" id="nav-links">
+        <a href="index.html#factions">Mandates</a>
+        <a href="index.html#arsenal">137-Unit Armory</a>
+        <a href="index.html#doctrine">7 Laws</a>
+        <a href="index.html#theaters">Theaters</a>
+        <a href="index.html#regiments">Meta</a>
+        <a href="guide.html" class="active">Field Manual</a>
+      </div>
+
+      <div class="nav-actions">
+        <a href="index.html" class="btn btn-ghost btn-sm">← COMMAND PORTAL</a>
+        <a href="index.html#deploy" class="btn btn-primary btn-sm">DEPLOY</a>
+        <button type="button" class="nav-toggle" aria-label="Toggle Menu">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <line x1="3" y1="6" x2="21" y2="6"/>
+            <line x1="3" y1="12" x2="21" y2="12"/>
+            <line x1="3" y1="18" x2="21" y2="18"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </nav>
+
+  <!-- Guide Hero -->
+  <header class="guide-hero">
+    <div class="container">
+      <div class="eyebrow">SECTOR 07 DOCTRINE ARCHIVE // COMPLETE TACTICAL HANDBOOK</div>
+      <h1 class="section-title" style="text-align:left;margin-top:16px">COMMANDER'S FIELD MANUAL</h1>
+      <p class="section-lead" style="margin:0;max-width:74ch">
+        Everything required to deploy forward belts, hold Command Sectors, master KE/HEAT/ERA ballistics,
+        command all 15 first-class unit actions, construct custom 50-AP Regiments, and defeat Brutal AI across all three theaters.
+      </p>
+    </div>
+  </header>
+
+  <!-- Reader Body + Sticky TOC -->
+  <main class="container guide-shell">
+    <aside class="guide-toc" aria-label="Manual Contents">
+      <h4>FIELD MANUAL INDEX</h4>
+      <a href="#quick-start">01. Quick Start &amp; Match Flow</a>
+      <a href="#conquest">02. Conquest, CVs &amp; Economy</a>
+      <a href="#seven-laws">03. The 7 WARNO Combat Laws</a>
+      <a href="#stealth">04. Recon, Stealth &amp; Garrisons</a>
+      <a href="#controls">05. Controls &amp; 15 Action Hotkeys</a>
+      <a href="#factions">06. Faction Guide (137 Units)</a>
+      <a href="#theaters">07. Theater &amp; Map Mastery</a>
+      <a href="#armory">08. 50-AP Armory &amp; Platoons</a>
+      <a href="#ai-tips">09. AI Tiers &amp; Winning Tips</a>
+    </aside>
+
+    <article class="guide-article">
+
+      <!-- 01 -->
+      <section id="quick-start">
+        <h2>01. Quick Start &amp; Match Flow</h2>
+        <img src="assets/screenshots/launch_menu.webp" alt="NEON ORDER Unified Launch Command Menu">
+
+        <h3>Step 1 — Configure Your Skirmish (Launch Menu)</h3>
+        <ul>
+          <li><strong>Select a Theater:</strong> Choose between <strong>Fulda Sprawl</strong> (combined-arms urban river), <strong>Black Forest</strong> (dense timber stealth &amp; CQB), or <strong>Blackout Airfield</strong> (exposed runway, canyon bridges &amp; air warfare).</li>
+          <li><strong>Pick Blue &amp; Red Battlegroups:</strong> Choose any of the <strong>3 playable factions</strong> (<span class="mono">AEGIS</span>, <span class="mono">FERRUM-9</span>, <span class="mono">CHIMERA</span>) and cycle through <strong>54 official combined-arms Regiments</strong> (18 per faction, Gen 1–8) or your own saved custom decks.</li>
+          <li><strong>Select AI Difficulty:</strong> <span class="mono">EASY</span>, <span class="mono">MEDIUM</span>, <span class="mono">HARD</span>, or <span class="mono">BRUTAL</span> — all four operate strictly under honest Fog of War, zero resource cheats, and player-command APM limits.</li>
+          <li><strong>Choose Mode:</strong> Press <kbd>1</kbd> for <strong>HUMAN VS AI</strong>, or <kbd>2</kbd> for live <strong>AI VS AI</strong> spectator theater. Press <kbd>Space</kbd> / <kbd>Enter</kbd> to enter Deployment, or <kbd>A</kbd> to open the Armory.</li>
+        </ul>
+
+        <h3>Step 2 — Pre-Game Deployment (<span class="mono">DEPLOY</span> Phase)</h3>
+        <img src="assets/screenshots/ai_deploy_phase.webp" alt="Paced Pre-Battle Deployment Phase">
+        <p>Before combat begins, the match pauses in Deployment Phase with your starting Requisition (<span class="mono">REQ</span>) pool so you can stage opening platoons across three legal forward-deploy belts:</p>
+        <ul>
+          <li><strong>Main Belt (<span class="mono">22%</span>, Blue line):</strong> Standard armor, mechanized infantry, artillery, supply, and heavy CVs.</li>
+          <li><strong>Recon Forward Belt (<span class="mono">36%</span>, Green line):</strong> Recon scouts, forward-deploy shock infantry (<span class="mono">FWD</span>), amphibious scout tanks, and fast forward CVs (<span class="mono">Justicar</span>, <span class="mono">Wraith</span>, <span class="mono">Sovereign</span>, dismounted <span class="mono">Commissar</span>).</li>
+          <li><strong>Infiltrator Belt (<span class="mono">43%</span>, Orange line):</strong> Deep special-forces infiltrators (<span class="mono">Jetpack</span>, <span class="mono">Phase</span>, stealth snipers &amp; saboteurs).</li>
+        </ul>
+        <div class="callout">
+          <strong>CRITICAL TRANSPORT RULE:</strong> Mounted infantry deploys at the <em>lower</em> belt of squad and carrier (<span class="mono">min(squad, transport)</span>). Leave forward-deploy squads <strong>ON FOOT</strong> in the Armory if you want them to keep their 36% Recon Belt placement! While paused in Deploy, queue <kbd>RMB</kbd> moves, <kbd>RMB-Drag</kbd> formations, <kbd>Y</kbd> Unload-at-Building, and <kbd>H</kbd> Stealth — press <kbd>Space</kbd> anytime to launch live combat immediately.
+        </div>
+
+        <h3>Step 3 — Live Battle (<span class="mono">LIVE</span> Phase)</h3>
+        <img src="assets/screenshots/tactical_controls_hud.webp" alt="Live Battle HUD with First-Class Action Pills and 8-Octant Shadowcast Fog of War">
+        <p>Call reinforcements via <kbd>F1</kbd>–<kbd>F7</kbd> or click <span class="mono">+WAVE[X]</span> to deploy an entire named Platoon wave in one click. Units enter from the nearest road entry and automatically join their Control Group (<kbd>1</kbd>–<kbd>9</kbd>, <kbd>0</kbd>). Press <kbd>Space</kbd> to pause/resume, <span class="mono">RB-20</span> for instant 20-tick rollback, or <span class="mono">SAVE</span> / <span class="mono">LOAD</span> for deterministic <span class="mono">.nor</span> replays.</p>
+      </section>
+
+      <!-- 02 -->
+      <section id="conquest">
+        <h2>02. Conquest, Command Units &amp; Economy</h2>
+        <h3>Victory Condition (<span class="mono">2,000 VP</span>)</h3>
+        <p>Every map features <strong>5 terrain-shaped Control Sectors</strong>: Home Alpha, North, Center Bravo, South, and Enemy Charlie. You earn Victory Points every second equal to the <strong>net point lead</strong> of sectors you exclusively control. First side to <strong>2,000 VP</strong> (or highest VP at timer expiration) wins.</p>
+
+        <h3>Hunt-the-CV (Strict Command Zone Rules)</h3>
+        <ul>
+          <li><strong>Only an unstealthed Command Unit (<span class="mono">CMD</span>) captures or contests a Control Zone.</strong></li>
+          <li>Regular combat units never trigger sector capture—meaning recon teams and stealth stalkers can infiltrate enemy zones silently without alerting the defender on the sector bar.</li>
+          <li>If both sides have an unstealthed CV inside the same zone, it flips to <span class="mono">[CONTESTED!]</span>, pauses VP ticks, and renders the live dynamic <strong>Area of Control (AoC)</strong> frontline right across the street.</li>
+          <li>Protect your CVs in woods/buildings, reverse armored CVs (<kbd>Z</kbd>) when ERA strips, and keep reserve CVs ready in <kbd>F1</kbd> <span class="mono">LOG</span> (every official Regiment carries 11–21 reserve CVs).</li>
+        </ul>
+
+        <h3>Requisition (<span class="mono">REQ</span>) &amp; Supply Logistics</h3>
+        <ul>
+          <li>Both teams receive identical Conquest income (<strong>+50 REQ / 10s</strong>) regardless of AI difficulty.</li>
+          <li><strong>Save for Combined-Arms Waves:</strong> Never feed single units one at a time into an enemy firing line. Bank 160–240 REQ and summon coordinated <span class="mono">+WAVE[X]</span> platoons with recon and AA cover.</li>
+          <li><strong>Supply &amp; Salvage:</strong> Logistics units (<kbd>F1</kbd>) heal HP, clear Stress, refill ammunition, and re-arm ERA on nearby friendlies before cycling back to your Home Depot. Units with <span class="mono">SALVAGE</span> (<span class="mono">Reclaimer</span>, <span class="mono">Smelter Bulk-Depot</span>) strip vehicle wrecks for <strong>+35 REQ</strong> each.</li>
+        </ul>
+      </section>
+
+      <!-- 03 -->
+      <section id="seven-laws">
+        <h2>03. The 7 WARNO Combat Laws</h2>
+        <div class="ledger-wrap" style="margin-top:16px">
+          <table class="ledger">
+            <thead>
+              <tr>
+                <th style="width:18%">LAW</th>
+                <th style="width:44%">MECHANIC</th>
+                <th style="width:38%">TACTICAL TAKEAWAY</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td style="color:#fff;font-weight:700">1. KE, HEAT &amp; ERA</td>
+                <td>Small arms (<span class="mono">PEN ≤ 3</span>) deal 0 HP to heavy armor (<span class="mono">FA ≥ 5</span>). <strong>KE</strong> gains <strong>+1 AP per 45px closer</strong> and ignores ERA. <strong>HEAT/ATGM</strong> holds constant pen at range, but ERA absorbs/halves hits until stripped. Side/rear shots hit thin armor.</td>
+                <td>Flank for side/rear pens, strip ERA with autocannons/ATGMs, or duel head-on with KE tank destroyers (<span class="mono">Javelin</span>, <span class="mono">Anvil</span>, <span class="mono">Stalker</span>). Reverse (<kbd>Z</kbd>) to keep front armor pointed at threats.</td>
+              </tr>
+              <tr>
+                <td style="color:#fff;font-weight:700">2. Domain Gating</td>
+                <td>Weapons only engage valid domains (<span class="mono">GND · AIR · BOTH · SEAD</span>). Tanks cannot hit VTOLs; pure SAMs ignore infantry; dual-purpose SPAAGs (<span class="mono">Shredder</span>, <span class="mono">Halcyon</span>, <span class="mono">Basilisk</span>) engage <span class="mono">BOTH</span>.</td>
+                <td>Always escort armored thrusts with <kbd>F6</kbd> <span class="mono">AA/EW</span> or concealed <span class="mono">MANPADS</span> (<span class="mono">Lance</span>, <span class="mono">Sting</span>, <span class="mono">Vespa</span>).</td>
+              </tr>
+              <tr>
+                <td style="color:#fff;font-weight:700">3. Radar ↔ SEAD</td>
+                <td>Active <kbd>R</kbd> Radar AA spots stealth aircraft at ~418px and outranges gunships, but emits a radar signature sniped by long-range SEAD (<span class="mono">Peregrine</span>, <span class="mono">SEAD-Rook</span>, <span class="mono">Harbinger</span>). Optical SAMs are 100% SEAD-immune.</td>
+                <td>Hit <kbd>R</kbd> to shut down Radar AA when SEAD enters airspace, then flip it back on—or backstop frontlines with <span class="mono">Aegis-SAM</span>, <span class="mono">Arrow-10</span>, and <span class="mono">Needle</span>.</td>
+              </tr>
+              <tr>
+                <td style="color:#fff;font-weight:700">4. Thermobaric &amp; Toxin</td>
+                <td><span class="mono">THM</span> and <span class="mono">TOX</span> bypass concrete building and forest cover to flush garrisons and spike Stress—but deal <strong>0 HP</strong> to sealed heavy armor.</td>
+                <td>Use <span class="mono">Pacifier</span>, <span class="mono">Furnace</span>, <span class="mono">Kiln</span>, <span class="mono">TOS</span>, <span class="mono">Viper</span>, and <span class="mono">Venom</span> to evict spires/woods; counter them with sealed MBTs and IFVs.</td>
+              </tr>
+              <tr>
+                <td style="color:#fff;font-weight:700">5. Indirect Arty &amp; CB</td>
+                <td>Friendly Recon spotting a target grants <strong>Corrected Shot (−45% scatter)</strong>. Every indirect salvo emits a <strong>Counter-Battery Ping</strong> through Fog of War.</td>
+                <td>Always spot with scouts/UAVs first, and immediately relocate your SPH/MLRS after every salvo.</td>
+              </tr>
+              <tr>
+                <td style="color:#fff;font-weight:700">6. Cohesion &amp; Traits</td>
+                <td>Heavy fire spikes Stress, slashing accuracy and speed until units <strong>Rout</strong>. <span class="mono">RESOLUTE</span> resists panic; <span class="mono">SHOCK</span> wins CQB (&lt;120px); <span class="mono">TERROR</span> spikes nearby enemy stress; <span class="mono">OVERSEER</span> stabilizes <span class="mono">EXPENDABLE</span> swarms.</td>
+                <td>Keep Overseers beside Ferrum-9 swarms, pop <kbd>G</kbd> Smoke to break LOS on stressed tanks, and rotate wounded squads to Supply trucks.</td>
+              </tr>
+              <tr>
+                <td style="color:#fff;font-weight:700">7. Terrain Affinity</td>
+                <td>Biome badges (<span class="mono">WDS · URB · OPN · AMP</span>) boost combat effectiveness in home terrain and penalize movement (75%) outside it. <span class="mono">SUBTERRANEAN</span> (<span class="mono">Mole</span>) burrows beneath open soil.</td>
+                <td>Hold highways with <span class="mono">OPN</span> rail-tanks, anchor timber with <span class="mono">WDS</span> troops, and bypass bridge kill-zones with <span class="mono">AMP</span> hover/wading armor.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- 04 -->
+      <section id="stealth">
+        <h2>04. Recon, Stealth Mode &amp; Urban Garrisons</h2>
+        <h3>Eyes Win Battles (Optics vs. Stealth)</h3>
+        <ul>
+          <li>Dedicated Recon (<kbd>F3</kbd> <span class="mono">REC</span>) carries massive optics (5800–9600) and projects <strong>0 AoC</strong> so scouts slip into enemy flanks unseen.</li>
+          <li><strong>Ground-Surveillance Radar (<span class="mono">GSR</span>):</strong> <span class="mono">Argus GSR</span>, <span class="mono">Hound GSR</span>, <span class="mono">Spider-Eye GSR</span>, <span class="mono">Oracle UAV</span>, and <span class="mono">Echo Drone</span> cut straight through forest concealment—mandatory on Black Forest and against Chimera.</li>
+          <li><strong>Stationary Snipers:</strong> <span class="mono">Eidolon</span>, <span class="mono">Bore-Sight</span>, and <span class="mono">Widow</span> earn <strong>+35% Exceptional+ stealth</strong> and a first-shot ambush bonus when holding still in cover.</li>
+        </ul>
+
+        <h3>Stealth Mode (<kbd>H</kbd>)</h3>
+        <p>Toggle <kbd>H</kbd> on any unit to hold fire silently, project <strong>0 AoC / zero sector capture</strong> (even for CVs!), creep at 72% speed, and gain up to <strong>2.4× concealment</strong> inside woods and buildings.</p>
+
+        <h3>Multi-Story Buildings &amp; Garrisons</h3>
+        <ul>
+          <li>Right-click any friendly/neutral building with infantry to enter—or press <kbd>Y</kbd> on a loaded APC/IFV and click a building to drive up and <strong>Auto-Garrison</strong> on arrival.</li>
+          <li><strong>Elevation Bonuses:</strong> <span class="mono">1F</span> (+12% range &amp; optics) · <span class="mono">2F</span> (+24%, 2 squads) · <span class="mono">3F Spire</span> (<strong>+38% range &amp; optics</strong>, 3 squads).</li>
+          <li><strong>Building Collapse:</strong> Hit <kbd>E</kbd> Evacuate when structural HP drops below 25%. Use <kbd>Alt+RMB</kbd> to force-demolish suspected enemy buildings through Fog of War.</li>
+        </ul>
+      </section>
+
+      <!-- 05 -->
+      <section id="controls">
+        <h2>05. Controls &amp; First-Class Unit Actions</h2>
+        <p>When you select any squad or vehicle, <strong>only its valid actions appear as clickable HUD pills</strong> above the timeline alongside cooldown timers and the bottom-right context keybind reference. Press <kbd>K</kbd> anytime in-game for the full keybind overlay.</p>
+
+        <h3>Mouse, Camera &amp; Formations</h3>
+        <div class="ledger-wrap" style="margin-bottom:24px">
+          <table class="ledger">
+            <thead><tr><th style="width:28%">INPUT</th><th>ACTION</th></tr></thead>
+            <tbody>
+              <tr><td><kbd>LMB</kbd> / Drag-Box</td><td>Select unit(s) · Double-Click selects all visible units of same class · <kbd>Shift+LMB</kbd> adds/removes</td></tr>
+              <tr><td><kbd>RMB</kbd></td><td>Context Move / Attack Target / Garrison Building / Board Friendly Transport</td></tr>
+              <tr><td><kbd>RMB-Drag</kbd></td><td><strong>Oriented Tactical Formation</strong> — draw exact facing angle &amp; firing line</td></tr>
+              <tr><td><kbd>Alt</kbd> + <kbd>RMB</kbd></td><td>Force Attack Ground / Demolish Suspected Enemy Building</td></tr>
+              <tr><td><kbd>T</kbd></td><td>Cycle Formation Shape (<span class="mono">KEEP · LINE · WEDGE · COLUMN · SPREAD</span>)</td></tr>
+              <tr><td><kbd>1</kbd>–<kbd>9</kbd>, <kbd>0</kbd></td><td>Select Control Group / Platoon (<kbd>Ctrl+1–0</kbd> assigns selection)</td></tr>
+              <tr><td><kbd>WASD</kbd> / <kbd>MMB-Drag</kbd> / Wheel</td><td>Pan camera (<kbd>Home</kbd> recenter) &amp; cursor-anchored zoom (<span class="mono">0.28×</span> to <span class="mono">2.5×</span>)</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>All 15 First-Class Unit Action Hotkeys</h3>
+        <div class="ledger-wrap" style="margin-bottom:24px">
+          <table class="ledger">
+            <thead><tr><th style="width:18%">HOTKEY</th><th style="width:26%">ACTION</th><th>TACTICAL USAGE</th></tr></thead>
+            <tbody>
+              <tr><td><kbd>Q</kbd></td><td style="color:#fff">Attack-Move</td><td>Advance and automatically halt to engage spotted targets at optimal range.</td></tr>
+              <tr><td><kbd>Z</kbd></td><td style="color:#fff">Reverse Move</td><td>Pull armored vehicles backward while keeping thick Front Armor &amp; ERA facing the enemy.</td></tr>
+              <tr><td><kbd>X</kbd></td><td style="color:#fff">Stop</td><td>Halt movement and clear queued orders immediately.</td></tr>
+              <tr><td><kbd>H</kbd></td><td style="color:#fff">Toggle Stealth Mode</td><td>Silent hold-fire, 0 AoC/CV capture, 72% creep speed, up to 2.4× cover concealment.</td></tr>
+              <tr><td><kbd>R</kbd></td><td style="color:#fff">Toggle Radar AA</td><td>Flip Radar ON (long-range stealth detection) or OFF (100% SEAD missile evasion).</td></tr>
+              <tr><td><kbd>B</kbd></td><td style="color:#fff">Arty Fire Position (HE)</td><td>Dial indirect artillery salvo (<span class="mono">SPH · MLRS · TOS · Mortar</span>). −45% scatter with Recon LOS.</td></tr>
+              <tr><td><kbd>Shift+B</kbd></td><td style="color:#fff">Arty Smoke Barrage</td><td>Drop a sight-blocking smoke wall across open streets, bridges, or runways.</td></tr>
+              <tr><td><kbd>G</kbd> / <kbd>Shift+G</kbd></td><td style="color:#fff">Pop Smoke</td><td>Launch defensive smoke screen at cursor (<kbd>Shift+G</kbd> pops instant self-smoke under unit).</td></tr>
+              <tr><td><kbd>J</kbd></td><td style="color:#fff">Jetpack Leap</td><td>Vault rivers, walls, and enemy frontlines (<span class="mono">Seraph Jumpers</span>, <span class="mono">Harpy Raiders</span>).</td></tr>
+              <tr><td><kbd>P</kbd></td><td style="color:#fff">Phase Blink</td><td>Instant short-range quantum teleport into flank/rear armor (<span class="mono">Null-Sec</span>, <span class="mono">Mantis</span>).</td></tr>
+              <tr><td><kbd>N</kbd> / <kbd>P</kbd></td><td style="color:#fff">Mole Burrow / Surface</td><td>Tunnel underground (−80% damage) beneath open soil (<span class="mono">Mole Drill-APC</span>; blocked by concrete/water).</td></tr>
+              <tr><td><kbd>U</kbd></td><td style="color:#fff">Unload Now</td><td>Immediately disembark all embarked squads from selected APCs/IFVs.</td></tr>
+              <tr><td><kbd>Y</kbd></td><td style="color:#fff">Unload-at-Point / Garrison</td><td>Drive transport to ground point or building and auto-unload/auto-garrison on arrival.</td></tr>
+              <tr><td><kbd>L</kbd></td><td style="color:#fff">Board Transport</td><td>Order foot infantry to embark into a friendly APC/IFV (<span class="mono">APC</span> cap 2, <span class="mono">IFV</span> cap 1).</td></tr>
+              <tr><td><kbd>E</kbd></td><td style="color:#fff">Evacuate Building</td><td>Exit garrison immediately before building collapse or thermobaric barrage.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>Overlays, Deck Tabs &amp; System Keys</h3>
+        <p><kbd>F1</kbd>–<kbd>F7</kbd> open Reinforcement Tabs · <kbd>Alt+1–8</kbd> quick-select card · <kbd>C</kbd> <strong>Line-of-Sight Preview</strong> at cursor · <kbd>F</kbd> Fog of War toggle (spectator/replay) · <kbd>K</kbd> Full Keybind overlay · <kbd>V</kbd> Video Settings · <kbd>F11</kbd> Fullscreen · <kbd>M</kbd> Reactive Synthwave Music · <kbd>Space</kbd> Pause / Launch.</p>
+      </section>
+
+      <!-- 06 -->
+      <section id="factions">
+        <h2>06. Faction Guide (137 Bespoke Units)</h2>
+        <p>Browse every single unit sprite, exact armor profile, weapon penetration, and counterplay note in the interactive <a href="index.html#arsenal" style="color:var(--accent-hi);text-decoration:underline">137-Unit Armory Explorer</a>.</p>
+
+        <h3 style="color:var(--aegis-hi)">AEGIS // PAX-0 — The Quietus Mandate (46 Units)</h3>
+        <p>NATO-lineage precision combined arms: ceramic ERA armor, stabilized firing-on-the-move, premier GSR optics (<span class="mono">Argus</span>, <span class="mono">Oracle</span>), 510px <span class="mono">Patriot-L</span> IADS, <span class="mono">Falcon</span> interceptors, and fast forward <span class="mono">Justicar Recon-CVs</span>. Top regiments: <strong>JUSTICAR PHANTOM-SLAYER (#1)</strong>, <strong>JUSTICAR SKY-BREAKER (#2)</strong>, <strong>VANGUARD IRON-KESTREL (#5)</strong>.</p>
+
+        <h3 style="color:var(--ferrum-hi)">FERRUM-9 // THE FOUNDRY — The Paperclip Titan (46 Units)</h3>
+        <p>Pact mechanized steel with a faction-wide <strong>108% hull HP</strong> bonus, <span class="mono">Moloch-80U ERA</span> &amp; <span class="mono">Terminator BMPT</span> brawlers, thermobaric <span class="mono">Smelter TOS</span> / <span class="mono">Kiln</span> garrison-cleaners, subterranean <span class="mono">Mole</span> drills, 203mm <span class="mono">Colossus</span> artillery, SEAD-immune <span class="mono">Arrow-10</span> AA, and wreck-harvesting <span class="mono">Salvage</span> logistics. Top regiments: <strong>CAIMAN SKY-IRON PURGE (#3)</strong>, <strong>FOREMAN CAIMAN-SLAYER (#9)</strong>, <strong>COLOSSUS IRON-CRUSHER (#10)</strong>.</p>
+
+        <h3 style="color:var(--chimera-hi)">CHIMERA // VELVET NULL — The Solipsist Vivisectionist (45 Units)</h3>
+        <p>Blistering airborne/spec-ops tempo led by forward-deploy <span class="mono">Wraith CMD Bikes</span> and <span class="mono">Sovereign Spider CVs</span>, river-skimming <span class="mono">Hydra Rail-Hovers</span> and <span class="mono">Shade IFVs</span>, <span class="mono">Gorgon</span> apex terror walkers, Phase-Blink <span class="mono">Mantis Stalkers</span>, and cover-bypassing <span class="mono">Viper</span>/<span class="mono">Venom</span> neuro-toxin warfare. Top regiments: <strong>GORGON REAPER-FIST (#4)</strong>, <strong>SHADE HOVER-STRIKE (#7)</strong>, <strong>1ST GORGON SPEARHEAD (#8)</strong>.</p>
+      </section>
+
+      <!-- 07 -->
+      <section id="theaters">
+        <h2>07. Theater &amp; Map Mastery</h2>
+
+        <h3>Fulda Sprawl (<span class="mono">9 pts: A+1 · N+2 · B+3 · S+2 · C+1</span>)</h3>
+        <img src="assets/screenshots/battle_fulda_sprawl.webp" alt="Fulda Sprawl Urban River Citadel">
+        <p>Rush Bravo's <strong>3-Story Spires (<span class="mono">3F+38%</span>)</strong> during Deploy with <kbd>Y</kbd> Unload-at-Building. Split enemy AA by crossing the 3 rocky river fords or flanking with amphibious/wading armor (<span class="mono">Caiman</span>, <span class="mono">Vanguard</span>, <span class="mono">Shade</span>, <span class="mono">Hydra</span>) through North Kestrel Fields and South Blackwood.</p>
+
+        <h3>Black Forest (<span class="mono">9 pts: A+1 · N+2 · B+3 · S+2 · C+1</span>)</h3>
+        <img src="assets/screenshots/battle_black_forest.webp" alt="Black Forest Stealth Woodland Warfare">
+        <p>Over 45% dense old-growth timber shrinks vehicle sightlines to point-blank ambush distance. Screen every push with <strong>GSR radar scouts</strong> and <span class="mono">[WDS]</span> infantry; never send solo open-affinity MBTs into deep woods without <span class="mono">BMPT</span>, <span class="mono">Kiln</span>, or <span class="mono">Crawler-Mech</span> escorts.</p>
+
+        <h3>Blackout Airfield (<span class="mono">12 pts: A+1 · N+3 · B+4 · S+3 · C+1</span>)</h3>
+        <img src="assets/screenshots/battle_blackout_airfield.webp" alt="Blackout Airfield Runway and Canyon Bridges">
+        <p>Wide tarmac sightlines turn 380–415px KE tank destroyers and ATGMs into absolute kings. Never cross the central runway without popping <kbd>G</kbd> / <kbd>Shift+B</kbd> smoke, micro <kbd>R</kbd> Radar AA against SEAD, and hook across the southern canyon river with amphibious hover forces.</p>
+      </section>
+
+      <!-- 08 -->
+      <section id="armory">
+        <h2>08. 50-AP Armory &amp; Named Platoons</h2>
+        <img src="assets/screenshots/armory_platoons.webp" alt="50-AP Regiment and Named Platoon Armory">
+        <ul>
+          <li><strong>Platoon View vs. By-Tab View:</strong> Organize units into up to <strong>10 Named Combined-Arms Platoons</strong> (mapped directly to Control Groups <kbd>1</kbd>–<kbd>9</kbd>, <kbd>0</kbd>) with default formation shapes, or edit across the classic 7-tab escalating-AP matrix (<span class="mono">50 AP</span> max).</li>
+          <li><strong>Veterancy (<span class="mono">V0–V3</span>) vs. Availability:</strong> Higher veterancy boosts Accuracy, Reload, Suppression Resistance, and Recovery at the cost of fewer cards. Take elite <span class="mono">Vet 2</span> on flagship MBTs/shock troops and <span class="mono">Vet 0–1</span> on CVs, supply, and line infantry.</li>
+          <li><strong>Strong Regiment Checklist:</strong> ≥11 reserve CVs (1 armored + 1 fast/forward), ≥1 Supply truck/depot, layered Recon (UAV + GSR + combat/sniper), layered AA (Radar SAM + SEAD-immune Optical/MANPADS), smoke mortar, and multi-biome counters.</li>
+          <li><strong>Persistence &amp; Sharing:</strong> Custom armies save to <span class="mono">~/.config/neon-order/armies/</span> and export as compact shareable <span class="mono">NO1-...</span> deck codes.</li>
+        </ul>
+      </section>
+
+      <!-- 09 -->
+      <section id="ai-tips">
+        <h2>09. AI Commander Tiers &amp; 8 Winning Tips</h2>
+        <div class="ledger-wrap" style="margin-bottom:24px">
+          <table class="ledger">
+            <thead><tr><th>DIFFICULTY</th><th>COMMAND BUDGET</th><th>UNLOCKED DOCTRINE PLAYBOOK (ZERO CHEATS · HONEST FOW)</th></tr></thead>
+            <tbody>
+              <tr><td style="color:#fff;font-weight:700">EASY</td><td>2 cmd / 3.0s</td><td>Basic frontline deployment and direct sector pushes—ideal for learning controls.</td></tr>
+              <tr><td style="color:#fff;font-weight:700">MEDIUM</td><td>3 cmd / 2.0s</td><td>Cohesive squad formations, flank hooks, and opening building garrisons.</td></tr>
+              <tr><td style="color:#fff;font-weight:700">HARD</td><td>4 cmd / 1.4s</td><td>Rear raids, smoke breaches, live <kbd>R</kbd> radar evasion vs. SEAD, and medevac cycling.</td></tr>
+              <tr><td style="color:var(--ferrum-hi);font-weight:700">BRUTAL</td><td>6 cmd / 1.0s</td><td>Full Art-of-War suite: 10 terrain deployment doctrines, mid-match strategy pivots, live flank troop diversion, counter-battery artillery, and combined-arms reserve waves.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <ol>
+          <li><strong>Check <kbd>C</kbd> LOS Preview during Deploy</strong> to confirm clean sightlines before locking in ATGMs, rail-TDs, and 3F spires.</li>
+          <li><strong>Never Fight Outnumbered in the Open:</strong> Pop <kbd>G</kbd> Smoke and <kbd>Z</kbd> Reverse Move into woods/cover until your <span class="mono">+WAVE[X]</span> reinforcements arrive.</li>
+          <li><strong>Micro <kbd>R</kbd> Radar AA:</strong> Keep Radar OFF until enemy helicopters or stealth drones approach—or bait SEAD into an Optical SAM trap.</li>
+          <li><strong>Shuttle Foot Troops with Empty APCs:</strong> After dropping opening breachers, loop empty APCs (<kbd>L</kbd> Board) back to taxi arriving foot ATGMs and MANPADS to the front.</li>
+          <li><strong>Counter-Battery Immediately:</strong> Dial <kbd>B</kbd> Fire Position onto red enemy artillery pings and relocate your own guns right after firing.</li>
+          <li><strong>Flush Stubborn Garrisons Properly:</strong> Use thermobarics/neuro-toxin, direct-fire demolition (<kbd>Alt+RMB</kbd>), or smoke and bypass rather than feeding riflemen into a 3F+38% tower.</li>
+          <li><strong>Hide a Backup CV in <kbd>H</kbd> Stealth:</strong> Park a silent light CV near a quiet flank to ninja-flip a sector the moment the enemy over-commits to Bravo.</li>
+          <li><strong>Study Live Matchups in <kbd>2</kbd> AI VS AI:</strong> Toggle Fog of War off (<kbd>F</kbd>) on <span class="mono">BRUTAL</span> to watch top-ranked Regiments execute opening belts and counter-strategies in real time.</li>
+        </ol>
+      </section>
+
+    </article>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-inner">
+        <a href="index.html" class="brand-lockup">
+          <svg class="brand-mark" viewBox="0 0 48 48" fill="none" aria-hidden="true">
+            <polygon points="24,3 43,14 43,34 24,45 5,34 5,14" stroke="currentColor" stroke-width="2" style="color:var(--accent)"/>
+            <polygon points="24,10 37,24 24,38 11,24" fill="currentColor" fill-opacity="0.14" stroke="#eef4fc" stroke-width="1.5" style="color:var(--accent)"/>
+            <circle cx="24" cy="24" r="3.5" fill="#ffffff"/>
+          </svg>
+          <span class="brand-text">
+            <span class="brand-name">NEON ORDER</span>
+            <span class="brand-sub">COMMANDER'S FIELD MANUAL</span>
+          </span>
+        </a>
+        <div class="footer-links">
+          <a href="index.html">COMMAND PORTAL</a>
+          <a href="index.html#arsenal">137-UNIT ARMORY</a>
+          <a href="index.html#regiments">54-REGIMENT LEDGER</a>
+          <a href="https://github.com/orderandchaos-mkII/neon-order" target="_blank" rel="noopener">GITHUB</a>
+        </div>
+      </div>
+      <div class="footer-legal">
+        <span>NEON ORDER // PURE RUST DETERMINISTIC TACTICAL RTS</span>
+        <span>SECTOR 07 COMMAND ARCHIVE // V10 VERIFIED</span>
+      </div>
+    </div>
+  </footer>
+
+  <script src="js/app.js"></script>
+</body>
+</html>

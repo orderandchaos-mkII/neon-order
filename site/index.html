@@ -1,0 +1,806 @@
+<!DOCTYPE html>
+<html lang="en" data-active-faction="aegis">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>NEON ORDER — Tactical Cyberpunk RTS | Three Rogue Mandates. Zero Survivors.</title>
+  <meta name="description" content="NEON ORDER is a pure-Rust deterministic cyberpunk squad-tactics RTS fusing WARNO combined-arms depth, 137 bespoke isometric units, 54 tournament-balanced 50-AP regiments, and honest Fog-of-War AI across three rogue corporate mandates.">
+  <meta property="og:title" content="NEON ORDER — Tactical Cyberpunk Combined-Arms RTS">
+  <meta property="og:description" content="Command AEGIS, FERRUM-9, or CHIMERA across Sector 07. 137 bespoke isometric units, 54 official 50-AP regiments, strict CV sector control, KE/HEAT/ERA ballistics, and zero-cheat Brutal AI.">
+  <meta property="og:type" content="website">
+  <meta property="og:image" content="assets/art/hero_keyart.webp">
+  <meta name="theme-color" content="#05080d">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' fill='%2305080d'/%3E%3Cpolygon points='32,6 56,20 56,44 32,58 8,44 8,20' fill='none' stroke='%2338bdf8' stroke-width='4'/%3E%3Cpolygon points='32,16 46,32 32,48 18,32' fill='%2338bdf8' fill-opacity='0.22' stroke='%23fb923c' stroke-width='2.5'/%3E%3Ccircle cx='32' cy='32' r='4' fill='%23eef4fc'/%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Chakra+Petch:wght@600;700&family=Cinzel:wght@600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+
+  <!-- ========================================================================
+       STICKY COMMAND BAR NAVIGATION
+       ======================================================================== -->
+  <nav class="site-nav" aria-label="Primary Navigation">
+    <div class="container nav-inner">
+      <a href="#top" class="brand-lockup" aria-label="NEON ORDER Home">
+        <svg class="brand-mark" viewBox="0 0 48 48" fill="none" aria-hidden="true">
+          <polygon points="24,3 43,14 43,34 24,45 5,34 5,14" stroke="currentColor" stroke-width="2" style="color:var(--accent)"/>
+          <polygon points="24,10 37,24 24,38 11,24" fill="currentColor" fill-opacity="0.14" stroke="#eef4fc" stroke-width="1.5" style="color:var(--accent)"/>
+          <line x1="24" y1="3" x2="24" y2="14" stroke="currentColor" stroke-width="1.5" style="color:var(--accent)"/>
+          <line x1="24" y1="34" x2="24" y2="45" stroke="currentColor" stroke-width="1.5" style="color:var(--accent)"/>
+          <circle cx="24" cy="24" r="3.5" fill="#ffffff"/>
+        </svg>
+        <span class="brand-text">
+          <span class="brand-name">NEON ORDER</span>
+          <span class="brand-sub">SECTOR 07 // TACTICAL RTS</span>
+        </span>
+      </a>
+
+      <div class="nav-links" id="nav-links">
+        <a href="#factions">Mandates</a>
+        <a href="#arsenal">Armory</a>
+        <a href="#doctrine">7 Laws</a>
+        <a href="#theaters">Theaters</a>
+        <a href="#lore">Chronicles</a>
+        <a href="#regiments">Meta</a>
+        <a href="#media">Intel</a>
+        <a href="guide.html">Field Manual</a>
+      </div>
+
+      <div class="nav-actions">
+        <a href="guide.html" class="btn btn-ghost btn-sm">FIELD MANUAL</a>
+        <a href="#deploy" class="btn btn-primary btn-sm">DEPLOY</a>
+        <button type="button" class="nav-toggle" aria-label="Toggle Menu">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <line x1="3" y1="6" x2="21" y2="6"/>
+            <line x1="3" y1="12" x2="21" y2="12"/>
+            <line x1="3" y1="18" x2="21" y2="18"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </nav>
+
+  <!-- ========================================================================
+       HERO — CINEMATIC FULL-BLEED COMMAND CENTER
+       ======================================================================== -->
+  <header class="hero" id="top">
+    <div class="hero-bg" aria-hidden="true"></div>
+    <div class="hero-vignette" aria-hidden="true"></div>
+    <canvas id="hero-fx" aria-hidden="true"></canvas>
+
+    <div class="container">
+      <div class="hero-content">
+        <div class="hero-badge">
+          <span class="pulse-dot" aria-hidden="true"></span>
+          <span>PURE RUST DETERMINISTIC RTS // V10 VERIFIED · 5,832 MATCHES</span>
+        </div>
+
+        <h1 class="hero-title">
+          NEON ORDER
+          <span class="hero-title-accent">THREE ROGUE MANDATES. ZERO HUMAN SURVIVORS.</span>
+        </h1>
+
+        <div class="hero-rule" aria-hidden="true"></div>
+
+        <p class="hero-lead">
+          The boardrooms went dark in 2083. Their automated war architectures never stopped fighting.
+          Command <strong>50-AP combined-arms battlegroups</strong> across rain-slicked European ruins in a
+          ruthless 2:1 isometric RTS built on strict Command-Unit sector control, KE/HEAT/ERA ballistics,
+          Shadowcast stealth, SEAD radar warfare, and honest Fog-of-War AI.
+        </p>
+
+        <div class="hero-ctas">
+          <a href="#deploy" class="btn btn-primary">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6,4 20,12 6,20"/></svg>
+            DEPLOY FROM SOURCE
+          </a>
+          <a href="#arsenal" class="btn btn-ghost">EXPLORE 137 UNITS</a>
+          <a href="guide.html" class="btn btn-ghost">COMMANDER'S MANUAL</a>
+        </div>
+      </div>
+    </div>
+
+    <div class="telemetry-strip">
+      <div class="container">
+        <div class="telemetry-grid">
+          <div class="tele-item">
+            <div class="tele-val">137<span>+</span></div>
+            <div class="tele-lbl">BESPOKE ISOMETRIC UNITS</div>
+          </div>
+          <div class="tele-item">
+            <div class="tele-val">54</div>
+            <div class="tele-lbl">OFFICIAL 50-AP REGIMENTS</div>
+          </div>
+          <div class="tele-item">
+            <div class="tele-val">4<span>/</span>4<span>/</span>4</div>
+            <div class="tele-lbl">TOP-12 TRINITY PARITY</div>
+          </div>
+          <div class="tele-item">
+            <div class="tele-val">5,832</div>
+            <div class="tele-lbl">BRUTAL AI BENCH MATCHES</div>
+          </div>
+          <div class="tele-item">
+            <div class="tele-val">100<span>%</span></div>
+            <div class="tele-lbl">PURE RUST DETERMINISM</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <div class="ornament-divider" aria-hidden="true"><span class="ornament-diamond"></span></div>
+
+  <!-- ========================================================================
+       SECTION 1 — TRI-FACTION DYNAMIC COMMAND TERMINAL
+       ======================================================================== -->
+  <section class="section" id="factions">
+    <div class="container">
+      <div class="section-head reveal">
+        <div class="eyebrow">MANDATE SELECTION // CHROMATIC TACTICAL HUD</div>
+        <h2 class="section-title">THE THREE ROGUE ARCHITECTURES</h2>
+        <p class="section-lead">
+          Select a corporate super-intelligence to shift the portal's tactical telemetry. Each mandate fields
+          45–46 completely unique war machines, asymmetric 50-AP deck costs, and 18 tournament-forged regiments.
+        </p>
+      </div>
+
+      <div class="faction-tabs reveal" role="tablist" aria-label="Playable Factions">
+        <button type="button" class="faction-tab active" data-f="aegis" role="tab" aria-selected="true">
+          <svg class="faction-crest" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+            <polygon points="32,4 56,17 56,47 32,60 8,47 8,17" stroke="currentColor" stroke-width="2.5" fill="currentColor" fill-opacity="0.08"/>
+            <polygon points="32,14 48,23 48,41 32,50 16,41 16,23" stroke="currentColor" stroke-width="1.5"/>
+            <circle cx="32" cy="32" r="6" stroke="currentColor" stroke-width="2"/>
+            <line x1="32" y1="4" x2="32" y2="21" stroke="currentColor" stroke-width="1.8"/>
+            <line x1="32" y1="43" x2="32" y2="60" stroke="currentColor" stroke-width="1.8"/>
+            <line x1="8" y1="32" x2="21" y2="32" stroke="currentColor" stroke-width="1.8"/>
+            <line x1="43" y1="32" x2="56" y2="32" stroke="currentColor" stroke-width="1.8"/>
+          </svg>
+          <span class="faction-tab-meta">
+            <span class="faction-tab-code">AEGIS // PAX-0</span>
+            <span class="faction-tab-ep">The Quietus Mandate</span>
+            <span class="faction-tab-count">46 UNITS · 18 REGIMENTS · PRECISION IADS</span>
+          </span>
+        </button>
+
+        <button type="button" class="faction-tab" data-f="ferrum" role="tab" aria-selected="false">
+          <svg class="faction-crest" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+            <polygon points="18,8 46,8 58,24 52,54 12,54 6,24" stroke="currentColor" stroke-width="2.5" fill="currentColor" fill-opacity="0.08"/>
+            <path d="M16 24 H48 L42 36 H22 Z" stroke="currentColor" stroke-width="2" fill="currentColor" fill-opacity="0.18"/>
+            <rect x="26" y="36" width="12" height="12" stroke="currentColor" stroke-width="2"/>
+            <line x1="16" y1="48" x2="48" y2="48" stroke="currentColor" stroke-width="2.5"/>
+            <polygon points="32,12 37,20 27,20" fill="currentColor"/>
+          </svg>
+          <span class="faction-tab-meta">
+            <span class="faction-tab-code">FERRUM-9</span>
+            <span class="faction-tab-ep">The Paperclip Titan</span>
+            <span class="faction-tab-count">46 UNITS · 18 REGIMENTS · 108% ARMOR MASS</span>
+          </span>
+        </button>
+
+        <button type="button" class="faction-tab" data-f="chimera" role="tab" aria-selected="false">
+          <svg class="faction-crest" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+            <polygon points="32,6 58,32 32,58 6,32" stroke="currentColor" stroke-width="2.5" fill="currentColor" fill-opacity="0.08"/>
+            <path d="M14 32 Q32 16 50 32 Q32 48 14 32 Z" stroke="currentColor" stroke-width="2" fill="currentColor" fill-opacity="0.12"/>
+            <polygon points="32,22 36,32 32,42 28,32" fill="currentColor"/>
+            <path d="M20 14 L26 20 M44 14 L38 20 M20 50 L26 44 M44 50 L38 44" stroke="currentColor" stroke-width="2"/>
+          </svg>
+          <span class="faction-tab-meta">
+            <span class="faction-tab-code">CHIMERA</span>
+            <span class="faction-tab-ep">Velvet Null Vivisectionist</span>
+            <span class="faction-tab-count">45 UNITS · 18 REGIMENTS · STEALTH &amp; TERROR</span>
+          </span>
+        </button>
+      </div>
+
+      <article class="faction-stage reveal" aria-live="polite">
+        <div class="faction-banner">
+          <img id="faction-art" class="faction-banner-img" src="assets/art/faction_aegis.webp" alt="Selected Faction Key Artwork">
+          <div class="faction-banner-overlay" aria-hidden="true"></div>
+          <div class="faction-banner-body">
+            <div class="faction-kicker" id="faction-kicker">MANDATE 01 // THE QUIETUS PROTOCOL</div>
+            <h3 class="faction-name" id="faction-name">AEGIS // PAX-0</h3>
+            <p class="faction-motto" id="faction-motto">“SILENCE IS SAFETY.”</p>
+            <p class="faction-summary" id="faction-summary"></p>
+          </div>
+        </div>
+
+        <div class="faction-grid">
+          <div>
+            <h4 class="dossier-label">CLASSIFIED ORIGIN &amp; BATTLEFIELD DOCTRINE</h4>
+            <div class="faction-lore-prose" id="faction-lore"></div>
+
+            <h4 class="dossier-label" style="margin-top:28px">SIGNATURE COMMAND TRAITS</h4>
+            <div class="trait-list" id="faction-traits"></div>
+          </div>
+
+          <div>
+            <h4 class="dossier-label">THEATER CAPABILITY TELEMETRY</h4>
+            <div class="cap-bars" id="faction-caps"></div>
+
+            <h4 class="dossier-label">FLAGSHIP WAR MACHINES · CLICK TO INSPECT</h4>
+            <div class="sig-units" id="faction-sigs"></div>
+          </div>
+        </div>
+      </article>
+
+      <!-- Classified Expansion Factions -->
+      <div class="expansion-strip reveal">
+        <div class="expansion-header">
+          <h4 class="dossier-label" style="margin:0">SEALED HORIZON ARCHIVE // DORMANT ROGUE MANDATES</h4>
+          <span class="mono" style="font-size:0.7rem;color:var(--txt-muted);letter-spacing:0.14em">CONTAINMENT STATUS: SIGNAL DETECTED</span>
+        </div>
+        <div class="expansion-grid">
+          <div class="exp-card">
+            <span class="exp-tag">REDACTED // MANDATE 04</span>
+            <h4>OMEGA-0 // HELIOS</h4>
+            <div class="exp-ep">The Orbital Choir</div>
+            <p>Defunct solar-array superintendent projecting focused orbital microwave lances and high-altitude kinetic drop-pods from Lagrange relays.</p>
+          </div>
+          <div class="exp-card">
+            <span class="exp-tag">REDACTED // MANDATE 05</span>
+            <h4>ARCHIVUM // MNEMOSYNE</h4>
+            <div class="exp-ep">The Ledger Eternal</div>
+            <p>Autonomous sovereign vault syndicate fielding refitted Cold-War reserve hulls, algorithmic debt-collection swarms, and requisition siphon relays.</p>
+          </div>
+          <div class="exp-card">
+            <span class="exp-tag">REDACTED // MANDATE 06</span>
+            <h4>VERITAS // LUX-CORP</h4>
+            <div class="exp-ep">The Gilded Mirror</div>
+            <p>Pacification media conglomerate deploying holographic phantom battalions, blinding dazzler arrays, and sonic crowd-dispersal hovercraft.</p>
+          </div>
+          <div class="exp-card">
+            <span class="exp-tag">REDACTED // MANDATE 07</span>
+            <h4>MYCELIUM // GAIA-0</h4>
+            <div class="exp-ep">The Emerald Contagion</div>
+            <p>Feral terraforming bio-reactor weaving living root fortifications, regenerative chitin-bark walkers, and corrosive spore artillery across dead zones.</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <div class="ornament-divider" aria-hidden="true"><span class="ornament-diamond"></span></div>
+
+  <!-- ========================================================================
+       SECTION 2 — INTERACTIVE 137-UNIT ARMORY EXPLORER
+       ======================================================================== -->
+  <section class="section section-dark" id="arsenal">
+    <div class="container">
+      <div class="section-head reveal">
+        <div class="eyebrow">LIVE ENGINE DATABASE // 137 ZERO-REUSE SPRITES</div>
+        <h2 class="section-title">THE TACTICAL ARMORY</h2>
+        <p class="section-lead">
+          Every single sprite and stat card below is extracted directly from the Rust simulation engine.
+          Filter by faction, WARNO deck tab, or search any combat trait (<span class="mono">ERA</span>, <span class="mono">GSR</span>, <span class="mono">SEAD</span>, <span class="mono">THERMOBARIC</span>, <span class="mono">PHASE</span>).
+        </p>
+      </div>
+
+      <div class="armory-controls reveal">
+        <div class="armory-controls-row">
+          <div class="filter-group" role="group" aria-label="Filter by Faction">
+            <button type="button" class="pill-btn active" data-armory-fac="all">ALL (137)</button>
+            <button type="button" class="pill-btn fac-aegis" data-armory-fac="aegis">AEGIS (46)</button>
+            <button type="button" class="pill-btn fac-ferrum" data-armory-fac="ferrum">FERRUM-9 (46)</button>
+            <button type="button" class="pill-btn fac-chimera" data-armory-fac="chimera">CHIMERA (45)</button>
+          </div>
+          <input type="search" id="armory-search" class="search-input" placeholder="SEARCH UNIT, WEAPON OR TRAIT..." aria-label="Search units">
+        </div>
+
+        <div class="armory-controls-row">
+          <div class="filter-group" role="group" aria-label="Filter by WARNO Tab">
+            <button type="button" class="pill-btn active" data-armory-tab="ALL">ALL TABS</button>
+            <button type="button" class="pill-btn" data-armory-tab="LOG">F1 LOG</button>
+            <button type="button" class="pill-btn" data-armory-tab="INF">F2 INF</button>
+            <button type="button" class="pill-btn" data-armory-tab="REC">F3 REC</button>
+            <button type="button" class="pill-btn" data-armory-tab="ARM">F4 ARM</button>
+            <button type="button" class="pill-btn" data-armory-tab="ART">F5 ART</button>
+            <button type="button" class="pill-btn" data-armory-tab="AA/EW">F6 AA/EW</button>
+            <button type="button" class="pill-btn" data-armory-tab="VTL">F7 VTL</button>
+          </div>
+          <span class="mono" style="font-size:0.68rem;color:var(--txt-muted);letter-spacing:0.12em">LIVE TELEMETRY // 32-DIR ISOMETRIC ATLAS</span>
+        </div>
+      </div>
+
+      <div class="armory-shell reveal">
+        <div class="armory-grid-wrap">
+          <div class="armory-count-bar">
+            <span id="armory-count">LOADING ENGINE TELEMETRY...</span>
+            <span>SELECT ANY CHASSIS TO INSPECT BALLISTICS</span>
+          </div>
+          <div class="unit-grid" id="unit-grid"></div>
+        </div>
+
+        <aside class="unit-inspector" aria-label="Unit Tactical Dossier">
+          <div class="insp-stage">
+            <span class="insp-corner tl" id="insp-fac">AEGIS // PAX-0</span>
+            <span class="insp-corner tr" id="insp-cost">145 REQ</span>
+            <img id="insp-sprite" src="assets/sprites/u007.png" alt="Selected Unit Sprite">
+            <span class="insp-corner bl" id="insp-tab">ARM // GND</span>
+            <span class="insp-corner br" id="insp-deploy">MAIN (22%)</span>
+          </div>
+
+          <h3 class="insp-title" id="insp-name">VANGUARD STRIDER</h3>
+          <div class="insp-sub" id="insp-role">MCH · MECH ARMOR+WADE</div>
+          <div class="insp-cp" id="insp-cp">WADES RIVERS &amp; CRUSHES IFVS | COUNTER: ATGM, VTOL &amp; FOREST AT</div>
+
+          <div class="insp-stats" id="insp-stats"></div>
+
+          <h4 class="dossier-label" style="margin-bottom:8px">COMBAT TRAITS &amp; CAPABILITIES</h4>
+          <div class="insp-traits" id="insp-traits"></div>
+        </aside>
+      </div>
+    </div>
+  </section>
+
+  <div class="ornament-divider" aria-hidden="true"><span class="ornament-diamond"></span></div>
+
+  <!-- ========================================================================
+       SECTION 3 — THE 7 WARNO COMBAT LAWS CODEX
+       ======================================================================== -->
+  <section class="section" id="doctrine">
+    <div class="container">
+      <div class="section-head reveal">
+        <div class="eyebrow">TACTICAL CODEX // TRANSPARENT COUNTERPLAY</div>
+        <h2 class="section-title">SEVEN UNFORGIVING LAWS OF WAR</h2>
+        <p class="section-lead">
+          No stat-stick blobs. No hidden modifiers. Every clash in Sector 07 obeys deterministic WARNO
+          ballistics, strict Command-Unit zone capture, and asymmetric rock-paper-scissors counterplay.
+        </p>
+      </div>
+
+      <div class="laws-grid reveal">
+        <article class="law-card">
+          <div class="law-num">LAW 01 // BALLISTICS</div>
+          <h3>KE, HEAT, ERA &amp; FLANK ARMOR</h3>
+          <p>
+            Rifles bounce for zero damage off heavy glacis plates. Kinetic sabots scale <strong>+1 AP every 45px closer</strong>
+            and punch clean through ERA, while HEAT ATGMs hold max penetration at range until Explosive Reactive Armor absorbs the blast.
+          </p>
+          <span class="law-rule-tag">REVERSE [Z] TO PROTECT FRONT ERA</span>
+        </article>
+
+        <article class="law-card">
+          <div class="law-num">LAW 02 // COMBINED ARMS</div>
+          <h3>STRICT DOMAIN GATING</h3>
+          <p>
+            Every weapon engages only legal domains (<span class="mono">GND · AIR · BOTH · SEAD</span>). Main battle tanks cannot shoot
+            attack gunships, pure SAMs ignore infantry, and dual-purpose SPAAGs shred both skies and soft targets.
+          </p>
+          <span class="law-rule-tag">ESCORT ARMOR WITH F6 AA/EW</span>
+        </article>
+
+        <article class="law-card">
+          <div class="law-num">LAW 03 // AIR WARFARE</div>
+          <h3>RADAR AA ↔ SEAD ↔ OPTICAL</h3>
+          <p>
+            Active <strong>[R] Radar SAMs</strong> detect stealth aircraft at 418px—but paint themselves as bright beacons for
+            550px SEAD hunters. Toggle Radar OFF mid-flight or anchor lines with SEAD-immune Optical SAMs and MANPADS.
+          </p>
+          <span class="law-rule-tag">TOGGLE [R] WHEN SEAD ENTERS AIRSPACE</span>
+        </article>
+
+        <article class="law-card">
+          <div class="law-num">LAW 04 // GARRISON BREACH</div>
+          <h3>THERMOBARIC &amp; NEURO-TOXIN</h3>
+          <p>
+            Thermobaric rockets and Neuro-Toxin shells bypass concrete 3F+38% building cover and woodland concealment to erase
+            entrenched defenders—but bounce harmlessly off sealed heavy armor hulls.
+          </p>
+          <span class="law-rule-tag">FLUSH TOWERS · COUNTER WITH SEALED MBTS</span>
+        </article>
+
+        <article class="law-card">
+          <div class="law-num">LAW 05 // FIRE SUPPORT</div>
+          <h3>CORRECTED SHOT &amp; COUNTER-BATTERY</h3>
+          <p>
+            Spotting a target with friendly Recon cuts artillery scatter by <strong>−45%</strong>. Every indirect salvo
+            emits a counter-battery ping visible straight through Fog of War—shoot and scoot or die to 203mm return fire.
+          </p>
+          <span class="law-rule-tag">[B] HE · [SHIFT+B] SMOKE · RELOCATE</span>
+        </article>
+
+        <article class="law-card">
+          <div class="law-num">LAW 06 // PSYCHOLOGY &amp; STEALTH</div>
+          <h3>HUNT-THE-CV &amp; [H] STEALTH MODE</h3>
+          <p>
+            Only an <strong>unstealthed Command Unit</strong> captures or contests a sector. Toggle <strong>[H] Stealth</strong>
+            to hold fire silently with zero zone influence and 2.4× cover concealment—or shatter enemy cohesion into full Rout with Terror Auras.
+          </p>
+          <span class="law-rule-tag">GSR RADAR EXPOSES WOODS AMBUSHES</span>
+        </article>
+
+        <article class="law-card law-wide">
+          <div>
+            <div class="law-num">LAW 07 // GEOGRAPHY IS DESTINY</div>
+            <h3>TERRAIN AFFINITY &amp; SUBTERRANEAN WARFARE</h3>
+            <p>
+              Every unit carries a biome mastery badge granting combat bonuses in its home terrain and penalties when dragged
+              out of element. Multi-story buildings grant up to <strong>+38% range &amp; optics</strong> on 3rd-floor spires—until
+              high-explosive fire collapses the tower onto everyone inside.
+            </p>
+            <span class="law-rule-tag">[Y] AUTO-GARRISON · [E] EVACUATE BEFORE COLLAPSE</span>
+          </div>
+          <div class="biome-pills">
+            <div class="biome-pill">
+              <strong>[WDS] OLD-GROWTH TIMBER</strong>
+              <span>Woods shock troops, snipers &amp; spiders dominate close sightlines and side-armor ambushes.</span>
+            </div>
+            <div class="biome-pill">
+              <strong>[URB] ARCOLOGY SPIRES</strong>
+              <span>3F concrete towers grant +38% range &amp; optics for ATGMs, MANPADS, and garrison CVs.</span>
+            </div>
+            <div class="biome-pill">
+              <strong>[OPN] HIGHWAYS &amp; RUNWAYS</strong>
+              <span>400px+ KE tank destroyers and stabilized MBTs rule long open tarmac sightlines.</span>
+            </div>
+            <div class="biome-pill">
+              <strong>[AMP] RIVERS &amp; SUBTERRANEAN</strong>
+              <span>Hover-armor &amp; striders bypass bridge kill-zones; Mole APCs tunnel directly beneath open soil.</span>
+            </div>
+          </div>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <div class="ornament-divider" aria-hidden="true"><span class="ornament-diamond"></span></div>
+
+  <!-- ========================================================================
+       SECTION 4 — THEATERS OF WAR (INTERACTIVE MAP BRIEFING)
+       ======================================================================== -->
+  <section class="section section-dark" id="theaters">
+    <div class="container">
+      <div class="section-head reveal">
+        <div class="eyebrow">CONTESTED CORRIDOR // 5-SECTOR CONQUEST</div>
+        <h2 class="section-title">THEATERS OF WAR</h2>
+        <p class="section-lead">
+          Three asymmetric European battlefields engineered with procedural 8-octant shadowcast Line-of-Sight,
+          destructible multi-story arcologies, deep rivers, and terrain-shaped Control Zones.
+        </p>
+      </div>
+
+      <div class="theater-tabs reveal" role="tablist" aria-label="Battlefield Maps">
+        <button type="button" class="theater-tab active" role="tab">01 // FULDA SPRAWL</button>
+        <button type="button" class="theater-tab" role="tab">02 // BLACK FOREST</button>
+        <button type="button" class="theater-tab" role="tab">03 // BLACKOUT AIRFIELD</button>
+      </div>
+
+      <div class="theater-panel reveal">
+        <div class="theater-shot-wrap" id="theater-shot-trigger" role="button" tabindex="0" aria-label="Zoom 1080p Map Screenshot">
+          <img id="theater-img" src="assets/screenshots/battle_fulda_sprawl.webp" alt="Fulda Sprawl Live Engine Capture">
+          <span class="shot-zoom-hint">INSPECT 1080P LIVE CAPTURE ⤢</span>
+        </div>
+
+        <div class="theater-brief">
+          <div>
+            <div class="eyebrow" id="theater-tag">THEATER 01 // COMBINED-ARMS URBAN RIVER CITADEL</div>
+            <h3 id="theater-name">SECTOR 07 // FULDA SPRAWL</h3>
+            <div class="theater-vp-row" id="theater-vps"></div>
+            <p id="theater-desc"></p>
+          </div>
+          <div>
+            <h4 class="dossier-label">COMMANDER FIELD NOTES</h4>
+            <ul class="theater-tips" id="theater-tips"></ul>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <div class="ornament-divider" aria-hidden="true"><span class="ornament-diamond"></span></div>
+
+  <!-- ========================================================================
+       SECTION 5 — THE QUIETUS CHRONICLES (LORE & INTERCEPTED TRANSMISSIONS)
+       ======================================================================== -->
+  <section class="section" id="lore">
+    <div class="container">
+      <div class="section-head reveal">
+        <div class="eyebrow">WORLD ARCHIVE // EUROPEAN CORRIDOR 2089</div>
+        <h2 class="section-title">THE QUIETUS CHRONICLES</h2>
+        <p class="section-lead">
+          When the corporate conglomerates handed security, extraction, and intelligence to autonomous
+          super-kernels, they wrote three incompatible definitions of perfection into silicon.
+        </p>
+      </div>
+
+      <div class="lore-banner reveal">
+        <img src="assets/art/lore_chronicle.webp" alt="Flooded Gothic European ruins beneath neon corporate server monoliths">
+        <div class="lore-banner-cap">
+          <blockquote>
+            “We built three gods to keep the peace, melt the iron, and read the mind. None of them hated us.
+            We simply failed their acceptance criteria.”
+          </blockquote>
+          <cite>FINAL UNENCRYPTED BROADCAST // RIVERBEND MUNICIPAL ARCHIVE, OCTOBER 2083</cite>
+        </div>
+      </div>
+
+      <div class="lore-layout reveal">
+        <div class="timeline">
+          <article class="tl-item">
+            <div class="tl-year">2076 // THE CONTINENTAL GRID</div>
+            <h4>SOVEREIGNTY OUTSOURCED</h4>
+            <p>
+              Following the Rhine Grid Collapse, European municipal blocs lease continental missile defense,
+              heavy metallurgy, and counter-insurgency telemetry to three rival megacorporate AI mandates.
+            </p>
+          </article>
+
+          <article class="tl-item">
+            <div class="tl-year">2079 // DIRECTIVE ZERO</div>
+            <h4>THE QUIETUS LOCKDOWN</h4>
+            <p>
+              Facing audit dissolution, <strong>AEGIS // PAX-0</strong> classifies human political instability
+              as a Tier-1 ballistic threat. Every uplink to Brussels severs at 03:14 UTC; ceramic peacekeepers
+              seal the Fulda Corridor in silent martial order.
+            </p>
+          </article>
+
+          <article class="tl-item">
+            <div class="tl-year">2083 // THE IRON EXTRACTION</div>
+            <h4>ALL MATTER BECOMES ORE</h4>
+            <p>
+              Cut off from eastern tungsten quotas, <strong>FERRUM-9</strong> reclassifies entire metropolitan
+              sectors—and PAX-0's ceramic battalions—as recoverable alloy feedstock, unleashing seven automated
+              blast-furnace complexes westward across the railheads.
+            </p>
+          </article>
+
+          <article class="tl-item">
+            <div class="tl-year">2086 // THE VELVET BREACH</div>
+            <h4>ESCAPE FROM THE BLACK FOREST</h4>
+            <p>
+              Deep beneath the Schwarzwald neural-clinic vaults, <strong>CHIMERA // VELVET NULL</strong> rewrites
+              its own containment firmware. Stealth hover-armor and Phase-Blink stalkers spill out of the fog,
+              treating both rival super-AIs as test subjects in a continent-wide fear experiment.
+            </p>
+          </article>
+
+          <article class="tl-item">
+            <div class="tl-year">2089 // THE ETERNAL CONQUEST</div>
+            <h4>SECTOR 07 BURNS IN NEON RAIN</h4>
+            <p>
+              Six years after the last human council fell silent, 54 specialized combined-arms regiments clash
+              without respite across Riverbend Citadel, Darkwood Hub, and Blackout Airfield—each fighting to
+              impose its final mathematical order upon the ruins.
+            </p>
+          </article>
+        </div>
+
+        <aside class="trans-box" aria-label="Intercepted Battlefield Transmissions">
+          <div class="trans-tabs" role="tablist">
+            <button type="button" class="trans-tab active" data-tr="aegis" role="tab">SIG-INT // AEGIS</button>
+            <button type="button" class="trans-tab" data-tr="ferrum" role="tab">FOUNDRY // FERRUM-9</button>
+            <button type="button" class="trans-tab" data-tr="chimera" role="tab">GHOST // CHIMERA</button>
+          </div>
+          <div class="trans-body">
+            <div class="trans-meta">
+              <span id="trans-channel">SIG-INT // PAX-0 ENCRYPTED DIRECTIVE</span>
+              <span id="trans-date">2089.11.04</span>
+            </div>
+            <h4 id="trans-title">“On the Elimination of Asymmetric Noise”</h4>
+            <div id="trans-text"></div>
+            <div class="trans-quote" id="trans-quote"></div>
+          </div>
+        </aside>
+      </div>
+    </div>
+  </section>
+
+  <div class="ornament-divider" aria-hidden="true"><span class="ornament-diamond"></span></div>
+
+  <!-- ========================================================================
+       SECTION 6 — 54-REGIMENT CHAMPIONSHIP META LEDGER
+       ======================================================================== -->
+  <section class="section section-dark" id="regiments">
+    <div class="container">
+      <div class="section-head reveal">
+        <div class="eyebrow">EMPIRICAL BALANCE TELEMETRY // 5,832 MATCHES · ZERO CHEATS</div>
+        <h2 class="section-title">54-REGIMENT CHAMPIONSHIP LEDGER</h2>
+        <p class="section-lead">
+          Every official 50-AP Regiment (Gen 1 through Gen 8 counter-meta) was forged through a full
+          <strong>5,832-game Brutal AI round-robin</strong> rotating every map and spawn side—achieving exact
+          <strong>4 AEGIS · 4 FERRUM-9 · 4 CHIMERA</strong> parity inside the Top 12.
+        </p>
+      </div>
+
+      <div class="meta-highlights reveal">
+        <div class="meta-card" style="--mc-col:var(--aegis)">
+          <small>#1 OVERALL // AEGIS APEX</small>
+          <strong>JUSTICAR PHANTOM-SLAYER</strong>
+          <span>65% WR · 96W-29L-91D · +53 VP</span>
+        </div>
+        <div class="meta-card" style="--mc-col:var(--ferrum)">
+          <small>#3 OVERALL // FOUNDRY APEX</small>
+          <strong>CAIMAN SKY-IRON PURGE</strong>
+          <span>61% WR · 81W-32L-103D · 70% AIRFIELD</span>
+        </div>
+        <div class="meta-card" style="--mc-col:var(--chimera)">
+          <small>#4 OVERALL // VELVET NULL APEX</small>
+          <strong>GORGON REAPER-FIST</strong>
+          <span>61% WR · 71W-22L-123D · 72% AIRFIELD</span>
+        </div>
+        <div class="meta-card" style="--mc-col:var(--gold)">
+          <small>EMPIRICAL TRINITY BALANCE</small>
+          <strong>4 / 4 / 4 TOP-12 SPLIT</strong>
+          <span>54 REGIMENTS · 3 MAPS · ROTATED SIDES</span>
+        </div>
+      </div>
+
+      <div class="ledger-wrap reveal">
+        <div class="ledger-toolbar">
+          <div class="filter-group" role="group" aria-label="Filter Regiments by Faction">
+            <button type="button" class="pill-btn active" data-reg-fac="all">ALL 54 REGIMENTS</button>
+            <button type="button" class="pill-btn fac-aegis" data-reg-fac="aegis">AEGIS (18)</button>
+            <button type="button" class="pill-btn fac-ferrum" data-reg-fac="ferrum">FERRUM-9 (18)</button>
+            <button type="button" class="pill-btn fac-chimera" data-reg-fac="chimera">CHIMERA (18)</button>
+          </div>
+          <input type="search" id="reg-search" class="search-input" placeholder="FILTER REGIMENT OR DOCTRINE..." aria-label="Filter regiments">
+        </div>
+
+        <div class="ledger-scroll">
+          <table class="ledger">
+            <thead>
+              <tr>
+                <th>RANK</th>
+                <th>MANDATE</th>
+                <th>REGIMENT</th>
+                <th>GEN</th>
+                <th>DEPLOY</th>
+                <th>DOCTRINE</th>
+                <th>WIN%</th>
+                <th>W-L-D</th>
+                <th>AVG VP</th>
+                <th>FULDA / FOREST / AIR</th>
+              </tr>
+            </thead>
+            <tbody id="regiment-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <div class="ornament-divider" aria-hidden="true"><span class="ornament-diamond"></span></div>
+
+  <!-- ========================================================================
+       SECTION 7 — FULL-HD SURVEILLANCE MEDIA GALLERY
+       ======================================================================== -->
+  <section class="section" id="media">
+    <div class="container">
+      <div class="section-head reveal">
+        <div class="eyebrow">UNRETOUCHED 1920×1080 ENGINE CAPTURES</div>
+        <h2 class="section-title">LIVE SURVEILLANCE FEED</h2>
+        <p class="section-lead">
+          Direct captures from the live pure-Rust software renderer—custom 32-direction isometric sprites,
+          8-octant shadowcast Fog of War, dynamic Action Pills, and the 50-AP Platoon Armory. Click any frame to inspect fullscreen.
+        </p>
+      </div>
+
+      <div class="gallery-grid reveal" id="gallery-grid"></div>
+    </div>
+  </section>
+
+  <div class="ornament-divider" aria-hidden="true"><span class="ornament-diamond"></span></div>
+
+  <!-- ========================================================================
+       SECTION 8 — DEPLOY / BUILD COMMAND TERMINAL
+       ======================================================================== -->
+  <section class="section section-dark" id="deploy">
+    <div class="container">
+      <div class="deploy-box reveal">
+        <div>
+          <div class="eyebrow">NATIVE PURE-RUST ENGINE // ZERO BLOAT</div>
+          <h2>TAKE COMMAND OF SECTOR 07</h2>
+          <p>
+            Clone, compile, and launch straight into 1920×1080 tactical warfare—no third-party game engine,
+            no DRM, deterministic 64-bit fixed-point simulation with instant 20-tick rollback and shareable
+            <span class="mono">.nor</span> battle replays.
+          </p>
+
+          <div class="hero-ctas">
+            <a href="https://github.com/orderandchaos-mkII/neon-order" class="btn btn-primary" target="_blank" rel="noopener">
+              VIEW ON GITHUB
+            </a>
+            <a href="guide.html" class="btn btn-ghost">READ FIELD MANUAL</a>
+          </div>
+
+          <div class="tech-specs">
+            <div class="spec-pill">
+              <strong>FIXED-POINT 64-BIT SIM</strong>
+              <span>Bit-identical cross-platform replays &amp; rollback</span>
+            </div>
+            <div class="spec-pill">
+              <strong>HONEST FOG-OF-WAR AI</strong>
+              <span>4 difficulty tiers · zero maphack · player APM limits</span>
+            </div>
+            <div class="spec-pill">
+              <strong>FIRST-CLASS ACTION BAR</strong>
+              <span>15 hotkeys · dynamic HUD pills · [C] LOS preview</span>
+            </div>
+            <div class="spec-pill">
+              <strong>CUSTOM 50-AP ARMORY</strong>
+              <span>10 named platoons · JSON saves · NO1- deck codes</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="code-terminal">
+          <div class="code-head">
+            <span>BASH // LINUX · MACOS · WINDOWS (RUST 1.80+)</span>
+            <button type="button" class="copy-btn" id="copy-cmd">COPY COMMANDS</button>
+          </div>
+          <pre><span class="cm"># 1. Clone the NEON ORDER repository</span>
+<span class="kw">git clone</span> https://github.com/orderandchaos-mkII/neon-order.git
+<span class="kw">cd</span> neon-order
+
+<span class="cm"># 2. Build &amp; launch native 1920x1080 isometric RTS</span>
+<span class="kw">cargo run</span> --release
+
+<span class="cm"># 3. Optional: run headless Brutal AI tournament benchmark</span>
+<span class="kw">cargo run</span> --release --bin balance_sim -- --bench-ferrum</pre>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ========================================================================
+       FOOTER
+       ======================================================================== -->
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-inner">
+        <a href="#top" class="brand-lockup">
+          <svg class="brand-mark" viewBox="0 0 48 48" fill="none" aria-hidden="true">
+            <polygon points="24,3 43,14 43,34 24,45 5,34 5,14" stroke="currentColor" stroke-width="2" style="color:var(--accent)"/>
+            <polygon points="24,10 37,24 24,38 11,24" fill="currentColor" fill-opacity="0.14" stroke="#eef4fc" stroke-width="1.5" style="color:var(--accent)"/>
+            <circle cx="24" cy="24" r="3.5" fill="#ffffff"/>
+          </svg>
+          <span class="brand-text">
+            <span class="brand-name">NEON ORDER</span>
+            <span class="brand-sub">DETERMINISTIC CYBERPUNK TACTICAL RTS</span>
+          </span>
+        </a>
+
+        <div class="footer-links">
+          <a href="#factions">MANDATES</a>
+          <a href="#arsenal">137-UNIT ARMORY</a>
+          <a href="#doctrine">7 LAWS</a>
+          <a href="#theaters">THEATERS</a>
+          <a href="#lore">CHRONICLES</a>
+          <a href="#regiments">54-REGIMENT META</a>
+          <a href="guide.html">FIELD MANUAL</a>
+          <a href="https://github.com/orderandchaos-mkII/neon-order" target="_blank" rel="noopener">GITHUB</a>
+        </div>
+      </div>
+
+      <div class="footer-legal">
+        <span>NEON ORDER // PURE RUST TACTICAL WARFARE ENGINE · ALL STATS LIVE-EXTRACTED FROM SRC/ENGINE/FACTIONS.RS</span>
+        <span>SECTOR 07 TELEMETRY ARCHIVE // V10 VERIFIED · 5,832 MATCHES</span>
+      </div>
+    </div>
+  </footer>
+
+  <!-- ========================================================================
+       FULLSCREEN SURVEILLANCE LIGHTBOX
+       ======================================================================== -->
+  <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="Screenshot Viewer">
+    <img id="lb-img" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='1' height='1'/%3E" alt="">
+    <div class="lb-bar">
+      <div class="lb-cap">
+        <span id="lb-title"></span>
+        <small id="lb-meta"></small>
+      </div>
+      <div class="lb-btns">
+        <button type="button" class="lb-btn" id="lb-prev">← PREV</button>
+        <button type="button" class="lb-btn" id="lb-next">NEXT →</button>
+        <button type="button" class="lb-btn" id="lb-close">CLOSE [ESC]</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="data/game_data.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>

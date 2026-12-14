@@ -182,6 +182,15 @@ fn main() {
         return;
     }
 
+    if args.len() >= 3 && args[1] == "--web-icons" {
+        let out_dir = &args[2];
+        let t1 = Instant::now();
+        let n = atlas.export_web_icons(out_dir).expect("export web icons");
+        let ms = t1.elapsed().as_secs_f64() * 1000.0;
+        println!(" Exported Web Unit Icons : {} transparent 128x128 PNGs -> {} ({:.1} ms)", n, out_dir, ms);
+        return;
+    }
+
     let out_dir = args.get(1).cloned().unwrap_or_else(|| "assets/sprites".to_string());
     let t1 = Instant::now();
     let count = atlas.export_all_sheets(&out_dir).expect("export sprite sheets");

@@ -58,6 +58,11 @@ fn main() {
         run_dump_ui_shots(dir);
         return;
     }
+    if let Some(pos) = args.iter().position(|a| a == "--dump-docs-shots") {
+        let dir = args.get(pos + 1).map(|s| s.as_str()).unwrap_or("docs/screenshots");
+        run_dump_docs_shots(dir);
+        return;
+    }
 
     let event_loop = EventLoop::new().expect("create event loop");
     event_loop.set_control_flow(ControlFlow::Poll);
@@ -772,6 +777,250 @@ fn run_dump_ui_shots(dir: &str) {
     renderer.ability_mode = AbilityMode::None;
 
     println!("Wrote 8 UI QA PNGs (launch_menu, ai_vs_ai_deploy, armory_platoons, armory_counter_meta, armory_main, armory_picker, battle_hud_7tab, unit_special_controls) to {dir}");
+}
+
+/// Export 7 Full-HD (`1920x1080`) documentation screenshots for `README.md` & `docs/GAME_GUIDE.md`.
+fn run_dump_docs_shots(dir: &str) {
+    let _ = std::fs::create_dir_all(dir);
+    let mut renderer = PixelRenderer::with_size(1920, 1080);
+    let disp = DisplaySettings { win_w: 1920, win_h: 1080, ..DisplaySettings::default() };
+    let audio_hud = || AudioHudState { muted: false, music_on: true, active_voices: 22 };
+    let empty_sel = BTreeSet::new();
+    let aeg_regs = ArmyDeck::faction_regiments(FACTION_AEGIS);
+    let fer_regs = ArmyDeck::faction_regiments(FACTION_FERRUM);
+    let chm_regs = ArmyDeck::faction_regiments(FACTION_CHIMERA);
+    let pick_reg = |regs: &[ArmyDeck], name: &str| -> ArmyDeck {
+        regs.iter().find(|d| d.name == name).cloned().unwrap_or_else(|| regs[0].clone())
+    };
+
+    // Helper: run an authentic AI-vs-AI match on `map_id` and capture peak mid-battle combat at 1920x1080!
+    let capture_live_battle = |renderer: &mut PixelRenderer,
+                               path: &str,
+                               map_id: i32,
+                               seed: u32,
+                               b_deck: ArmyDeck,
+                               r_deck: ArmyDeck,
+                               min_tick: i32,
+                               max_tick: i32,
+                               zoom: f32,
+                               fallback_tile: (i32, i32)| {
+        renderer.clear_cosmetics();
+        renderer.show_launch_menu = false;
+        renderer.show_armory = false;
+        renderer.show_objectives = false;
+        renderer.fog_of_war = false;
+        renderer.active_deck_tab = TAB_INF;
+        let mut sess = GameSession::new_on_map(seed, 1, map_id);
+        sess.init_custom_match_with_diff(seed, 1, map_id, b_deck, r_deck, AI_DIFF_BRUTAL);
+        sess.state.blue_ai = 1;
+        sess.state.ai_strategy = [AI_STRAT_AUTO, AI_STRAT_AUTO];
+        sess.state.ai_axis = [AI_AXIS_AUTO, AI_AXIS_AUTO];
+        sess.state.ai_deploy_plan = [AI_DEPLOY_AUTO, AI_DEPLOY_AUTO];
+        sess.enqueue_command(Command::launch_battle());
+        sess.step_live();
+
+        let mut best_focus = (fallback_tile.0 * TILE_PX, fallback_tile.1 * TILE_PX);
+        for t in 1..=max_tick {
+            sess.step_live();
+            renderer.ingest_events(&sess.sim, &sess.state);
+            renderer.step_fx();
+            if t >= min_tick && t % 12 == 0 {
+                // Find the fiercest active fire/projectile/contact zone near center of map!
+                let mut cx_sum = 0i64;
+                let mut cy_sum = 0i64;
+                let mut w_sum = 0i64;
+                for p in 0..sess.state.p_active.len() {
+                    if sess.state.p_active[p] != 0 {
+                        let px = (sess.state.p_x[p] >> FP_SHIFT) as i64;
+                        let py = (sess.state.p_y[p] >> FP_SHIFT) as i64;
+                        if px > 900 && px < WORLD_W_PX as i64 - 900 && py > 500 && py < WORLD_H_PX as i64 - 500 {
+                            cx_sum += px * 3;
+                            cy_sum += py * 3;
+                            w_sum += 3;
+                        }
+                    }
+                }
+                for u in 0..MAX_UNITS {
+                    if sess.state.u_active[u] != 0 && sess.state.u_noise_timer[u] > 10 {
+                        let ux = (sess.state.u_x[u] >> FP_SHIFT) as i64;
+                        let uy = (sess.state.u_y[u] >> FP_SHIFT) as i64;
+                        if ux > 900 && ux < WORLD_W_PX as i64 - 900 && uy > 500 && uy < WORLD_H_PX as i64 - 500 {
+                            cx_sum += ux;
+                            cy_sum += uy;
+                            w_sum += 1;
+                        }
+                    }
+                }
+                if w_sum >= 14 {
+                    best_focus = (
+                        ((cx_sum / w_sum) as i32).clamp(64 * TILE_PX, (MAP_W as i32 - 64) * TILE_PX),
+                        ((cy_sum / w_sum) as i32).clamp(52 * TILE_PX, (MAP_H as i32 - 52) * TILE_PX),
+                    );
+                    if t >= min_tick + 60 {
+                        break;
+                    }
+                }
+            }
+        }
+        renderer.set_zoom_instant(zoom);
+        renderer.center_camera_on_world(best_focus.0, best_focus.1);
+        for _ in 0..4 {
+            renderer.render(&sess, &empty_sel, false, 1.0, audio_hud(), &disp);
+        }
+        renderer.write_png(path).expect("write battle doc png");
+    };
+
+    // 1. Hero Action Shot — Fulda Sprawl (#1 AEGIS JUSTICAR PHANTOM-SLAYER vs #3 FERRUM-9 CAIMAN SKY-IRON PURGE)
+    capture_live_battle(
+        &mut renderer,
+        &format!("{dir}/battle_fulda_sprawl.png"),
+        0,
+        0xD0C5_0011,
+        pick_reg(&aeg_regs, "JUSTICAR PHANTOM-SLAYER"),
+        pick_reg(&fer_regs, "CAIMAN SKY-IRON PURGE"),
+        520,
+        1500,
+        0.74,
+        (119, 122),
+    );
+
+    // 2. Black Forest — Dense Timber Stealth & CQB (#4 CHIMERA GORGON REAPER-FIST vs #5 AEGIS VANGUARD IRON-KESTREL)
+    capture_live_battle(
+        &mut renderer,
+        &format!("{dir}/battle_black_forest.png"),
+        1,
+        0xD0C5_0022,
+        pick_reg(&chm_regs, "GORGON REAPER-FIST"),
+        pick_reg(&aeg_regs, "VANGUARD IRON-KESTREL"),
+        540,
+        1500,
+        0.74,
+        (120, 120),
+    );
+
+    // 3. Blackout Airfield — Runway, Canyon Bridges & Air-Cav (#3 FERRUM-9 CAIMAN SKY-IRON PURGE vs #4 CHIMERA GORGON REAPER-FIST)
+    capture_live_battle(
+        &mut renderer,
+        &format!("{dir}/battle_blackout_airfield.png"),
+        2,
+        0xD0C5_0033,
+        pick_reg(&fer_regs, "CAIMAN SKY-IRON PURGE"),
+        pick_reg(&chm_regs, "GORGON REAPER-FIST"),
+        540,
+        1500,
+        0.70,
+        (120, 120),
+    );
+
+    // 4. Launch Menu (1920x1080) — Unified Lobby w/ 3 Factions, 54 Regiments, 3 Maps, Difficulty & AI-vs-AI Toggle
+    let mut menu_s = GameSession::new_on_map(0x51a7_c0de, 1, 0);
+    renderer.clear_cosmetics();
+    renderer.show_launch_menu = true;
+    renderer.show_armory = false;
+    renderer.fog_of_war = false;
+    renderer.armory.set_launch_faction(0, FACTION_AEGIS);
+    renderer.armory.set_launch_faction(1, FACTION_FERRUM);
+    let fit_z = renderer.fit_overview_zoom();
+    renderer.set_zoom_instant(fit_z);
+    renderer.center_camera_on_world(WORLD_W_PX / 2, WORLD_H_PX / 2);
+    renderer.mouse_fb_x = 0;
+    renderer.mouse_fb_y = 0;
+    renderer.render(&menu_s, &empty_sel, true, 1.0, audio_hud(), &disp);
+    renderer.write_png(&format!("{dir}/launch_menu.png")).expect("write launch_menu.png");
+
+    // 5. Paced Pre-Battle Deployment Phase (1920x1080) — Staged Platoons, WARNO Deploy Belts & Opening Maneuver Arrows
+    let mut dep_ai = GameSession::new_on_map(0x51a7_de99, 1, 0);
+    dep_ai.init_custom_match_with_diff(
+        0x51a7_de99,
+        1,
+        0,
+        pick_reg(&aeg_regs, "JUSTICAR PHANTOM-SLAYER"),
+        pick_reg(&fer_regs, "CAIMAN SKY-IRON PURGE"),
+        AI_DIFF_BRUTAL,
+    );
+    dep_ai.enqueue_command(Command::set_deploy_pace(4));
+    dep_ai.enqueue_command(Command::set_blue_ai(true));
+    for _ in 0..56 {
+        dep_ai.step_live();
+        renderer.ingest_events(&dep_ai.sim, &dep_ai.state);
+        renderer.step_fx();
+    }
+    renderer.show_launch_menu = false;
+    renderer.show_armory = false;
+    renderer.fog_of_war = false;
+    renderer.set_zoom_instant((fit_z * 1.08).clamp(0.42, 0.56));
+    renderer.center_camera_on_world(WORLD_W_PX / 2, WORLD_H_PX / 2);
+    renderer.render(&dep_ai, &empty_sel, false, 1.0, audio_hud(), &disp);
+    renderer.write_png(&format!("{dir}/ai_deploy_phase.png")).expect("write ai_deploy_phase.png");
+    renderer.clear_cosmetics();
+
+    // 6. 50-AP Regiment & Named Platoon Armory (1920x1080) — FERRUM-9 CAIMAN SKY-IRON PURGE w/ 3D Turntable Dossier
+    renderer.show_launch_menu = false;
+    renderer.show_armory = true;
+    renderer.armory.select_faction(FACTION_FERRUM);
+    if let Some(idx) = renderer.armory.saved_armies.iter().position(|d| d.name == "CAIMAN SKY-IRON PURGE") {
+        renderer.armory.active_army_idx = idx;
+        renderer.armory.active_deck = renderer.armory.saved_armies[idx].clone();
+    }
+    renderer.armory.picker_tab = None;
+    renderer.armory.preview_expansion = None;
+    renderer.armory.platoon_view = true;
+    renderer.armory.platoon_page = 0;
+    if let Some(cidx) = renderer.armory.active_deck.cards.iter().position(|c| c.unit_type == 116) {
+        renderer.armory.selected_card_idx = Some(cidx);
+        renderer.armory.inspected_unit = 116;
+    }
+    renderer.armory.turntable_frame = 18;
+    renderer.mouse_fb_x = 0;
+    renderer.mouse_fb_y = 0;
+    renderer.render(&menu_s, &empty_sel, true, 1.0, audio_hud(), &disp);
+    renderer.write_png(&format!("{dir}/armory_platoons.png")).expect("write armory_platoons.png");
+
+    // 7. Human-Player Tactical Controls, Shadowcast FOW & First-Class Action Pills HUD (1920x1080)
+    renderer.show_armory = false;
+    renderer.show_launch_menu = false;
+    renderer.clear_cosmetics();
+    renderer.fog_of_war = true;
+    menu_s.init_custom_match_with_diff(
+        0x51a7_c0de,
+        2,
+        0,
+        ArmyDeck::starter_deck(FACTION_AEGIS),
+        ArmyDeck::starter_deck(FACTION_FERRUM),
+        AI_DIFF_HARD,
+    );
+    for _ in 0..95 {
+        menu_s.step_live();
+        renderer.ingest_events(&menu_s.sim, &menu_s.state);
+        renderer.step_fx();
+    }
+    let aa_id = menu_s.state.spawn_unit(0, 27, (108 * TILE_PX) << FP_SHIFT, (122 * TILE_PX) << FP_SHIFT, 1) as usize;
+    let sph_id = menu_s.state.spawn_unit(0, 24, (102 * TILE_PX) << FP_SHIFT, (126 * TILE_PX) << FP_SHIFT, 1) as usize;
+    let jmp_id = menu_s.state.spawn_unit(0, 1, (105 * TILE_PX) << FP_SHIFT, (118 * TILE_PX) << FP_SHIFT, 1) as usize;
+    let phs_id = menu_s.state.spawn_unit(0, 2, (107 * TILE_PX) << FP_SHIFT, (120 * TILE_PX) << FP_SHIFT, 1) as usize;
+    let ifv_id = menu_s.state.spawn_unit(0, 6, (103 * TILE_PX) << FP_SHIFT, (122 * TILE_PX) << FP_SHIFT, 1) as usize;
+    menu_s.state.req[0] = 310;
+    let mut sp_sel = BTreeSet::new();
+    for u in [aa_id, sph_id, jmp_id, phs_id, ifv_id] {
+        sp_sel.insert(u);
+    }
+    renderer.control_groups = std::array::from_fn(|_| Vec::new());
+    renderer.control_groups[0] = vec![aa_id, sph_id, jmp_id, phs_id, ifv_id];
+    renderer.active_deck_tab = TAB_INF;
+    renderer.show_objectives = false;
+    renderer.ability_mode = AbilityMode::Action(ActionId::Jetpack);
+    renderer.mouse_world_x = 114 * TILE_PX;
+    renderer.mouse_world_y = 116 * TILE_PX;
+    renderer.set_zoom_instant(0.88);
+    renderer.center_camera_on_world(110 * TILE_PX, 122 * TILE_PX);
+    renderer.update_fog_of_war(&menu_s.state, true);
+    for _ in 0..6 {
+        renderer.render(&menu_s, &sp_sel, false, 1.0, audio_hud(), &disp);
+    }
+    renderer.write_png(&format!("{dir}/tactical_controls_hud.png")).expect("write tactical_controls_hud.png");
+    renderer.ability_mode = AbilityMode::None;
+
+    println!("Wrote 7 Full-HD (1920x1080) documentation screenshots to {dir}");
 }
 
 struct App {

@@ -1284,6 +1284,34 @@ impl SpriteAtlas {
         Ok(count)
     }
 
+    /// Export crisp 128×128 transparent-background 3/4 isometric hero PNG icons (`u000.png`..`u136.png`)
+    /// for all 137 units (compositing body + turret at iconic SE angle) for the web Armory explorer.
+    pub fn export_web_icons(&self, out_dir: &str) -> std::io::Result<usize> {
+        fs::create_dir_all(out_dir)?;
+        let w = 128usize;
+        let h = 128usize;
+        for ut in 0..NUM_UNIT_TYPES {
+            let def = &UNIT_DEFS[ut];
+            let body = self.get_body(0, ut as u8, 0, 0);
+            let max_sp = body.w.max(body.h) as f32;
+            let zoom = if def.squad_size > 1 {
+                1.85f32
+            } else {
+                (110.0 / max_sp).clamp(0.82, 1.25)
+            };
+            let mut buf = vec![0u32; w * h];
+            let cx = (w / 2) as i32;
+            let cy = if def.is_air { 70 } else if def.squad_size > 1 { 88 } else { 82 };
+            blit_argb_zoom(&mut buf, w, h, body, cx, cy, zoom, false);
+            if let Some(tur) = self.get_turret(0, ut as u8, 248) {
+                blit_argb_zoom(&mut buf, w, h, tur, cx, cy, zoom, false);
+            }
+            let path = Path::new(out_dir).join(format!("u{ut:03}.png"));
+            write_argb_png(path, w, h, &buf)?;
+        }
+        Ok(NUM_UNIT_TYPES)
+    }
+
     /// Compute composite (body + optional turret) pixel silhouette XOR difference between two units
     /// at the given heading (`0..256`), aligned cleanly on their `(anchor_x, anchor_y)` origins!
     pub fn composite_silhouette_xor(&self, ut_a: u8, ut_b: u8, heading256: i16) -> usize {

@@ -3,6 +3,9 @@
 /assets/concepts
 *.nor
 *.png
+!docs/screenshots/*.png
+!site/assets/sprites/*.png
+!site/**/*.png
 *.ppm
 *.jpg
 .DS_Store
