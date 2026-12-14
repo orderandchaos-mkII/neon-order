@@ -317,6 +317,8 @@ body::before {
   display: flex;
   align-items: center;
   gap: 12px;
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 .brand-mark {
   width: 38px;
@@ -335,6 +337,7 @@ body::before {
   font-weight: 700;
   letter-spacing: 0.16em;
   color: #fff;
+  white-space: nowrap;
 }
 .brand-sub {
   margin-top: 3px;
@@ -342,21 +345,25 @@ body::before {
   font-size: 0.62rem;
   letter-spacing: 0.22em;
   color: var(--accent);
+  white-space: nowrap;
 }
 .nav-links {
   display: flex;
   align-items: center;
-  gap: 26px;
+  gap: 22px;
+  min-width: 0;
 }
 .nav-links a {
   position: relative;
   font-family: var(--font-cond);
-  font-size: 0.94rem;
+  font-size: 0.92rem;
   font-weight: 700;
-  letter-spacing: 0.14em;
+  letter-spacing: 0.13em;
   text-transform: uppercase;
   color: var(--txt-secondary);
   padding: 6px 0;
+  white-space: nowrap;
+  flex-shrink: 0;
   transition: color 0.2s ease;
 }
 .nav-links a::after {
@@ -382,10 +389,12 @@ body::before {
   display: flex;
   align-items: center;
   gap: 12px;
+  flex-shrink: 0;
 }
 .nav-toggle {
   display: none;
   width: 40px; height: 40px;
+  flex-shrink: 0;
   align-items: center; justify-content: center;
   border: 1px solid var(--line-steel);
   clip-path: var(--cut-sm);
@@ -556,6 +565,16 @@ body::before {
 .section {
   position: relative;
   padding: 108px 0;
+  scroll-margin-top: 74px;
+}
+/* Prevent CSS Grid children from forcing horizontal overflow */
+.faction-grid > *,
+.armory-shell > *,
+.theater-panel > *,
+.lore-layout > *,
+.deploy-box > *,
+.guide-shell > * {
+  min-width: 0;
 }
 .section-dark {
   background: linear-gradient(180deg, rgba(8, 13, 22, 0.65) 0%, rgba(5, 8, 13, 0.95) 100%);
@@ -1605,7 +1624,10 @@ body::before {
 .ledger-wrap {
   background: var(--bg-panel);
   border: 1px solid var(--line-steel);
-  overflow: hidden;
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+  max-width: 100%;
 }
 .ledger-toolbar {
   display: flex;
@@ -1978,10 +2000,29 @@ kbd {
 }
 
 /* ============================================================================
-   RESPONSIVE BREAKPOINTS
+   RESPONSIVE BREAKPOINTS (1280 · 1120 · 1080 · 900 · 720 · 520)
    ============================================================================ */
+@media (max-width: 1320px) {
+  .nav-links { gap: 16px; }
+  .nav-links a { font-size: 0.86rem; letter-spacing: 0.1em; }
+  .nav-actions .btn-ghost { display: none; }
+}
+
 @media (max-width: 1120px) {
-  .telemetry-grid { grid-template-columns: repeat(3, 1fr); }
+  /* Symmetrical 3-over-2 telemetry strip (zero empty corner hole!) */
+  .telemetry-grid { grid-template-columns: repeat(6, 1fr); }
+  .tele-item { grid-column: span 2; border-bottom: 1px solid var(--line-hair); }
+  .tele-item:nth-child(3) { border-right: none; }
+  .tele-item:nth-child(4),
+  .tele-item:nth-child(5) { grid-column: span 3; border-bottom: none; }
+  .tele-item:nth-child(5) { border-right: none; }
+
+  .faction-tab { padding: 16px 16px; gap: 12px; }
+  .faction-crest { width: 42px; height: 42px; }
+  .faction-tab-code { font-size: 1.08rem; white-space: nowrap; }
+  .faction-tab-ep { font-size: 0.66rem; }
+  .faction-tab-count { font-size: 0.62rem; }
+
   .faction-grid { grid-template-columns: 1fr; }
   .expansion-grid { grid-template-columns: repeat(2, 1fr); }
   .armory-shell { grid-template-columns: 1fr; }
@@ -1989,42 +2030,114 @@ kbd {
   .laws-grid { grid-template-columns: repeat(2, 1fr); }
   .law-card.law-wide { grid-column: span 2; grid-template-columns: 1fr; }
   .theater-panel { grid-template-columns: 1fr; }
+  .theater-shot-wrap img { min-height: 320px; }
   .theater-brief { border-left: none; border-top: 1px solid var(--line-hair); }
   .lore-layout { grid-template-columns: 1fr; }
   .meta-highlights { grid-template-columns: repeat(2, 1fr); }
-  .deploy-box { grid-template-columns: 1fr; padding: 36px 28px; }
-  .guide-shell { grid-template-columns: 1fr; }
+  .deploy-box { grid-template-columns: 1fr; padding: 40px 32px; gap: 32px; }
+  .guide-shell { grid-template-columns: 1fr; gap: 32px; }
   .guide-toc { position: static; }
 }
-@media (max-width: 820px) {
-  .container { padding: 0 20px; }
-  .brand-name { font-size: 1rem; letter-spacing: 0.12em; white-space: nowrap; }
-  .brand-sub { font-size: 0.56rem; letter-spacing: 0.14em; white-space: nowrap; }
-  .brand-mark { width: 32px; height: 32px; }
-  .search-input { min-width: 0; width: 100%; }
+
+/* Switch navbar cleanly to slide-down drawer before links can ever wrap or overflow */
+@media (max-width: 1080px) {
   .nav-links {
     display: none;
     position: fixed;
     top: 74px; left: 0; right: 0;
     background: rgba(5, 8, 13, 0.98);
-    border-bottom: 1px solid var(--line-steel);
+    border-bottom: 1px solid var(--accent);
+    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.85);
     flex-direction: column;
-    padding: 20px;
-    gap: 14px;
+    align-items: stretch;
+    padding: 16px 24px 22px;
+    gap: 2px;
+    z-index: 790;
   }
   .nav-links.open { display: flex; }
+  .nav-links a {
+    padding: 11px 6px;
+    font-size: 1rem;
+    letter-spacing: 0.14em;
+    border-bottom: 1px solid rgba(148, 174, 210, 0.08);
+  }
+  .nav-links a:last-child { border-bottom: none; }
+  .nav-links a::after { display: none; }
   .nav-toggle { display: inline-flex; }
-  .nav-actions .btn-ghost { display: none; }
+}
+
+@media (max-width: 900px) {
+  .faction-tabs { grid-template-columns: 1fr; gap: 10px; }
+  .faction-tab { padding: 16px 20px; gap: 16px; }
+  .faction-tab-code { font-size: 1.2rem; }
+  .armory-controls-row { flex-direction: column; align-items: stretch; }
+  .search-input { min-width: 0; width: 100%; }
+}
+
+@media (max-width: 760px) {
+  .container { padding: 0 20px; }
+  .section { padding: 72px 0; }
+  .section-head { margin-bottom: 38px; }
+
+  .hero { min-height: auto; padding-top: 96px; }
+  .hero-content { padding: 24px 0 40px; }
+  .hero-title { letter-spacing: 0.05em; }
+  .hero-title-accent { letter-spacing: 0.15em; line-height: 1.4; }
+  .hero-rule { margin: 18px 0; width: 180px; }
+  .hero-lead { margin-bottom: 24px; }
+
+  /* 2-col telemetry strip with clean full-width bottom capstone */
   .telemetry-grid { grid-template-columns: repeat(2, 1fr); }
-  .faction-tabs { grid-template-columns: 1fr; }
-  .faction-banner { padding: 28px 22px; min-height: 320px; }
-  .faction-grid { padding: 24px 20px; }
+  .tele-item,
+  .tele-item:nth-child(4) { grid-column: span 1; border-right: 1px solid var(--line-hair); border-bottom: 1px solid var(--line-hair); padding: 16px 16px; }
+  .tele-item:nth-child(2n) { border-right: none; }
+  .tele-item:nth-child(3) { border-right: 1px solid var(--line-hair); }
+  .tele-item:nth-child(5) { grid-column: span 2; border-right: none; border-bottom: none; }
+
+  .faction-banner { padding: 28px 22px; min-height: 300px; }
+  .faction-grid { padding: 24px 20px; gap: 24px; }
   .trait-list, .sig-units { grid-template-columns: 1fr; }
+  .expansion-header { flex-direction: column; align-items: flex-start; gap: 6px; }
   .expansion-grid, .laws-grid, .meta-highlights { grid-template-columns: 1fr; }
   .law-card.law-wide { grid-column: span 1; }
+  .biome-pills { grid-template-columns: 1fr; }
+  .theater-shot-wrap img { min-height: 220px; }
+  .theater-brief { padding: 24px 20px; }
+  .lore-banner img { height: 270px; }
+  .lore-banner-cap { padding: 22px; }
+  .trans-body { padding: 20px; }
+  .trans-tab { padding: 12px 6px; font-size: 0.62rem; letter-spacing: 0.08em; }
   .gal-item, .gal-item.gal-hero { grid-column: span 12; }
-  .section { padding: 72px 0; }
-  .lore-banner-cap { padding: 24px; }
+  .deploy-box { padding: 28px 20px; }
+  .tech-specs { grid-template-columns: 1fr; }
+  .code-terminal pre { font-size: 0.72rem; padding: 14px; }
+  .ledger-toolbar { flex-direction: column; align-items: stretch; }
+  .unit-grid { grid-template-columns: repeat(auto-fill, minmax(144px, 1fr)); }
+  .lightbox { padding: 16px; }
+  .lb-bar { flex-direction: column; align-items: flex-start; }
+  .guide-hero { padding: 108px 0 38px; }
+  .guide-shell { padding: 36px 0 64px; }
+  .guide-article table.ledger th,
+  .guide-article table.ledger td { padding: 8px 10px; font-size: 0.72rem; }
+}
+
+@media (max-width: 520px) {
+  .container { padding: 0 16px; }
+  .nav-inner { gap: 10px; }
+  .brand-mark { width: 30px; height: 30px; }
+  .brand-lockup { gap: 9px; }
+  .brand-name { font-size: 0.96rem; letter-spacing: 0.11em; }
+  .brand-sub { font-size: 0.52rem; letter-spacing: 0.1em; }
+  .nav-actions { gap: 8px; }
+  .nav-actions .btn-sm { padding: 8px 13px; font-size: 0.72rem; letter-spacing: 0.1em; }
+  .nav-toggle { width: 36px; height: 36px; }
+  .hero-badge { font-size: 0.64rem; letter-spacing: 0.12em; padding: 6px 10px; }
+  .hero-ctas { flex-direction: column; align-items: stretch; }
+  .hero-ctas .btn { width: 100%; }
+  .insp-stats { grid-template-columns: 1fr; }
+  .insp-stats .stat-box[style*="span 2"] { grid-column: span 1 !important; }
+  .footer-inner { flex-direction: column; align-items: flex-start; }
+  .footer-links { gap: 14px 18px; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
