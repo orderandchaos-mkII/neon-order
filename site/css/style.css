@@ -1778,6 +1778,79 @@ table.ledger tr:hover td { background: rgba(56, 189, 248, 0.06); }
 /* ============================================================================
    FULL-HD SURVEILLANCE MEDIA GALLERY
    ============================================================================ */
+#trailer { scroll-margin-top: 96px; }
+
+/* ---- Featured 1080p60 Showcase Trailer Theater ---- */
+.trailer-theater {
+  position: relative;
+  max-width: 1120px;
+  margin: 0 auto 48px;
+  background: var(--bg-panel);
+  border: 1px solid var(--line-steel);
+  box-shadow:
+    0 24px 70px rgba(0, 0, 0, 0.72),
+    0 0 40px var(--accent-tint);
+  overflow: hidden;
+}
+
+.trailer-top-accent {
+  height: 3px;
+  background: linear-gradient(90deg, var(--aegis) 0%, var(--ferrum) 55%, var(--chimera) 100%);
+  box-shadow: 0 0 16px var(--accent-glow);
+}
+
+.trailer-screen {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background: #04060a;
+}
+
+.trailer-screen video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  background: #04060a;
+}
+
+.trailer-meta-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 14px;
+  padding: 14px 20px;
+  background: linear-gradient(180deg, rgba(10, 16, 27, 0.96), rgba(6, 10, 17, 0.98));
+  border-top: 1px solid var(--line-hair);
+}
+
+.trailer-specs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 18px;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  color: var(--txt-muted);
+}
+
+.trailer-spec-live {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--accent-hi);
+}
+
+.trailer-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
 .gallery-grid {
   display: grid;
   grid-template-columns: repeat(12, 1fr);

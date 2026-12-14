@@ -44,7 +44,16 @@
     "genre": ["Real-time strategy", "Tactical wargame", "Cyberpunk"],
     "gamePlatform": ["Web Browser (WebAssembly)", "Linux", "macOS", "Windows"],
     "applicationCategory": "Game",
-    "operatingSystem": "Web, Linux, macOS, Windows"
+    "operatingSystem": "Web, Linux, macOS, Windows",
+    "trailer": {
+      "@type": "VideoObject",
+      "name": "NEON ORDER — Official 1080p60 Showcase Trailer",
+      "description": "100% live engine capture across Fulda Sprawl, Black Forest, and Blackout Airfield scored with a bespoke 120 BPM Eurorack modular soundtrack.",
+      "thumbnailUrl": "https://orderandchaos-mkii.github.io/neon-order/assets/video/trailer_poster.jpg",
+      "contentUrl": "https://orderandchaos-mkii.github.io/neon-order/assets/video/neon_order_trailer.mp4",
+      "duration": "PT56S",
+      "uploadDate": "2026-12-14"
+    }
   }
   </script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -131,8 +140,9 @@
             <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6,4 20,12 6,20"/></svg>
             PLAY IN BROWSER
           </a>
-          <a href="#deploy" class="btn btn-ghost">BUILD NATIVE RUST</a>
-          <a href="guide.html" class="btn btn-ghost">COMMANDER'S MANUAL</a>
+          <a href="#trailer" class="btn btn-ghost">WATCH TRAILER</a>
+          <a href="#deploy" class="btn btn-ghost">BUILD NATIVE</a>
+          <a href="guide.html" class="btn btn-ghost">FIELD MANUAL</a>
         </div>
       </div>
     </div>
@@ -700,17 +710,47 @@
   <div class="ornament-divider" aria-hidden="true"><span class="ornament-diamond"></span></div>
 
   <!-- ========================================================================
-       SECTION 7 — FULL-HD SURVEILLANCE MEDIA GALLERY
+       SECTION 7 — OFFICIAL SHOWCASE TRAILER & FULL-HD SURVEILLANCE GALLERY
        ======================================================================== -->
   <section class="section" id="media">
     <div class="container">
-      <div class="section-head reveal">
-        <div class="eyebrow">UNRETOUCHED 1920×1080 ENGINE CAPTURES</div>
+      <div class="section-head reveal" id="trailer">
+        <div class="eyebrow">OFFICIAL SHOWCASE TRAILER // 1080P 60 FPS · EURORACK MODULAR SCORE</div>
         <h2 class="section-title">LIVE SURVEILLANCE FEED</h2>
         <p class="section-lead">
-          Direct captures from the live pure-Rust software renderer—custom 32-direction isometric sprites,
-          8-octant shadowcast Fog of War, dynamic Action Pills, and the 50-AP Platoon Armory. Click any frame to inspect fullscreen.
+          100% live footage captured directly from the pure-Rust engine across all three theaters—paired with
+          a bespoke 51-module 120 BPM Eurorack orchestral-industrial score and live spatial combat audio.
         </p>
+      </div>
+
+      <div class="trailer-theater reveal">
+        <div class="trailer-top-accent" aria-hidden="true"></div>
+        <div class="trailer-screen">
+          <video
+            id="showcase-video"
+            controls
+            playsinline
+            preload="metadata"
+            poster="assets/video/trailer_poster.jpg"
+            aria-label="NEON ORDER Official 1080p60 Showcase Trailer"
+          >
+            <source src="assets/video/neon_order_trailer.mp4" type="video/mp4">
+            Your browser does not support HTML5 MP4 video.
+            <a href="assets/video/neon_order_trailer.mp4">Download the 1080p60 showcase trailer (MP4)</a>.
+          </video>
+        </div>
+        <div class="trailer-meta-bar">
+          <div class="trailer-specs">
+            <span class="trailer-spec-live"><span class="pulse-dot" aria-hidden="true"></span>1080P 60 FPS · 0:56</span>
+            <span>LIVE ENGINE CAPTURE</span>
+            <span>120 BPM EURORACK SCORE</span>
+            <span>48 KHZ SPATIAL SFX</span>
+          </div>
+          <div class="trailer-actions">
+            <a href="play.html" class="btn btn-primary btn-sm">▶ PLAY LIVE</a>
+            <a href="assets/video/neon_order_trailer.mp4" download="NEON_ORDER_Showcase_Trailer_1080p60.mp4" class="btn btn-ghost btn-sm">DOWNLOAD MP4</a>
+          </div>
+        </div>
       </div>
 
       <div class="gallery-grid reveal" id="gallery-grid"></div>

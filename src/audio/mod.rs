@@ -314,6 +314,24 @@ impl SoundEngine {
         next
     }
 
+    pub fn set_music_enabled(&self, enabled: bool) {
+        self.shared.music_enabled.store(enabled, Ordering::Relaxed);
+    }
+
+    pub fn set_music_volume(&self, vol: f32) {
+        self.shared.music_vol_bits.store(vol.clamp(0.0, 1.2).to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn set_combat_heat(&mut self, heat: f32) {
+        self.combat_heat = heat.clamp(0.0, 1.0);
+        self.shared.combat_heat_bits.store(self.combat_heat.to_bits(), Ordering::Relaxed);
+    }
+
+    /// Create a deterministic offline stereo mixer sharing this SoundEngine's SFX queue & music state.
+    pub fn create_offline_mixer(&self, sample_rate: u32) -> RealtimeMixer {
+        RealtimeMixer::new(self.shared.clone(), sample_rate)
+    }
+
     pub fn toggle_mute(&self) -> bool {
         let next = !self.shared.master_muted.load(Ordering::Relaxed);
         self.shared.master_muted.store(next, Ordering::Relaxed);
