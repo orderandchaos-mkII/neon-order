@@ -1491,15 +1491,17 @@ pub fn resolve_team_deploy_plan(s: &SimState, team: u8) -> u8 {
     match my_fac {
         FACTION_CHIMERA => {
             // Match each Chimera specialist Regiment to its proven high-tempo terrain doctrine:
-            // DS1 + Gen 4 proved BROAD-FRONT (62% vs Ferrum, 62% Fulda!) and RIVER-HOOK (79% Airfield!) lead Chimera!
-            if vtl_pct >= 14 {
+            // - Map 0 (Fulda Sprawl Urban Citadel): URBAN-FORT contests Bravo's +4 VP urban core cleanly!
+            // - Map 1 (Black Forest): WOODS-STALK / BROAD-FRONT dominates dense timber!
+            // - Map 2 (Blackout Airfield): RIVER-HOOK / BROAD-FRONT exploits open flank & canyon hooks!
+            if vtl_pct >= 17 {
                 AI_DEPLOY_AIR_CAV
             } else if art_pct >= 15 {
                 AI_DEPLOY_SIEGE_PREP
+            } else if map_mod == 0 {
+                AI_DEPLOY_URBAN_FORT
             } else if map_mod == 2 && (amp_pct >= 16 || arm_pct >= 20) {
                 AI_DEPLOY_RIVER_HOOK
-            } else if urb_pct >= 26 && map_mod == 0 {
-                AI_DEPLOY_URBAN_FORT
             } else if wds_pct >= 28 && map_mod == 1 {
                 AI_DEPLOY_WOODS_STALK
             } else {
@@ -1765,7 +1767,7 @@ fn pick_platoon_lane(
     let m = (map_id.max(0) as usize) % NUM_MAPS;
     let (open_lane, urban_lane, woods_lane, river_lane) = match m {
         0 => (0usize, 1usize, 2usize, 2usize),
-        1 => (0usize, 1usize, 2usize, 2usize),
+        1 => (near_lane, 1usize, near_lane, far_lane),
         _ => (1usize, 1usize, 0usize, 2usize),
     };
     let armor_open = if open_lane == far_lane { 1 } else { open_lane };
@@ -1828,12 +1830,12 @@ fn pick_platoon_lane(
             _ => axis_lanes[plt_idx % 3],
         },
         AI_DEPLOY_AIR_CAV => match role {
-            PltRole::AirIads | PltRole::ReconScreen => axis_lanes[0],
+            PltRole::AirIads | PltRole::ReconScreen => urban_lane,
             PltRole::RiverCav => far_lane,
             PltRole::UrbanAssault => urban_lane,
             PltRole::WoodsAmbush => safe_woods,
-            PltRole::ArmorFist => near_lane,
-            _ => armor_open,
+            PltRole::ArmorFist => urban_lane,
+            _ => near_lane,
         },
         AI_DEPLOY_SIEGE_PREP => match role {
             PltRole::UrbanAssault => urban_lane,
@@ -2727,6 +2729,7 @@ pub fn step_deploy_phase_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
                     if s.b_active[b] == 0 || s.b_occ_cnt[b] >= s.b_cap[b] { continue; }
                     if s.b_team[b] != -1 && s.b_team[b] != team as i8 { continue; }
                     let (bcx, bcy) = s.building_center_px(b);
+                    if s.zone_at_world(bcx, bcy) != drop_sec as i8 { continue; }
                     let d2 = dist_sq_px(bcx, bcy, scx, scy);
                     if d2 > (24 * TILE_PX as i64) * (24 * TILE_PX as i64) { continue; }
                     let approach_bonus = if (team == 0 && bcx <= scx) || (team == 1 && bcx >= scx) { 2400 } else { 0 };
@@ -2832,13 +2835,25 @@ pub fn step_deploy_phase_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
                 let cv_is_recon = cv_def.deploy_tier >= DEPLOY_RECON;
                 let cv_is_fragile = cv_def.front_armor <= 10 || cv_def.terrain_affinity == AFFINITY_WOODS || cv_def.can_garrison;
                 let (cv_min, cv_max) = deploy_max_x(team, cv_def.deploy_tier);
-                let raw_cv_tx = if cv_is_recon {
+                let mut raw_cv_tx = if cv_is_recon {
                     (recon_front_tx - push_dir * 6).clamp(cv_min + 2, cv_max - 3)
                 } else {
                     sup_tx.clamp(cv_min + 2, cv_max - 2)
                 };
-                let raw_cx = raw_cv_tx * TILE_PX + 8;
+                let mut raw_cx = raw_cv_tx * TILE_PX + 8;
                 let mut raw_cy = anchor_y;
+                // Keep DEPLOY_RECON flank CVs on their OWN lane highway! If forward recon X lands inside
+                // a neutral flank sector, step X back behind the sector border instead of teleporting Y 90 tiles away!
+                let mut step_tries = 0;
+                while step_tries < 14 {
+                    let z_chk = s.zone_at_world(raw_cx, raw_cy);
+                    if z_chk < 0 || z_chk as usize == home_sec {
+                        break;
+                    }
+                    raw_cv_tx = (raw_cv_tx - push_dir * 4).clamp(cv_min + 2, cv_max - 2);
+                    raw_cx = raw_cv_tx * TILE_PX + 8;
+                    step_tries += 1;
+                }
                 let z_chk = s.zone_at_world(raw_cx, raw_cy);
                 if z_chk >= 0 && z_chk as usize != home_sec {
                     raw_cy = sectors[home_sec].y_tiles * TILE_PX + 8;
@@ -2849,7 +2864,7 @@ pub fn step_deploy_phase_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
                     let (wx, wy) = find_woods_edge_anchor(s, team, (raw_cv_tx - 5).max(cv_min + 2), (raw_cv_tx + 4).min(cv_max - 2), (raw_cy / TILE_PX).clamp(6, MAP_H as i32 - 7), nav_mc);
                     let wz = s.zone_at_world(wx, wy);
                     if wz >= 0 && wz as usize != home_sec {
-                        find_clear_deploy_slot(s, team, cv_def.deploy_tier, raw_cx, sectors[home_sec].y_tiles * TILE_PX + 8, nav_mc, &[])
+                        find_clear_deploy_slot(s, team, cv_def.deploy_tier, raw_cx, raw_cy, nav_mc, &[])
                     } else {
                         (wx, wy)
                     }
@@ -3088,21 +3103,19 @@ pub fn team_left_right_flanks(team: u8) -> (usize, usize) {
     if team == 0 { (1, 3) } else { (3, 1) }
 }
 
-/// Baseline map+faction maneuver axis before live mid-match adaptation.
-fn base_map_axis(s: &SimState, team: u8, strat_id: u8) -> u8 {
-    let fac = s.team_faction_id(team);
-    match (s.map_id, fac, strat_id) {
-        (_, _, AI_STRAT_ATTRITION) => AI_AXIS_DEF_DEPTH,
-        // Map 0 (Fulda Sprawl): 4,068-match proven per-Faction doctrines (symmetric Blue/Red fairness!)
-        (0, FACTION_CHIMERA, _) => AI_AXIS_FLANK_DENY,
-        (0, _, _) => AI_AXIS_DEF_DEPTH,
-        // Map 1 (Black Forest): DEF-DEPTH (Ferrum) & CENTER/DEF-DEPTH (AEGIS/Chimera) dominate dense woodland!
-        (1, FACTION_FERRUM, _) => AI_AXIS_DEF_DEPTH,
-        (1, _, AI_STRAT_BLITZ) => AI_AXIS_CENTER,
-        (1, _, _) => AI_AXIS_DEF_DEPTH,
-        // Map 2 (Blackout Airfield): FLANK-DENY & DEF-DEPTH dominate open runway / canyon flank hooks!
-        (2, FACTION_CHIMERA, _) => AI_AXIS_DEF_DEPTH,
-        (2, _, _) => AI_AXIS_FLANK_DENY,
+/// Baseline map+doctrine maneuver axis before live mid-match adaptation (100% faction-fair & Blue/Red symmetric!).
+fn base_map_axis(s: &SimState, _team: u8, strat_id: u8) -> u8 {
+    match (s.map_id, strat_id) {
+        (_, AI_STRAT_ATTRITION) => AI_AXIS_DEF_DEPTH,
+        // Map 0 (Fulda Sprawl): ALL factions contest Bravo & near-flank cleanly (zero Chimera Bravo-abandonment!)
+        (0, AI_STRAT_FLANK_RAID) => AI_AXIS_FLANK_DENY,
+        (0, _) => AI_AXIS_DEF_DEPTH,
+        // Map 1 (Black Forest): Dense woodland CQB — BLITZ pushes Center Darkwood Hub, others hold DEF-DEPTH!
+        (1, AI_STRAT_BLITZ) => AI_AXIS_CENTER,
+        (1, _) => AI_AXIS_DEF_DEPTH,
+        // Map 2 (Blackout Airfield): Open runway & canyon — FLANK-RAID uses FLANK-DENY, others hold DEF-DEPTH!
+        (2, AI_STRAT_FLANK_RAID) => AI_AXIS_FLANK_DENY,
+        (2, _) => AI_AXIS_DEF_DEPTH,
         _ => AI_AXIS_DEF_DEPTH,
     }
 }
@@ -3256,7 +3269,7 @@ fn axis_sector_order(s: &SimState, team: u8, home_sec: usize, axis_id: u8) -> [u
         AI_AXIS_RIGHT => [right_f, 2, left_f],
         AI_AXIS_PINCER => [near_f, far_f, 2],
         AI_AXIS_DEF_DEPTH => [near_f, 2, far_f],
-        AI_AXIS_FLANK_DENY => [near_f, far_f, 2],
+        AI_AXIS_FLANK_DENY => [near_f, 2, far_f],
         _ => [2, near_f, far_f],
     }
 }
@@ -3304,9 +3317,10 @@ fn pick_idle_combat_sector(
             return p0;
         }
         if axis_id == AI_AXIS_FLANK_DENY {
-            // Prioritize whichever wing is currently contested/enemy-owned before sweeping Center!
-            if s.sec_contested[1] != 0 || s.sec_owner[1] == (team ^ 1) as i32 { return 1; }
-            if s.sec_contested[3] != 0 || s.sec_owner[3] == (team ^ 1) as i32 { return 3; }
+            // Defend our own near flank (`p0`), contest high-value Bravo (`2`), and raid far flank (`p2`) only when contested or after securing p0+Bravo!
+            if s.sec_contested[p0] != 0 || s.sec_owner[p0] == (team ^ 1) as i32 { return p0; }
+            if s.sec_owner[2] != team_i || s.sec_contested[2] != 0 { return 2; }
+            if s.sec_contested[p2] != 0 || s.sec_owner[p2] != team_i { return p2; }
         }
         // Main Effort Axis (Schwerpunkt): commit 75% of spearhead units to `p0` until captured!
         if matches!(axis_id, AI_AXIS_LEFT | AI_AXIS_RIGHT | AI_AXIS_CENTER) {
@@ -3566,11 +3580,12 @@ pub fn run_team_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
 
     // Compute Safe Forward Assembly / Staging Point aligned to dynamically chosen Maneuver/Defense Axis!
     let axis_secs = axis_sector_order(s, team, home_sec, axis_id);
+    let (near_f, far_f) = near_far_flanks(s, home_sec);
     let stage_lane_sec = if home_under_threat {
         home_sec
     } else if axis_id == AI_AXIS_FLANK_DENY {
-        // Active Flank Denial stages mobile central reserve ready to swing North OR South!
-        if s.sec_contested[1] != 0 { 1 } else if s.sec_contested[3] != 0 { 3 } else { 2 }
+        // Active Flank Denial stages mobile central reserve ready to swing near-flank, center, or far-flank symmetrically!
+        if s.sec_contested[near_f] != 0 { near_f } else if s.sec_contested[far_f] != 0 { far_f } else { 2 }
     } else if axis_id == AI_AXIS_DEF_DEPTH {
         // Defense in Depth stages just behind near stronghold before counter-punching!
         if s.sec_owner[axis_secs[0]] != team_i { axis_secs[0] } else { 2 }
@@ -4045,8 +4060,8 @@ pub fn run_team_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
                     } else if def.is_command {
                         let sec_idx = if sector_needs_cv(s, home_sec, team) { home_sec }
                             else if sector_needs_cv(s, 2, team) { 2 }
-                            else if sector_needs_cv(s, 1, team) { 1 }
-                            else if sector_needs_cv(s, 3, team) { 3 }
+                            else if sector_needs_cv(s, near_f, team) { near_f }
+                            else if sector_needs_cv(s, far_f, team) { far_f }
                             else { enemy_home };
                         let (tx_t, ty_t) = pick_frontline_spread_target(s, sec_idx, (s.tick as usize).wrapping_add(lead_ut as usize), lead_ut, team, push_dir);
                         (tx_t * TILE_PX + 8, ty_t * TILE_PX + 8)
@@ -4062,9 +4077,9 @@ pub fn run_team_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
                         } else if is_recon_inf(def) || def.special == SpecialKind::Jetpack || strat_id == AI_STRAT_FLANK_RAID {
                             let flank_sec = if bb.flank_lane == 0 { 1 } else { 3 };
                             if s.sec_owner[flank_sec] != team_i { flank_sec }
-                            else if s.sec_owner[1] != team_i { 1 }
-                            else if s.sec_owner[3] != team_i { 3 }
+                            else if s.sec_owner[near_f] != team_i { near_f }
                             else if s.sec_owner[2] != team_i { 2 }
+                            else if s.sec_owner[far_f] != team_i { far_f }
                             else { enemy_home }
                         } else if s.sec_owner[2] != team_i {
                             2
@@ -6115,14 +6130,15 @@ fn ai_step_apc(
         if (s.u_order_flags[i] & FLAG_UNLOAD_AT_DEST) == 0 || s.u_state[i] == STATE_IDLE {
             let sectors = s.map_spec().sectors;
             let team_i = team as i32;
+            let (near_f, far_f) = near_far_flanks(s, home_sec);
             let sec_idx = if home_under_threat {
                 home_sec
             } else if s.sec_owner[2] != team_i || s.sec_contested[2] != 0 {
                 2
-            } else if s.sec_owner[1] != team_i || s.sec_contested[1] != 0 {
-                1
-            } else if s.sec_owner[3] != team_i || s.sec_contested[3] != 0 {
-                3
+            } else if s.sec_owner[near_f] != team_i || s.sec_contested[near_f] != 0 {
+                near_f
+            } else if s.sec_owner[far_f] != team_i || s.sec_contested[far_f] != 0 {
+                far_f
             } else {
                 enemy_home
             };
@@ -6572,7 +6588,8 @@ fn ai_step_command(
         return;
     }
 
-    if s.u_state[i] != STATE_IDLE { return; }
+    let is_garrisoned = s.u_state[i] == STATE_GARRISONED;
+    if s.u_state[i] != STATE_IDLE && !is_garrisoned { return; }
 
     let cur_z = s.zone_at_world(ux, uy);
     let mut inside_owned_sec: Option<usize> = None;
@@ -6595,6 +6612,9 @@ fn ai_step_command(
     };
     if cur_z >= 0 {
         let k = cur_z as usize;
+        // A garrisoned foot CV inside ANY capture zone holds its building safely (never walk a fragile
+        // 0-armor Veil/Praetor CV across open fire once it has secured a zone; only evacuate if stuck OUTSIDE all zones!).
+        if is_garrisoned { return; }
         if sector_needs_cv(s, k, team) {
             if def.can_garrison
                 && let Some(b) = pick_friendly_bldg_in_zone(cur_z)
@@ -6611,6 +6631,7 @@ fn ai_step_command(
     let Some(target_sec) = pick_command_sector(
         s, team, i, home_sec, enemy_home, mid_all_owned, friendly_near_enemy_home,
     ) else {
+        if is_garrisoned { return; }
         if def.can_garrison
             && let Some(k) = inside_owned_sec
             && let Some(b) = pick_friendly_bldg_in_zone(k as i8)

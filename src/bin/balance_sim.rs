@@ -1845,6 +1845,76 @@ fn run_diag_side() {
     }
 }
 
+fn run_diag_anomaly() {
+    let regs = [
+        ArmyDeck::faction_regiments(FACTION_AEGIS),
+        ArmyDeck::faction_regiments(FACTION_FERRUM),
+        ArmyDeck::faction_regiments(FACTION_CHIMERA),
+    ];
+    let cases: [(&str, usize, usize, usize, usize, usize); 8] = [
+        ("M0: CHM-VELVET(B) vs FER-MOLOCH(R)", 0, 2, 0, 1, 0),
+        ("M0: FER-MOLOCH(B) vs CHM-CHITIN(R)", 0, 1, 0, 2, 9),
+        ("M2: AEG-PAX0(B)   vs FER-MOLOCH(R)", 2, 0, 0, 1, 0),
+        ("M2: FER-MOLOCH(B) vs AEG-PAX0(R)",   2, 1, 0, 0, 0),
+        ("M2: AEG-VANG(B)   vs CHM-HYDRA(R)",  2, 0, 15, 2, 16),
+        ("M2: CHM-HYDRA(B)  vs AEG-VANG(R)",   2, 2, 16, 0, 15),
+        ("M1: AEG-PAX0(B)   vs FER-MOLOCH(R)", 1, 0, 0, 1, 0),
+        ("M1: FER-MOLOCH(B) vs AEG-PAX0(R)",   1, 1, 0, 0, 0),
+    ];
+    for (ci, &(label, map_id, bf, br, rf, rr)) in cases.iter().enumerate() {
+        let mut sess = GameSession::new_on_map(0xABCD_0000 + ci as u32, 1, map_id as i32);
+        sess.init_custom_match_with_diff(
+            0xABCD_0000 + ci as u32,
+            1,
+            map_id as i32,
+            regs[bf][br].clone(),
+            regs[rf][rr].clone(),
+            AI_DIFF_HARD,
+        );
+        sess.sim.emit_visual_events = false;
+        sess.state.blue_ai = 1;
+        sess.state.ai_strategy = [AI_STRAT_AUTO, AI_STRAT_AUTO];
+        sess.state.ai_axis = [AI_AXIS_AUTO, AI_AXIS_AUTO];
+        sess.state.ai_deploy_plan = [AI_DEPLOY_AUTO, AI_DEPLOY_AUTO];
+        let b_str = resolve_team_strategy(&sess.state, 0);
+        let r_str = resolve_team_strategy(&sess.state, 1);
+        let b_ax = resolve_team_axis(&sess.state, 0, b_str);
+        let r_ax = resolve_team_axis(&sess.state, 1, r_str);
+        let b_dep = resolve_team_deploy_plan(&sess.state, 0);
+        let r_dep = resolve_team_deploy_plan(&sess.state, 1);
+        sess.enqueue_command(Command::launch_battle());
+        sess.step_live();
+        println!("\n--- {label} | B:dep={}/str={}/ax={} R:dep={}/str={}/ax={} ---",
+            AI_DEPLOY_NAMES[b_dep as usize], AI_STRAT_NAMES[b_str as usize], AI_AXIS_NAMES[b_ax as usize],
+            AI_DEPLOY_NAMES[r_dep as usize], AI_STRAT_NAMES[r_str as usize], AI_AXIS_NAMES[r_ax as usize]);
+        for t in 0..=6000 {
+            if t == 1 || t == 300 || t == 600 || t == 1200 || t == 2400 || t == 4000 || t == 6000 || sess.state.winner != -1 {
+                let mut b_cvs = Vec::new();
+                let mut r_cvs = Vec::new();
+                let mut b_u = 0; let mut r_u = 0;
+                for i in 0..MAX_UNITS {
+                    if sess.state.u_active[i] == 0 { continue; }
+                    if sess.state.u_team[i] == 0 { b_u += 1; } else { r_u += 1; }
+                    if UNIT_DEFS[sess.state.u_type[i] as usize].is_command {
+                        let tx = sess.state.u_x[i] >> (FP_SHIFT + 4);
+                        let ty = sess.state.u_y[i] >> (FP_SHIFT + 4);
+                        if sess.state.u_team[i] == 0 { b_cvs.push((tx, ty)); } else { r_cvs.push((tx, ty)); }
+                    }
+                }
+                println!(
+                    "  t={:4} VP={:4}/{:4} sec={:?} cnt={:?} u={:2}/{:2} k={:2}/{:2} B_CV={:?} R_CV={:?}",
+                    t, sess.state.score[0], sess.state.score[1],
+                    sess.state.sec_owner, sess.state.sec_contested,
+                    b_u, r_u, sess.state.kills[0], sess.state.kills[1],
+                    b_cvs, r_cvs
+                );
+                if sess.state.winner != -1 { break; }
+            }
+            sess.step_live();
+        }
+    }
+}
+
 /// 2,034-Match Multi-Tournament Round-Robin Grand League:
 ///   T1: 1,296-Match Double Round-Robin (All 18 Regiments x Both Sides x All 3 Maps x 2 Leagues)
 ///   T2:   360-Match Full 5x5 Strategy Round-Robin (All 3 Factions x All 3 Maps x Both Sides)
@@ -3564,8 +3634,2270 @@ fn run_deploy_league() {
     println!("\n=== DEPLOYMENT STRATEGY LEAGUE COMPLETE IN {:.1}s ===", t_start.elapsed().as_secs_f64());
 }
 
+fn build_custom_regiment(
+    name: &str,
+    faction: u8,
+    platoons: &[(&str, u8)],
+    picks: &[(u8, u8, u8, u8)],
+) -> ArmyDeck {
+    let mut d = ArmyDeck::new(name, faction);
+    for (p, &(pname, pform)) in platoons.iter().take(MAX_PLATOONS).enumerate() {
+        d.platoons[p].name = pname.to_string();
+        d.platoons[p].formation = pform;
+    }
+    for &(ut, vet, trn, plt) in picks {
+        if let Err(e) = d.add_card_to_platoon(ut, vet, trn, plt) {
+            eprintln!("Custom challenger {name} rejected card ({ut},{vet},{trn},{plt}): {e}");
+            std::process::exit(1);
+        }
+    }
+    if let Err(e) = d.validate() {
+        eprintln!("Custom challenger {name} failed validate(): {e}");
+        std::process::exit(1);
+    }
+    d
+}
+
+/// Pure Within-Constraints Meta-Breaker Experiment (`--meta-breakers`):
+/// Forges 6 brand-new 50-AP armies (2/faction, zero stat/AI/map changes) and tests them both:
+///   MB1: Head-to-Head across all 3 maps x both sides vs the Reigning Top-6 Meta Kings!
+///   MB2: Full 48-match cross-faction schedule vs all 24 official enemy Regiments (apples-to-apples vs Gen 4)!
+fn run_meta_breakers() {
+    let t_start = Instant::now();
+    let regs: [Vec<ArmyDeck>; 3] = [
+        ArmyDeck::faction_regiments(FACTION_AEGIS),
+        ArmyDeck::faction_regiments(FACTION_FERRUM),
+        ArmyDeck::faction_regiments(FACTION_CHIMERA),
+    ];
+
+    let challengers: Vec<ArmyDeck> = vec![
+        // 1. AEGIS: KESTREL VALKYRIE-RAID (49/50 AP | FLANK-RAID! Beats 3rd Widow & 7th Kestrel + Valkyrie ATGM + Vet-1 Paladin/Javelin + 2x Sentinel ATGM + 2x Jaegers/APC!)
+        build_custom_regiment(
+            "KESTREL VALKYRIE-RAID",
+            FACTION_AEGIS,
+            &[
+                ("PALADIN JAVELIN FIST", FORM_WEDGE),
+                ("2X JAEGER SMOKE", FORM_LINE),
+                ("ARGUS SPECTER NET", FORM_SPREAD),
+                ("2X ATGM & OPT-SAM", FORM_LINE),
+                ("LANCER PHASE CAV", FORM_WEDGE),
+                ("2X SHROUD MORTAR HQ", FORM_SPREAD),
+                ("VALKYRIE FLANK WING", FORM_WEDGE),
+            ],
+            &[
+                // [1] Armor Fist (arm=16% < 19% -> FLANK-RAID!): Warden CV + Vet-1 Paladin (3x!) + Vet-1 Javelin (4x!) + Halcyon + Dragoon Recon-Tank
+                (11, 1, NO_TRANSPORT, 0), (19, 1, NO_TRANSPORT, 0), (22, 1, NO_TRANSPORT, 0), (27, 1, NO_TRANSPORT, 0), (99, 1, NO_TRANSPORT, 0),
+                // [2] Urban Anchor: Vet-2 Grenadiers/Razorback + 2x Sylvan Jaegers/Bulwark Smoke-APC
+                (95, 2, 6, 1), (94, 1, 10, 1), (94, 1, 10, 1),
+                // [3] Anti-Stealth Woods: Argus GSR + Specter Commandos + Lance MANPADS
+                (17, 0, NO_TRANSPORT, 2), (18, 2, NO_TRANSPORT, 2), (96, 1, NO_TRANSPORT, 2),
+                // [4] Anti-Tank & SEAD-Immune AA Wall: 2x Sentinel ATGM (10x KE-20!) + Siren EW + 2x Optical SAM
+                (14, 1, NO_TRANSPORT, 3), (14, 1, NO_TRANSPORT, 3), (5, 1, NO_TRANSPORT, 3), (28, 1, NO_TRANSPORT, 3), (28, 1, NO_TRANSPORT, 3),
+                // [5] Flank Cav: Justicar Recon-CV + Vet-2 Lancer Hover-Tank + Null-Sec Phase
+                (92, 0, NO_TRANSPORT, 4), (20, 2, NO_TRANSPORT, 4), (2, 2, NO_TRANSPORT, 4),
+                // [6] Double-Smoke Firebase: Heavy Hauler + Vet-1 Whisper Mortar + 2x Shroud Smoke-Rig
+                (12, 0, NO_TRANSPORT, 5), (23, 1, NO_TRANSPORT, 5), (25, 0, NO_TRANSPORT, 5), (25, 1, NO_TRANSPORT, 5),
+                // [7] FLANK-RAID Air Wing (vtl=11% < 17%, air_rec=28% >= 26%!): Kestrel UAV + Oracle UAV + Patriot-L + Valkyrie ATGM + Vet-0 Seraphim CAS + Vet-0 Falcon CAP
+                (4, 0, NO_TRANSPORT, 6), (100, 0, NO_TRANSPORT, 6), (104, 1, NO_TRANSPORT, 6), (29, 1, NO_TRANSPORT, 6), (105, 0, NO_TRANSPORT, 6), (106, 0, NO_TRANSPORT, 6),
+            ],
+        ),
+        // 2. AEGIS: KESTREL APEX-VANGUARD (50/50 AP | CNTR-TECH | Direct 50-AP upgrade of 7th Kestrel 63%: +Argus GSR + 2nd Javelin KE-22 + 2nd Whisper Mortar!)
+        build_custom_regiment(
+            "KESTREL APEX-VANGUARD",
+            FACTION_AEGIS,
+            &[
+                ("PALADIN HWY FIST", FORM_WEDGE),
+                ("JAEGER URBAN COY", FORM_LINE),
+                ("ARGUS SPECTER NET", FORM_SPREAD),
+                ("2X JAVELIN RIDGE", FORM_LINE),
+                ("SERAPH FLANK CAV", FORM_WEDGE),
+                ("2X MORTAR SMOKE HQ", FORM_SPREAD),
+                ("KESTREL AIR WING", FORM_WEDGE),
+            ],
+            &[
+                // [1] Armor Fist: Warden CV + Paladin + Centurion-II + Halcyon Flak + Dragoon Recon-Tank
+                (11, 1, NO_TRANSPORT, 0), (19, 1, NO_TRANSPORT, 0), (101, 1, NO_TRANSPORT, 0), (27, 1, NO_TRANSPORT, 0), (99, 1, NO_TRANSPORT, 0),
+                // [2] Urban Anchor: Grenadiers/Razorback + Sylvan Jaegers/Bulwark Smoke-APC
+                (95, 1, 6, 1), (94, 1, 10, 1),
+                // [3] Anti-Stealth Woodland Eyes: Argus GSR [anti-Widow!] + Specter Commandos + Lance MANPADS
+                (17, 0, NO_TRANSPORT, 2), (18, 2, NO_TRANSPORT, 2), (96, 1, NO_TRANSPORT, 2),
+                // [4] Ridge Overwatch: 2x Javelin KE-22 TD + Sentinel ATGM + Siren EW + Optical SAM
+                (22, 1, NO_TRANSPORT, 3), (22, 1, NO_TRANSPORT, 3), (14, 1, NO_TRANSPORT, 3), (5, 1, NO_TRANSPORT, 3), (28, 1, NO_TRANSPORT, 3),
+                // [5] Flank Cav: Justicar Recon-CV + Lancer Hover-Tank + Seraph Jumpers + Null-Sec Phase
+                (92, 0, NO_TRANSPORT, 4), (20, 1, NO_TRANSPORT, 4), (1, 1, NO_TRANSPORT, 4), (2, 2, NO_TRANSPORT, 4),
+                // [6] Arty Firebase (art=5%): Heavy Hauler + 2x Whisper Mortar + Shroud Smoke
+                (12, 0, NO_TRANSPORT, 5), (23, 0, NO_TRANSPORT, 5), (23, 1, NO_TRANSPORT, 5), (25, 0, NO_TRANSPORT, 5),
+                // [7] Full 7th Kestrel Air-Cav Wing: Pelican Air-Sup + Kestrel UAV + Oracle UAV + Patriot-L + Valkyrie ATGM + Seraphim CAS + Falcon CAP
+                (93, 0, NO_TRANSPORT, 6), (4, 1, NO_TRANSPORT, 6), (100, 1, NO_TRANSPORT, 6), (104, 1, NO_TRANSPORT, 6), (29, 1, NO_TRANSPORT, 6), (105, 1, NO_TRANSPORT, 6), (106, 1, NO_TRANSPORT, 6),
+            ],
+        ),
+        // 3. FERRUM-9: 3RD MOLOCH APEX-PURGE (50/50 AP | SPEARHEAD M0/M2 + BROAD-FRONT M1 + BLITZ! Foreman CV + 7/7 Armor + Exosuits + 2x VDV + Pion/TOS + Pike + Hornet!)
+        build_custom_regiment(
+            "3RD MOLOCH APEX-PURGE",
+            FACTION_FERRUM,
+            &[
+                ("MOLOCH HWY FIST", FORM_WEDGE),
+                ("EXOSUIT BMPT URBAN", FORM_LINE),
+                ("2X VDV HOUND WOODS", FORM_SPREAD),
+                ("ANVIL SHTURM RIDGE", FORM_LINE),
+                ("CAIMAN GOLIATH CAV", FORM_WEDGE),
+                ("PION TOS BATTERY", FORM_SPREAD),
+                ("PIKE HORNET SEAD", FORM_WEDGE),
+            ],
+            &[
+                // [1] Highway Armor Fist (arm=31% -> SPEARHEAD Fulda/Neon Cross & BROAD-FRONT Blackwood!): Foundry CV + Moloch + Crusher + Shredder + Arrow-10 + Salvage
+                (32, 1, NO_TRANSPORT, 0), (50, 1, NO_TRANSPORT, 0), (49, 1, NO_TRANSPORT, 0), (58, 0, NO_TRANSPORT, 0), (118, 1, NO_TRANSPORT, 0), (34, 0, NO_TRANSPORT, 0),
+                // [2] Armored Urban Anchor (Foreman CMD Track -> VP600 >= 0!): Foreman CV + Iron-Guard/APC + Slag/Boar + Piston Exosuits/Boar + Terminator BMPT + Kiln Flame-Tank
+                (31, 1, NO_TRANSPORT, 1), (112, 1, 42, 1), (37, 1, 43, 1), (40, 1, 43, 1), (116, 1, NO_TRANSPORT, 1), (52, 1, NO_TRANSPORT, 1),
+                // [3] Forward Woodland Purge: 2x Desant Shock-VDV + Hound GSR + Hammer AT + Sting MANPADS
+                (109, 1, NO_TRANSPORT, 2), (109, 1, NO_TRANSPORT, 2), (48, 0, NO_TRANSPORT, 2), (39, 0, NO_TRANSPORT, 2), (111, 1, NO_TRANSPORT, 2),
+                // [4] Ridge Standoff: Anvil KE-21 TD + Viper-AT Shturm
+                (53, 1, NO_TRANSPORT, 3), (115, 1, NO_TRANSPORT, 3),
+                // [5] River Cavalry: Caiman Amphib Recon-Tank + Goliath Quad-Mech [AMP]
+                (114, 1, NO_TRANSPORT, 4), (51, 1, NO_TRANSPORT, 4),
+                // [6] Siege & Woods-Flush Battery (art=7%): Bulk Depot + Sledge Mortar + Vet-1 Colossus 203 + Smelter TOS
+                (107, 0, NO_TRANSPORT, 5), (54, 0, NO_TRANSPORT, 5), (117, 1, NO_TRANSPORT, 5), (57, 0, NO_TRANSPORT, 5),
+                // [7] Air & Long-Range SAM (aa_c=4 < 6!): Moth UAV + Pike Radar SAM + Vet-0 Hornet Rocket-VTL (4x DEPLOY_RECON!) + SEAD-Rook
+                (45, 0, NO_TRANSPORT, 6), (59, 1, NO_TRANSPORT, 6), (121, 0, NO_TRANSPORT, 6), (120, 1, NO_TRANSPORT, 6),
+            ],
+        ),
+        // 4. FERRUM-9: FOREMAN FLANK-HORNET (50/50 AP | FERRUM FLANK-RAID! Foreman CV + Pike SAM + Exosuits/Boar + 2x VDV + Spetsnaz + Caiman + 2x Vet-0 Hornet + Shark!)
+        build_custom_regiment(
+            "FOREMAN FLANK-HORNET",
+            FACTION_FERRUM,
+            &[
+                ("VET-2 MOLOCH FIST", FORM_WEDGE),
+                ("FOREMAN EXOSUIT", FORM_LINE),
+                ("2X VDV SPZ WOODS", FORM_SPREAD),
+                ("CAIMAN AMPHIB CAV", FORM_LINE),
+                ("2X HORNET SHARK", FORM_WEDGE),
+                ("TOS 2X-SLEDGE HQ", FORM_SPREAD),
+                ("PIKE OPTICAL IADS", FORM_WEDGE),
+            ],
+            &[
+                // [1] Vet-2 Armor Core (arm=17% < 19% -> FLANK-RAID!): Foundry CV + Vet-2 Moloch-80U + Vet-2 Crusher-72 + Vet-1 Shredder
+                (32, 1, NO_TRANSPORT, 0), (50, 2, NO_TRANSPORT, 0), (49, 2, NO_TRANSPORT, 0), (58, 1, NO_TRANSPORT, 0),
+                // [2] Armored Urban Anchor (Foreman CMD Track!): Vet-2 Foreman CV + Vet-2 BMPT + Vet-2 Kiln + Vet-2 Exosuits/Boar + Vet-2 Iron-Guard/APC
+                (31, 2, NO_TRANSPORT, 1), (116, 2, NO_TRANSPORT, 1), (52, 2, NO_TRANSPORT, 1), (40, 2, 43, 1), (112, 2, 42, 1),
+                // [3] Vet-2 Forward Woods: 2x Vet-2 Desant VDV + Spetsnaz + Vet-1 Hound GSR + Vet-1 Hammer AT + 2x Vet-2 Sting MANPADS
+                (109, 2, NO_TRANSPORT, 2), (109, 2, NO_TRANSPORT, 2), (113, 2, NO_TRANSPORT, 2), (48, 1, NO_TRANSPORT, 2), (39, 1, NO_TRANSPORT, 2), (111, 2, NO_TRANSPORT, 2), (111, 2, NO_TRANSPORT, 2),
+                // [4] Amphib Flank Recon: Vet-0 Caiman Recon-Tank (5x!)
+                (114, 0, NO_TRANSPORT, 3),
+                // [5] FLANK-RAID Gunship Swarm: 2x Vet-0 Hornet Rocket-VTL (8x DEPLOY_RECON!) + Scorpion-50 Shark
+                (121, 0, NO_TRANSPORT, 4), (121, 0, NO_TRANSPORT, 4), (119, 1, NO_TRANSPORT, 4),
+                // [6] Woods-Flush Battery: Bulk Depot + Vet-1 Colossus 203 + Vet-1 Smelter TOS + 2x Vet-1 Sledge Mortar
+                (107, 0, NO_TRANSPORT, 5), (117, 1, NO_TRANSPORT, 5), (57, 1, NO_TRANSPORT, 5), (54, 1, NO_TRANSPORT, 5), (54, 1, NO_TRANSPORT, 5),
+                // [7] Layered Optical + Long-Range SAM (aa_c=5 < 6!): Moth UAV + Vet-2 Arrow-10 Optical + Pike Radar SAM
+                (45, 0, NO_TRANSPORT, 6), (118, 2, NO_TRANSPORT, 6), (59, 1, NO_TRANSPORT, 6),
+            ],
+        ),
+        // 5. CHIMERA: WIDOW SOVEREIGN-APEX (49/50 AP | PROVEN 73-76% [26-1-21] & 64-68% vs Kings! Dual Chitin/Carapace + Razor/Fang + Nightmare + 2x Nightjar!)
+        build_custom_regiment(
+            "WIDOW SOVEREIGN-APEX",
+            FACTION_CHIMERA,
+            &[
+                ("GORGON AMBUSH FIST", FORM_WEDGE),
+                ("2X CARAPACE VEIL", FORM_LINE),
+                ("WIDOW WOODS KILLBOX", FORM_SPREAD),
+                ("STALKER RIDGE BOX", FORM_LINE),
+                ("HYDRA PHASE FLANK", FORM_WEDGE),
+                ("REAPER CB FIREBASE", FORM_SPREAD),
+                ("APEX AIR & SAM", FORM_WEDGE),
+            ],
+            &[
+                // [1] Armor Punch: Sovereign Spider CV + Gorgon + Basilisk Laser AA
+                (63, 1, NO_TRANSPORT, 0), (131, 1, NO_TRANSPORT, 0), (87, 1, NO_TRANSPORT, 0),
+                // [2] Urban Garrison: Veil CV/Fang + 2x Chitin-Guard/Carapace + Nightmare EW
+                (122, 1, 73, 1), (124, 1, 128, 1), (124, 1, 128, 1), (88, 1, NO_TRANSPORT, 1),
+                // [3] Woodland Killbox: Replicants/Fang + Widow + Spider-Eye GSR + Kraken/Fang + Vespa MANPADS + Needle Optical SAM
+                (66, 1, 73, 2), (76, 2, NO_TRANSPORT, 2), (77, 1, NO_TRANSPORT, 2), (126, 1, 73, 2), (127, 1, NO_TRANSPORT, 2), (86, 1, NO_TRANSPORT, 2),
+                // [4] Ridge Crossfire: Stalker KE-23 TD + Razor Stealth ATGM/Fang + Phantom Saboteurs
+                (79, 1, NO_TRANSPORT, 3), (70, 1, 73, 3), (78, 2, NO_TRANSPORT, 3),
+                // [5] Flank Stalkers: Hydra Hover-MBT + Lynx + Mantis Phase + Harpy Jumpers
+                (132, 1, NO_TRANSPORT, 4), (129, 1, NO_TRANSPORT, 4), (68, 2, NO_TRANSPORT, 4), (71, 1, NO_TRANSPORT, 4),
+                // [6] Surgical CB Firebase: Siphon Supply + Stinger Mortar + Reaper 155 GSR-SPH
+                (64, 0, NO_TRANSPORT, 5), (83, 0, NO_TRANSPORT, 5), (133, 0, NO_TRANSPORT, 5),
+                // [7] Air & SAM (49/50 AP): Owl UAV + Echo UAV + Medusa 500px SAM + 2x Nightjar (vet-2!) + Raven CAP + Harbinger SEAD
+                (75, 1, NO_TRANSPORT, 6), (130, 1, NO_TRANSPORT, 6), (134, 1, NO_TRANSPORT, 6), (89, 1, NO_TRANSPORT, 6), (89, 2, NO_TRANSPORT, 6), (135, 1, NO_TRANSPORT, 6), (91, 1, NO_TRANSPORT, 6),
+            ],
+        ),
+        // 6. CHIMERA: WIDOW CARAPACE-FANG II (49/50 AP | PROVEN 75% UNDEFEATED [24-0-24] & 58% [1-0-5] vs #1 3RD WIDOW! Viper/Fang + 2x Chitin/Carapace + 2x Nightjar!)
+        build_custom_regiment(
+            "WIDOW CARAPACE-FANG II",
+            FACTION_CHIMERA,
+            &[
+                ("GORGON AMBUSH FIST", FORM_WEDGE),
+                ("2X CARAPACE FANG", FORM_LINE),
+                ("WIDOW FANG WOODS", FORM_SPREAD),
+                ("STALKER RIDGE BOX", FORM_LINE),
+                ("HYDRA PHASE FLANK", FORM_WEDGE),
+                ("REAPER CB FIREBASE", FORM_SPREAD),
+                ("APEX AIR & SAM", FORM_WEDGE),
+            ],
+            &[
+                // [1] Armor Punch: Sovereign Spider CV + Gorgon + Basilisk Laser AA
+                (63, 1, NO_TRANSPORT, 0), (131, 1, NO_TRANSPORT, 0), (87, 1, NO_TRANSPORT, 0),
+                // [2] Unbreakable Urban + Forward CV: Veil CV/Fang [DEPLOY_RECON!] + 2x Chitin-Guard/Carapace + Viper Toxin/Fang + Nightmare Cyber-EW
+                (122, 1, 73, 1), (124, 1, 128, 1), (124, 1, 128, 1), (69, 1, 73, 1), (88, 1, NO_TRANSPORT, 1),
+                // [3] Woodland Killbox: Replicants/Fang + Widow + Spider-Eye GSR + Kraken/Fang + Vespa MANPADS + Needle Optical SAM
+                (66, 1, 73, 2), (76, 2, NO_TRANSPORT, 2), (77, 1, NO_TRANSPORT, 2), (126, 1, 73, 2), (127, 1, NO_TRANSPORT, 2), (86, 1, NO_TRANSPORT, 2),
+                // [4] Ridge Crossfire: Stalker KE-23 TD + Phantom Saboteurs
+                (79, 1, NO_TRANSPORT, 3), (78, 2, NO_TRANSPORT, 3),
+                // [5] Flank Stalkers: Hydra Hover-MBT + Lynx + Mantis Phase + Harpy Jumpers
+                (132, 1, NO_TRANSPORT, 4), (129, 1, NO_TRANSPORT, 4), (68, 2, NO_TRANSPORT, 4), (71, 1, NO_TRANSPORT, 4),
+                // [6] Surgical CB Firebase: Siphon Supply + Stinger Mortar + Reaper 155 GSR-SPH
+                (64, 0, NO_TRANSPORT, 5), (83, 0, NO_TRANSPORT, 5), (133, 0, NO_TRANSPORT, 5),
+                // [7] Air & SAM (49/50 AP): Owl UAV + Echo UAV + Medusa 500px SAM + 2x Nightjar + Raven CAP + Harbinger SEAD
+                (75, 1, NO_TRANSPORT, 6), (130, 1, NO_TRANSPORT, 6), (134, 1, NO_TRANSPORT, 6), (89, 1, NO_TRANSPORT, 6), (89, 2, NO_TRANSPORT, 6), (135, 1, NO_TRANSPORT, 6), (91, 1, NO_TRANSPORT, 6),
+            ],
+        ),
+    ];
+
+    println!("=============================================================================");
+    println!(" NEON ORDER — WITHIN-CONSTRAINTS META-BREAKER GAUNTLET (6 NEW 50-AP ARMIES)");
+    println!(" Zero stat/AI/map changes | Strictly validated <= 50 AP, >= 11 CVs, 7 Plts");
+    println!("=============================================================================");
+    for (ci, d) in challengers.iter().enumerate() {
+        let cvs: i32 = d.cards.iter().filter(|c| UNIT_DEFS[c.unit_type as usize].is_command).map(|c| UNIT_DEFS[c.unit_type as usize].avail_by_vet[(c.vet as usize).min(3)] as i32).sum();
+        println!("  [C{}] {:<8} {:<22} | AP:{:>2}/50 | Cards:{:>2} | CVs:{:>2}", ci + 1, FACTION_META[d.faction as usize].code, d.name, d.used_ap(), d.cards.len(), cvs);
+    }
+
+    // Reigning Top-6 Meta Kings from gen4_v14.log:
+    //  (label, fac, reg_idx)
+    let bosses: [(&str, u8, usize); 6] = [
+        ("3RD WIDOW (69%)",       FACTION_CHIMERA, 2),
+        ("7TH KESTREL (63%)",     FACTION_AEGIS,   4),
+        ("REAPER OBSIDIAN (58%)", FACTION_CHIMERA, 10),
+        ("PION CNTR-SIEGE (58%)", FACTION_FERRUM,  11),
+        ("CHITIN PHALANX (58%)",  FACTION_CHIMERA, 9),
+        ("COLOSSUS IRON (58%)",   FACTION_FERRUM,  9),
+    ];
+
+    // -------------------------------------------------------------------------
+    // MB1: Head-to-Head Boss Gauntlet (All 3 Maps x Both Sides = 6 matches/boss!)
+    // -------------------------------------------------------------------------
+    let mut mb1_specs: Vec<MatchSpec> = Vec::new();
+    let mut mb1_meta: Vec<(usize, usize, bool)> = Vec::new(); // (challenger_idx, boss_idx, ch_is_blue)
+    for (ci, ch) in challengers.iter().enumerate() {
+        for (bi, &(_, bf, br)) in bosses.iter().enumerate() {
+            if ch.faction == bf && !matches!(bi, 0 | 1 | 3) {
+                continue;
+            }
+            for map_id in 0..NUM_MAPS {
+                for side in 0..2usize {
+                    let (b_fac, b_deck, r_fac, r_deck) = if side == 0 {
+                        (ch.faction, ch.clone(), bf, regs[bf as usize][br].clone())
+                    } else {
+                        (bf, regs[bf as usize][br].clone(), ch.faction, ch.clone())
+                    };
+                    mb1_specs.push(MatchSpec {
+                        seed: 0xAB10_0000 + (ci as u32) * 1000 + (bi as u32) * 50 + (map_id as u32) * 4 + side as u32,
+                        map_id,
+                        b_fac,
+                        r_fac,
+                        b_reg: if side == 0 { ci } else { br },
+                        r_reg: if side == 0 { br } else { ci },
+                        b_strat: AI_STRAT_AUTO,
+                        r_strat: AI_STRAT_AUTO,
+                        b_axis: AI_AXIS_AUTO,
+                        r_axis: AI_AXIS_AUTO,
+                        b_deploy: AI_DEPLOY_AUTO,
+                        r_deploy: AI_DEPLOY_AUTO,
+                        b_deck,
+                        r_deck,
+                    });
+                    mb1_meta.push((ci, bi, side == 0));
+                }
+            }
+        }
+    }
+    println!("\n[MB1] Running {} Boss Gauntlet matches (3 maps x 2 sides vs Cross-Faction Top-6 Kings)...", mb1_specs.len());
+    let t1 = Instant::now();
+    let mb1_res = run_parallel_matches(&mb1_specs);
+    println!("[MB1] Done in {:.1}s!", t1.elapsed().as_secs_f64());
+
+    let mut vs_boss_w = [[0i32; 6]; 6];
+    let mut vs_boss_l = [[0i32; 6]; 6];
+    let mut vs_boss_d = [[0i32; 6]; 6];
+    let mut vs_boss_vp = [[0i64; 6]; 6];
+    for (idx, r) in mb1_res.iter().enumerate() {
+        let (ci, bi, ch_is_blue) = mb1_meta[idx];
+        let diff = if ch_is_blue { (r.b_vp - r.r_vp) as i64 } else { (r.r_vp - r.b_vp) as i64 };
+        vs_boss_vp[ci][bi] += diff;
+        if (ch_is_blue && r.winner_team == 0) || (!ch_is_blue && r.winner_team == 1) {
+            vs_boss_w[ci][bi] += 1;
+        } else if r.winner_team == -1 {
+            vs_boss_d[ci][bi] += 1;
+        } else {
+            vs_boss_l[ci][bi] += 1;
+        }
+    }
+    println!("\n[MB1] HEAD-TO-HEAD VS REIGNING TOP-6 META KINGS (6 games each: 3 maps x 2 sides):");
+    for (ci, ch) in challengers.iter().enumerate() {
+        let mut tw = 0; let mut tl = 0; let mut td = 0; let mut tvp = 0i64;
+        let mut cells = Vec::new();
+        for (bi, &(blbl, bf, _)) in bosses.iter().enumerate() {
+            if ch.faction == bf && !matches!(bi, 0 | 1 | 3) { continue; }
+            let w = vs_boss_w[ci][bi]; let l = vs_boss_l[ci][bi]; let d = vs_boss_d[ci][bi];
+            let n = (w + l + d).max(1);
+            let sc = (w * 100 + d * 50) / n;
+            tw += w; tl += l; td += d; tvp += vs_boss_vp[ci][bi];
+            cells.push(format!("{}:{}%({}-{}-{})", &blbl[..blbl.len().min(10)], sc, w, l, d));
+        }
+        let tn = (tw + tl + td).max(1);
+        let tsc = (tw * 100 + td * 50) / tn;
+        println!(
+            "  {:<8} {:<20} TOTAL {:>2}% ({:>2}-{:>2}-{:>2}, VP{:>+4}) | {}",
+            FACTION_META[ch.faction as usize].code, ch.name, tsc, tw, tl, td, tvp / tn as i64, cells.join("  ")
+        );
+    }
+
+    // -------------------------------------------------------------------------
+    // MB2: Full 48-Match Cross-Faction Benchmark vs ALL 24 Official Enemy Regiments!
+    // -------------------------------------------------------------------------
+    let mut mb2_specs: Vec<MatchSpec> = Vec::with_capacity(challengers.len() * 48);
+    let mut mb2_ci: Vec<usize> = Vec::with_capacity(challengers.len() * 48);
+    let n_regs = regs[0].len();
+    for (ci, ch) in challengers.iter().enumerate() {
+        let cf = ch.faction as usize;
+        for ef in 0..3usize {
+            if ef == cf { continue; }
+            for er in 0..n_regs {
+                let map_id = (ci + er + ef) % NUM_MAPS;
+                for side in 0..2usize {
+                    let (b_fac, b_deck, r_fac, r_deck) = if side == 0 {
+                        (ch.faction, ch.clone(), ef as u8, regs[ef][er].clone())
+                    } else {
+                        (ef as u8, regs[ef][er].clone(), ch.faction, ch.clone())
+                    };
+                    mb2_specs.push(MatchSpec {
+                        seed: 0xAB20_0000 + (ci as u32) * 1000 + (ef as u32) * 100 + (er as u32) * 4 + side as u32,
+                        map_id,
+                        b_fac,
+                        r_fac,
+                        b_reg: if side == 0 { ci } else { er },
+                        r_reg: if side == 0 { er } else { ci },
+                        b_strat: AI_STRAT_AUTO,
+                        r_strat: AI_STRAT_AUTO,
+                        b_axis: AI_AXIS_AUTO,
+                        r_axis: AI_AXIS_AUTO,
+                        b_deploy: AI_DEPLOY_AUTO,
+                        r_deploy: AI_DEPLOY_AUTO,
+                        b_deck,
+                        r_deck,
+                    });
+                    mb2_ci.push(ci);
+                }
+            }
+        }
+    }
+    println!("\n[MB2] Running {} Full-Field Benchmark matches (48/challenger vs all 24 enemy Regiments)...", mb2_specs.len());
+    let t2 = Instant::now();
+    let mb2_res = run_parallel_matches(&mb2_specs);
+    println!("[MB2] Done in {:.1}s!", t2.elapsed().as_secs_f64());
+
+    println!("\n[MB2] FULL-FIELD 48-MATCH LEADERBOARD BENCHMARK (Compare vs #1 3RD WIDOW 69%, #2 7TH KESTREL 63%, #3-6 58%):");
+    println!("  CHALLENGER               FAC      DEPLOY       STRAT        W-L-D   B/R   WR%  VP600  VP   M0/M1/M2%  DEP% CVL");
+    for (ci, ch) in challengers.iter().enumerate() {
+        let mut w = 0i32; let mut l = 0i32; let mut d = 0i32;
+        let mut bw = 0i32; let mut rw = 0i32;
+        let mut vp = 0i64; let mut vp6 = 0i64; let mut dep = 0i64; let mut cvl = 0i64;
+        let mut mw = [0i32; NUM_MAPS]; let mut md = [0i32; NUM_MAPS]; let mut mn = [0i32; NUM_MAPS];
+        let mut dep_cnt = [0i32; NUM_AI_DEPLOYS];
+        let mut str_cnt = [0i32; NUM_AI_STRATS];
+        for (idx, r) in mb2_res.iter().enumerate() {
+            if mb2_ci[idx] != ci { continue; }
+            let ch_is_blue = r.b_fac == ch.faction;
+            let ti = if ch_is_blue { 0usize } else { 1usize };
+            let diff = if ch_is_blue { (r.b_vp - r.r_vp) as i64 } else { (r.r_vp - r.b_vp) as i64 };
+            let diff6 = if ch_is_blue { (r.early_vp_600[0] - r.early_vp_600[1]) as i64 } else { (r.early_vp_600[1] - r.early_vp_600[0]) as i64 };
+            vp += diff; vp6 += diff6;
+            dep += r.deploy_spend_pct[ti] as i64;
+            cvl += r.cvs_lost[ti] as i64;
+            dep_cnt[(if ch_is_blue { r.b_deploy_eff } else { r.r_deploy_eff }) as usize] += 1;
+            str_cnt[(if ch_is_blue { r.b_strat_eff } else { r.r_strat_eff }) as usize] += 1;
+            mn[r.map_id] += 1;
+            if (ch_is_blue && r.winner_team == 0) || (!ch_is_blue && r.winner_team == 1) {
+                w += 1; mw[r.map_id] += 1;
+                if ch_is_blue { bw += 1; } else { rw += 1; }
+            } else if r.winner_team == -1 {
+                d += 1; md[r.map_id] += 1;
+            } else {
+                l += 1;
+            }
+        }
+        let n = (w + l + d).max(1);
+        let wr = (w * 100 + d * 50) / n;
+        let dom_dep = (1..NUM_AI_DEPLOYS).max_by_key(|&k| dep_cnt[k]).unwrap_or(1);
+        let dom_str = (1..NUM_AI_STRATS).max_by_key(|&k| str_cnt[k]).unwrap_or(1);
+        let m_wr = |m: usize| (mw[m] * 100 + md[m] * 50) / mn[m].max(1);
+        println!(
+            "  {:<24} {:<8} {:<12} {:<12} {:>2}-{:>2}-{:>2} {:>2}/{:>2}  {:>3}%  {:>+5} {:>+4}  {:>2}/{:>2}/{:>2}%  {:>3}% {:>3.1}",
+            ch.name, FACTION_META[ch.faction as usize].code,
+            AI_DEPLOY_NAMES[dom_dep], AI_STRAT_NAMES[dom_str],
+            w, l, d, bw, rw, wr, vp6 / n as i64, vp / n as i64,
+            m_wr(0), m_wr(1), m_wr(2), dep / n as i64, cvl as f64 / n as f64,
+        );
+    }
+    println!("\n=== META-BREAKER GAUNTLET COMPLETE IN {:.1}s ===", t_start.elapsed().as_secs_f64());
+}
+
+/// Gen-6 Counter-Meta Gauntlet (`--meta-breakers-g6`):
+/// Forges 6 brand-new 49-50 AP Counter-Meta armies (ZERO stat/AI/map changes) specifically engineered
+/// to BREAK the reigning Gen-5 Kings (`WIDOW SOVEREIGN-APEX 75%`, `WIDOW CARAPACE-FANG II 73%`,
+/// `7TH KESTREL 63%`, `KESTREL PHANTOM-RAID`, `3RD MOLOCH APEX-PURGE 58%`, `FOREMAN FLANK-HORNET 56%`)!
+fn run_meta_breakers_g6() {
+    let t_start = Instant::now();
+    let regs: [Vec<ArmyDeck>; 3] = [
+        ArmyDeck::faction_regiments(FACTION_AEGIS),
+        ArmyDeck::faction_regiments(FACTION_FERRUM),
+        ArmyDeck::faction_regiments(FACTION_CHIMERA),
+    ];
+
+    // The 6 Reigning Gen-5 Meta Kings to Beat!
+    let g5_bosses: Vec<(&str, ArmyDeck)> = vec![
+        (
+            "SOVEREIGN-APEX(75%)",
+            build_custom_regiment(
+                "WIDOW SOVEREIGN-APEX",
+                FACTION_CHIMERA,
+                &[
+                    ("GORGON AMBUSH FIST", FORM_WEDGE),
+                    ("2X CARAPACE VEIL", FORM_LINE),
+                    ("WIDOW WOODS KILLBOX", FORM_SPREAD),
+                    ("STALKER RIDGE BOX", FORM_LINE),
+                    ("HYDRA PHASE FLANK", FORM_WEDGE),
+                    ("REAPER CB FIREBASE", FORM_SPREAD),
+                    ("APEX AIR & SAM", FORM_WEDGE),
+                ],
+                &[
+                    (63, 1, NO_TRANSPORT, 0), (131, 1, NO_TRANSPORT, 0), (87, 1, NO_TRANSPORT, 0),
+                    (122, 1, 73, 1), (124, 1, 128, 1), (124, 1, 128, 1), (88, 1, NO_TRANSPORT, 1),
+                    (66, 1, 73, 2), (76, 2, NO_TRANSPORT, 2), (77, 1, NO_TRANSPORT, 2), (126, 1, 73, 2), (127, 1, NO_TRANSPORT, 2), (86, 1, NO_TRANSPORT, 2),
+                    (79, 1, NO_TRANSPORT, 3), (70, 1, 73, 3), (78, 2, NO_TRANSPORT, 3),
+                    (132, 1, NO_TRANSPORT, 4), (129, 1, NO_TRANSPORT, 4), (68, 2, NO_TRANSPORT, 4), (71, 1, NO_TRANSPORT, 4),
+                    (64, 0, NO_TRANSPORT, 5), (83, 0, NO_TRANSPORT, 5), (133, 0, NO_TRANSPORT, 5),
+                    (75, 1, NO_TRANSPORT, 6), (130, 1, NO_TRANSPORT, 6), (134, 1, NO_TRANSPORT, 6), (89, 1, NO_TRANSPORT, 6), (89, 2, NO_TRANSPORT, 6), (135, 1, NO_TRANSPORT, 6), (91, 1, NO_TRANSPORT, 6),
+                ],
+            ),
+        ),
+        (
+            "CARAPACE-II (73%)",
+            build_custom_regiment(
+                "WIDOW CARAPACE-FANG II",
+                FACTION_CHIMERA,
+                &[
+                    ("GORGON AMBUSH FIST", FORM_WEDGE),
+                    ("2X CARAPACE FANG", FORM_LINE),
+                    ("WIDOW FANG WOODS", FORM_SPREAD),
+                    ("STALKER RIDGE BOX", FORM_LINE),
+                    ("HYDRA PHASE FLANK", FORM_WEDGE),
+                    ("REAPER CB FIREBASE", FORM_SPREAD),
+                    ("APEX AIR & SAM", FORM_WEDGE),
+                ],
+                &[
+                    (63, 1, NO_TRANSPORT, 0), (131, 1, NO_TRANSPORT, 0), (87, 1, NO_TRANSPORT, 0),
+                    (122, 1, 73, 1), (124, 1, 128, 1), (124, 1, 128, 1), (69, 1, 73, 1), (88, 1, NO_TRANSPORT, 1),
+                    (66, 1, 73, 2), (76, 2, NO_TRANSPORT, 2), (77, 1, NO_TRANSPORT, 2), (126, 1, 73, 2), (127, 1, NO_TRANSPORT, 2), (86, 1, NO_TRANSPORT, 2),
+                    (79, 1, NO_TRANSPORT, 3), (78, 2, NO_TRANSPORT, 3),
+                    (132, 1, NO_TRANSPORT, 4), (129, 1, NO_TRANSPORT, 4), (68, 2, NO_TRANSPORT, 4), (71, 1, NO_TRANSPORT, 4),
+                    (64, 0, NO_TRANSPORT, 5), (83, 0, NO_TRANSPORT, 5), (133, 0, NO_TRANSPORT, 5),
+                    (75, 1, NO_TRANSPORT, 6), (130, 1, NO_TRANSPORT, 6), (134, 1, NO_TRANSPORT, 6), (89, 1, NO_TRANSPORT, 6), (89, 2, NO_TRANSPORT, 6), (135, 1, NO_TRANSPORT, 6), (91, 1, NO_TRANSPORT, 6),
+                ],
+            ),
+        ),
+        (
+            "7TH KESTREL (63%)",
+            regs[FACTION_AEGIS as usize][4].clone(),
+        ),
+        (
+            "PHANTOM-RAID(G5)",
+            build_custom_regiment(
+                "KESTREL PHANTOM-RAID",
+                FACTION_AEGIS,
+                &[
+                    ("VET-2 PALADIN FIST", FORM_WEDGE),
+                    ("2X JAEGER SMOKE", FORM_LINE),
+                    ("ARGUS SPECTER NET", FORM_SPREAD),
+                    ("DUAL OPTICAL WALL", FORM_LINE),
+                    ("LANCER PHASE CAV", FORM_WEDGE),
+                    ("SMOKE & MORTAR HQ", FORM_SPREAD),
+                    ("FLANK-RAID AIR WING", FORM_WEDGE),
+                ],
+                &[
+                    (11, 1, NO_TRANSPORT, 0), (19, 2, NO_TRANSPORT, 0), (101, 2, NO_TRANSPORT, 0), (22, 2, NO_TRANSPORT, 0), (27, 1, NO_TRANSPORT, 0), (99, 1, NO_TRANSPORT, 0),
+                    (95, 2, 6, 1), (94, 1, 10, 1), (94, 1, 10, 1),
+                    (17, 0, NO_TRANSPORT, 2), (18, 2, NO_TRANSPORT, 2), (96, 1, NO_TRANSPORT, 2),
+                    (14, 1, NO_TRANSPORT, 3), (5, 1, NO_TRANSPORT, 3), (28, 1, NO_TRANSPORT, 3), (28, 1, NO_TRANSPORT, 3),
+                    (92, 0, NO_TRANSPORT, 4), (20, 2, NO_TRANSPORT, 4), (1, 1, NO_TRANSPORT, 4), (2, 2, NO_TRANSPORT, 4),
+                    (12, 0, NO_TRANSPORT, 5), (23, 1, NO_TRANSPORT, 5), (25, 1, NO_TRANSPORT, 5),
+                    (4, 0, NO_TRANSPORT, 6), (100, 0, NO_TRANSPORT, 6), (104, 1, NO_TRANSPORT, 6), (30, 1, NO_TRANSPORT, 6), (105, 0, NO_TRANSPORT, 6), (106, 0, NO_TRANSPORT, 6),
+                ],
+            ),
+        ),
+        (
+            "MOLOCH APEX (58%)",
+            build_custom_regiment(
+                "3RD MOLOCH APEX-PURGE",
+                FACTION_FERRUM,
+                &[
+                    ("MOLOCH HWY FIST", FORM_WEDGE),
+                    ("EXOSUIT BMPT URBAN", FORM_LINE),
+                    ("2X VDV HOUND WOODS", FORM_SPREAD),
+                    ("ANVIL SHTURM RIDGE", FORM_LINE),
+                    ("CAIMAN GOLIATH CAV", FORM_WEDGE),
+                    ("PION TOS BATTERY", FORM_SPREAD),
+                    ("PIKE HORNET SEAD", FORM_WEDGE),
+                ],
+                &[
+                    (32, 1, NO_TRANSPORT, 0), (50, 1, NO_TRANSPORT, 0), (49, 1, NO_TRANSPORT, 0), (58, 0, NO_TRANSPORT, 0), (118, 1, NO_TRANSPORT, 0), (34, 0, NO_TRANSPORT, 0),
+                    (31, 1, NO_TRANSPORT, 1), (112, 1, 42, 1), (37, 1, 43, 1), (40, 1, 43, 1), (116, 1, NO_TRANSPORT, 1), (52, 1, NO_TRANSPORT, 1),
+                    (109, 1, NO_TRANSPORT, 2), (109, 1, NO_TRANSPORT, 2), (48, 0, NO_TRANSPORT, 2), (39, 0, NO_TRANSPORT, 2), (111, 1, NO_TRANSPORT, 2),
+                    (53, 1, NO_TRANSPORT, 3), (115, 1, NO_TRANSPORT, 3),
+                    (114, 1, NO_TRANSPORT, 4), (51, 1, NO_TRANSPORT, 4),
+                    (107, 0, NO_TRANSPORT, 5), (54, 0, NO_TRANSPORT, 5), (117, 1, NO_TRANSPORT, 5), (57, 0, NO_TRANSPORT, 5),
+                    (45, 0, NO_TRANSPORT, 6), (59, 1, NO_TRANSPORT, 6), (121, 0, NO_TRANSPORT, 6), (120, 1, NO_TRANSPORT, 6),
+                ],
+            ),
+        ),
+        (
+            "FOREMAN FLNK(56%)",
+            build_custom_regiment(
+                "FOREMAN FLANK-HORNET",
+                FACTION_FERRUM,
+                &[
+                    ("VET-2 MOLOCH FIST", FORM_WEDGE),
+                    ("FOREMAN EXOSUIT", FORM_LINE),
+                    ("2X VDV SPZ WOODS", FORM_SPREAD),
+                    ("CAIMAN AMPHIB CAV", FORM_LINE),
+                    ("2X HORNET SHARK", FORM_WEDGE),
+                    ("TOS 2X-SLEDGE HQ", FORM_SPREAD),
+                    ("PIKE OPTICAL IADS", FORM_WEDGE),
+                ],
+                &[
+                    (32, 1, NO_TRANSPORT, 0), (50, 2, NO_TRANSPORT, 0), (49, 2, NO_TRANSPORT, 0), (58, 1, NO_TRANSPORT, 0),
+                    (31, 2, NO_TRANSPORT, 1), (116, 2, NO_TRANSPORT, 1), (52, 2, NO_TRANSPORT, 1), (40, 2, 43, 1), (112, 2, 42, 1),
+                    (109, 2, NO_TRANSPORT, 2), (109, 2, NO_TRANSPORT, 2), (113, 2, NO_TRANSPORT, 2), (48, 1, NO_TRANSPORT, 2), (39, 1, NO_TRANSPORT, 2), (111, 2, NO_TRANSPORT, 2), (111, 2, NO_TRANSPORT, 2),
+                    (114, 0, NO_TRANSPORT, 3),
+                    (121, 0, NO_TRANSPORT, 4), (121, 0, NO_TRANSPORT, 4), (119, 1, NO_TRANSPORT, 4),
+                    (107, 0, NO_TRANSPORT, 5), (117, 1, NO_TRANSPORT, 5), (57, 1, NO_TRANSPORT, 5), (54, 1, NO_TRANSPORT, 5), (54, 1, NO_TRANSPORT, 5),
+                    (45, 0, NO_TRANSPORT, 6), (118, 2, NO_TRANSPORT, 6), (59, 1, NO_TRANSPORT, 6),
+                ],
+            ),
+        ),
+    ];
+
+    // 6 Brand-New Gen-6 Round 2 Counter-Meta Challengers (2/Faction, 49-50 AP)!
+    let challengers: Vec<ArmyDeck> = vec![
+        // G6R2-1. AEGIS: CRAWLER KESTREL-APEX II (49/50 AP | CNTR-TECH | wds=28% < 30% -> BROAD-FRONT M1! 2x Crawler-Mech + Unmounted Jaegers + Pacifier Thermobaric/Bulwark Smoke-APC!)
+        build_custom_regiment(
+            "CRAWLER KESTREL-APEX II",
+            FACTION_AEGIS,
+            &[
+                ("PALADIN DRAGOON FIST", FORM_WEDGE),
+                ("2X CRAWLER PACIFIER", FORM_LINE),
+                ("FWD JAEGER GSR NET", FORM_SPREAD),
+                ("JAVELIN RIDGE OVW", FORM_LINE),
+                ("JUSTICAR PHASE CAV", FORM_WEDGE),
+                ("SMOKE & MORTAR HQ", FORM_SPREAD),
+                ("KESTREL AIR WING", FORM_WEDGE),
+            ],
+            &[
+                // [1] Armor Fist: Warden CV + Paladin + Halcyon + Dragoon Recon-Tank
+                (11, 1, NO_TRANSPORT, 0), (19, 1, NO_TRANSPORT, 0), (27, 1, NO_TRANSPORT, 0), (99, 1, NO_TRANSPORT, 0),
+                // [2] Thermobaric Urban + Woods Mechs: Grenadiers/Razorback + Pacifier Thermobaric/Bulwark Smoke-APC + 2x AEGIS Crawler-Mech (vet-1 + vet-2 -> wds=28%!)
+                (95, 1, 6, 1), (16, 1, 10, 1), (102, 1, NO_TRANSPORT, 1), (102, 2, NO_TRANSPORT, 1),
+                // [3] T=0 Forward Woodland Wall: UNMOUNTED Sylvan Jaegers [DEPLOY_RECON!] + Argus GSR + Specter + Lance MANPADS
+                (94, 1, NO_TRANSPORT, 2), (17, 0, NO_TRANSPORT, 2), (18, 2, NO_TRANSPORT, 2), (96, 1, NO_TRANSPORT, 2),
+                // [4] Ridge Overwatch: Javelin KE-22 TD + Sentinel ATGM + Siren EW + Optical SAM
+                (22, 1, NO_TRANSPORT, 3), (14, 1, NO_TRANSPORT, 3), (5, 1, NO_TRANSPORT, 3), (28, 1, NO_TRANSPORT, 3),
+                // [5] Flank Cav: Justicar Recon-CV + Lancer Hover-Tank + Seraph Jumpers + Null-Sec Phase
+                (92, 0, NO_TRANSPORT, 4), (20, 1, NO_TRANSPORT, 4), (1, 1, NO_TRANSPORT, 4), (2, 2, NO_TRANSPORT, 4),
+                // [6] Arty Firebase: Heavy Hauler + Whisper Mortar + Shroud Smoke
+                (12, 0, NO_TRANSPORT, 5), (23, 0, NO_TRANSPORT, 5), (25, 0, NO_TRANSPORT, 5),
+                // [7] Full Air-Cav Wing: Kestrel UAV + Oracle UAV + Patriot-L + Valkyrie ATGM + Seraphim CAS + Falcon CAP
+                (4, 1, NO_TRANSPORT, 6), (100, 1, NO_TRANSPORT, 6), (104, 1, NO_TRANSPORT, 6), (29, 1, NO_TRANSPORT, 6), (105, 1, NO_TRANSPORT, 6), (106, 1, NO_TRANSPORT, 6),
+            ],
+        ),
+        // G6R2-2. AEGIS: CRAWLER SEAD-RAID (49/50 AP | FLANK-RAID! wds=26% -> BROAD-FRONT M1! Vet-2 Paladin/Javelin/Crawler/Lancer + Unmounted Jaegers + Pacifier/Smoke-APC + Peregrine SEAD + 2x Optical!)
+        build_custom_regiment(
+            "CRAWLER SEAD-RAID",
+            FACTION_AEGIS,
+            &[
+                ("VET-2 PALADIN FIST", FORM_WEDGE),
+                ("CRAWLER PACIFIER", FORM_LINE),
+                ("FWD JAEGER GSR NET", FORM_SPREAD),
+                ("DUAL OPTICAL WALL", FORM_LINE),
+                ("JUSTICAR PHASE CAV", FORM_WEDGE),
+                ("SMOKE & MORTAR HQ", FORM_SPREAD),
+                ("SEAD FLANK WING", FORM_WEDGE),
+            ],
+            &[
+                // [1] Vet-2 Armor Core (arm=14% < 19% -> FLANK-RAID!): Warden CV + Vet-2 Paladin + Vet-2 Javelin + Vet-2 Crawler-Mech + Halcyon + Dragoon
+                (11, 1, NO_TRANSPORT, 0), (19, 2, NO_TRANSPORT, 0), (22, 2, NO_TRANSPORT, 0), (102, 2, NO_TRANSPORT, 0), (27, 1, NO_TRANSPORT, 0), (99, 1, NO_TRANSPORT, 0),
+                // [2] Thermobaric Urban Breach: Vet-2 Grenadiers/Razorback + Pacifier Thermobaric/Bulwark Smoke-APC
+                (95, 2, 6, 1), (16, 1, 10, 1),
+                // [3] T=0 Forward Woodland Wall: UNMOUNTED Sylvan Jaegers [DEPLOY_RECON!] + Argus GSR + Specter + Lance MANPADS
+                (94, 1, NO_TRANSPORT, 2), (17, 0, NO_TRANSPORT, 2), (18, 2, NO_TRANSPORT, 2), (96, 1, NO_TRANSPORT, 2),
+                // [4] Ridge & SEAD-Immune AA Wall: Sentinel ATGM + Siren EW + 2x Optical SAM
+                (14, 1, NO_TRANSPORT, 3), (5, 1, NO_TRANSPORT, 3), (28, 1, NO_TRANSPORT, 3), (28, 1, NO_TRANSPORT, 3),
+                // [5] Flank Cav: Justicar Recon-CV + Vet-2 Lancer Hover-Tank + Seraph Jumpers + Null-Sec Phase
+                (92, 0, NO_TRANSPORT, 4), (20, 2, NO_TRANSPORT, 4), (1, 1, NO_TRANSPORT, 4), (2, 2, NO_TRANSPORT, 4),
+                // [6] Arty Firebase: Heavy Hauler + Vet-1 Whisper Mortar + Vet-1 Shroud Smoke
+                (12, 0, NO_TRANSPORT, 5), (23, 1, NO_TRANSPORT, 5), (25, 1, NO_TRANSPORT, 5),
+                // [7] FLANK-RAID SEAD Air Wing: Vet-0 Kestrel UAV + Vet-0 Oracle UAV + Patriot-L + Peregrine SEAD + Vet-0 Seraphim CAS + Vet-0 Falcon CAP
+                (4, 0, NO_TRANSPORT, 6), (100, 0, NO_TRANSPORT, 6), (104, 1, NO_TRANSPORT, 6), (30, 1, NO_TRANSPORT, 6), (105, 0, NO_TRANSPORT, 6), (106, 0, NO_TRANSPORT, 6),
+            ],
+        ),
+        // G6R2-3. FERRUM-9: FOREMAN CAIMAN-BREAKER (50/50 AP | FLANK-RAID! Upgrades 60% Caiman-Slayer: Furnace Thermobaric/Mole + Vet-0 TOS [2x!] + Brimstone 220 MLRS to burn Veil CV out of buildings!)
+        build_custom_regiment(
+            "FOREMAN CAIMAN-BREAKER",
+            FACTION_FERRUM,
+            &[
+                ("VET-2 MOLOCH FIST", FORM_WEDGE),
+                ("FOREMAN FURNACE AGS", FORM_LINE),
+                ("2X VDV HOUND WOODS", FORM_SPREAD),
+                ("2X CAIMAN AMPHIB", FORM_LINE),
+                ("2X HORNET SEAD WING", FORM_WEDGE),
+                ("TOS BRIMSTONE HQ", FORM_SPREAD),
+                ("PIKE OPTICAL IADS", FORM_WEDGE),
+            ],
+            &[
+                // [1] Vet-2 Armor Core (arm=17% < 19% -> FLANK-RAID!): Foundry CV + Vet-2 Moloch + Vet-2 Crusher + Vet-1 Shredder
+                (32, 1, NO_TRANSPORT, 0), (50, 2, NO_TRANSPORT, 0), (49, 2, NO_TRANSPORT, 0), (58, 1, NO_TRANSPORT, 0),
+                // [2] Anti-Veil Building-Purge Core: Vet-2 Foreman CV + Vet-2 BMPT + Vet-2 Kiln + Vet-2 Exosuits/Boar + Kiln-AGS/APC + Furnace Thermobaric/Mole Drill-APC!
+                (31, 2, NO_TRANSPORT, 1), (116, 2, NO_TRANSPORT, 1), (52, 2, NO_TRANSPORT, 1), (40, 2, 43, 1), (110, 1, 42, 1), (38, 1, 44, 1),
+                // [3] Forward Woods: 2x Vet-2 Desant VDV + Vet-1 Hound GSR + 2x Vet-2 Sting MANPADS
+                (109, 2, NO_TRANSPORT, 2), (109, 2, NO_TRANSPORT, 2), (48, 1, NO_TRANSPORT, 2), (111, 2, NO_TRANSPORT, 2), (111, 2, NO_TRANSPORT, 2),
+                // [4] T=0 Forward-Deploy Amphibious Recon Tank Wall: 2x Caiman Amphib Recon-Tank (9x!)
+                (114, 0, NO_TRANSPORT, 3), (114, 1, NO_TRANSPORT, 3),
+                // [5] FLANK-RAID Anti-Medusa Air Wing: 2x Vet-0 Hornet Rocket-VTL (8x DEPLOY_RECON!) + Ironclad SEAD-Rook
+                (121, 0, NO_TRANSPORT, 4), (121, 0, NO_TRANSPORT, 4), (120, 1, NO_TRANSPORT, 4),
+                // [6] Thermobaric Siege Battery (art=10% < 14%!): Bulk Depot + Vet-1 Colossus 203 + Vet-0 Smelter TOS (2x!) + Vet-1 Brimstone 220 MLRS + Vet-1 Sledge Mortar
+                (107, 0, NO_TRANSPORT, 5), (117, 1, NO_TRANSPORT, 5), (57, 0, NO_TRANSPORT, 5), (56, 1, NO_TRANSPORT, 5), (54, 1, NO_TRANSPORT, 5),
+                // [7] Layered SAM & Eyes (aa_c=5 < 6!): Moth UAV + Vet-2 Arrow-10 Optical + Pike Radar SAM
+                (45, 0, NO_TRANSPORT, 6), (118, 2, NO_TRANSPORT, 6), (59, 1, NO_TRANSPORT, 6),
+            ],
+        ),
+        // G6R2-4. FERRUM-9: CAIMAN THERMO-PURGE (49/50 AP | SPEARHEAD/BLITZ! Foreman CV + 2x Caiman + 2x BMPT + 2x Kiln Flame-Tank + Furnace/Mole + Kiln-AGS + 2x VDV + Pike + Hornet + SEAD!)
+        build_custom_regiment(
+            "CAIMAN THERMO-PURGE",
+            FACTION_FERRUM,
+            &[
+                ("MOLOCH CRUSHER FIST", FORM_WEDGE),
+                ("2X BMPT 2X KILN", FORM_LINE),
+                ("2X VDV HOUND WOODS", FORM_SPREAD),
+                ("SHTURM RIDGE OVW", FORM_LINE),
+                ("2X CAIMAN MOTH CAV", FORM_WEDGE),
+                ("PION TOS BATTERY", FORM_SPREAD),
+                ("PIKE HORNET SEAD", FORM_WEDGE),
+            ],
+            &[
+                // [1] Highway Armor Fist (arm=31% -> SPEARHEAD M0/M2 & BROAD-FRONT M1!): Foundry CV + Moloch + Crusher + Shredder + Arrow-10
+                (32, 1, NO_TRANSPORT, 0), (50, 1, NO_TRANSPORT, 0), (49, 1, NO_TRANSPORT, 0), (58, 0, NO_TRANSPORT, 0), (118, 1, NO_TRANSPORT, 0),
+                // [2] Dual-BMPT + Dual-Kiln + Furnace Thermobaric Building-Incinerator: Foreman CV + Exosuits/Boar + Furnace/Mole + Kiln-AGS/APC + 2x BMPT + 2x Kiln Flame-Tank!
+                (31, 1, NO_TRANSPORT, 1), (40, 1, 43, 1), (38, 1, 44, 1), (110, 1, 42, 1), (116, 1, NO_TRANSPORT, 1), (116, 1, NO_TRANSPORT, 1), (52, 1, NO_TRANSPORT, 1), (52, 1, NO_TRANSPORT, 1),
+                // [3] Forward Anti-Widow Woods: 2x Desant VDV + Hound GSR + Sting MANPADS
+                (109, 1, NO_TRANSPORT, 2), (109, 1, NO_TRANSPORT, 2), (48, 0, NO_TRANSPORT, 2), (111, 1, NO_TRANSPORT, 2),
+                // [4] Ridge Standoff: Viper-AT Shturm
+                (115, 1, NO_TRANSPORT, 3),
+                // [5] Dual-Caiman Forward Amphib Recon Wall: 2x Caiman (9x!) + Moth UAV
+                (114, 0, NO_TRANSPORT, 4), (114, 1, NO_TRANSPORT, 4), (45, 0, NO_TRANSPORT, 4),
+                // [6] Siege Battery (art=7%): Bulk Depot + Sledge Mortar + Vet-1 Colossus 203 + Smelter TOS
+                (107, 0, NO_TRANSPORT, 5), (54, 0, NO_TRANSPORT, 5), (117, 1, NO_TRANSPORT, 5), (57, 0, NO_TRANSPORT, 5),
+                // [7] Air & Long-Range SAM (aa_c=4 < 6!): Pike Radar SAM + Vet-0 Hornet Rocket-VTL + SEAD-Rook
+                (59, 1, NO_TRANSPORT, 6), (121, 0, NO_TRANSPORT, 6), (120, 1, NO_TRANSPORT, 6),
+            ],
+        ),
+        // G6R2-5. CHIMERA: SOVEREIGN SKY-HUNTER (49/50 AP | Keeps VEIL CV/FANG! + 2x Chitin/Carapace + Viper/Fang + Razor/Fang + 2x Raven CAP [vet-1 + vet-2] + Nightjar + Harbinger!)
+        build_custom_regiment(
+            "SOVEREIGN SKY-HUNTER",
+            FACTION_CHIMERA,
+            &[
+                ("GORGON AMBUSH FIST", FORM_WEDGE),
+                ("VEIL VIPER CARAPACE", FORM_LINE),
+                ("WIDOW WOODS KILLBOX", FORM_SPREAD),
+                ("STALKER RAZOR BOX", FORM_LINE),
+                ("HYDRA PHASE FLANK", FORM_WEDGE),
+                ("REAPER CB FIREBASE", FORM_SPREAD),
+                ("2X RAVEN SKY-SWEEP", FORM_WEDGE),
+            ],
+            &[
+                // [1] Armor Punch: Sovereign Spider CV + Gorgon + Basilisk Laser AA
+                (63, 1, NO_TRANSPORT, 0), (131, 1, NO_TRANSPORT, 0), (87, 1, NO_TRANSPORT, 0),
+                // [2] Unbreakable Urban + Building-Garrison CV: Veil CV/Fang + 2x Chitin-Guard/Carapace + Viper Toxin/Fang + Nightmare EW
+                (122, 1, 73, 1), (124, 1, 128, 1), (124, 1, 128, 1), (69, 1, 73, 1), (88, 1, NO_TRANSPORT, 1),
+                // [3] Woodland Killbox: Replicants/Fang + Widow + Spider-Eye GSR + Kraken/Fang + Vespa MANPADS + Needle Optical SAM
+                (66, 1, 73, 2), (76, 2, NO_TRANSPORT, 2), (77, 1, NO_TRANSPORT, 2), (126, 1, 73, 2), (127, 1, NO_TRANSPORT, 2), (86, 1, NO_TRANSPORT, 2),
+                // [4] Ridge Crossfire: Stalker KE-23 TD + Razor Stealth ATGM/Fang + Phantom Saboteurs
+                (79, 1, NO_TRANSPORT, 3), (70, 1, 73, 3), (78, 2, NO_TRANSPORT, 3),
+                // [5] Flank Stalkers: Hydra Hover-MBT + Lynx + Mantis Phase
+                (132, 1, NO_TRANSPORT, 4), (129, 1, NO_TRANSPORT, 4), (68, 2, NO_TRANSPORT, 4),
+                // [6] Surgical CB Firebase: Siphon Supply + Stinger Mortar + Reaper 155 GSR-SPH
+                (64, 0, NO_TRANSPORT, 5), (83, 0, NO_TRANSPORT, 5), (133, 0, NO_TRANSPORT, 5),
+                // [7] Dual-Raven Sky-Sweep Wing (49/50 AP): Owl UAV + Echo UAV + Medusa 500px SAM + Nightjar + 2x Raven CAP (vet-1 + vet-2!) + Harbinger SEAD
+                (75, 1, NO_TRANSPORT, 6), (130, 1, NO_TRANSPORT, 6), (134, 1, NO_TRANSPORT, 6), (89, 1, NO_TRANSPORT, 6), (135, 1, NO_TRANSPORT, 6), (135, 2, NO_TRANSPORT, 6), (91, 1, NO_TRANSPORT, 6),
+            ],
+        ),
+        // G6R2-6. CHIMERA: SOVEREIGN STALKER-TOXIN (49/50 AP | Keeps VEIL CV/FANG! + 2x Stalker KE-23 TD [DEPLOY_RECON!] + Viper/Fang + Razor/Fang + Serpent Toxin-VTL!)
+        build_custom_regiment(
+            "SOVEREIGN STALKER-TOXIN",
+            FACTION_CHIMERA,
+            &[
+                ("GORGON AMBUSH FIST", FORM_WEDGE),
+                ("VEIL VIPER CARAPACE", FORM_LINE),
+                ("WIDOW WOODS KILLBOX", FORM_SPREAD),
+                ("2X STALKER RAZOR", FORM_LINE),
+                ("LYNX PHASE FLANK", FORM_WEDGE),
+                ("REAPER CB FIREBASE", FORM_SPREAD),
+                ("SERPENT TOXIN WING", FORM_WEDGE),
+            ],
+            &[
+                // [1] Armor Punch: Sovereign Spider CV + Gorgon + Basilisk Laser AA
+                (63, 1, NO_TRANSPORT, 0), (131, 1, NO_TRANSPORT, 0), (87, 1, NO_TRANSPORT, 0),
+                // [2] Unbreakable Urban + Building-Garrison CV: Veil CV/Fang + 2x Chitin-Guard/Carapace + Viper Toxin/Fang + Nightmare EW
+                (122, 1, 73, 1), (124, 1, 128, 1), (124, 1, 128, 1), (69, 1, 73, 1), (88, 1, NO_TRANSPORT, 1),
+                // [3] Woodland Killbox: Replicants/Fang + Widow + Spider-Eye GSR + Kraken/Fang + Vespa MANPADS + Needle Optical SAM
+                (66, 1, 73, 2), (76, 2, NO_TRANSPORT, 2), (77, 1, NO_TRANSPORT, 2), (126, 1, 73, 2), (127, 1, NO_TRANSPORT, 2), (86, 1, NO_TRANSPORT, 2),
+                // [4] Forward KE-23 Crossfire: 2x Stalker KE-23 TD [DEPLOY_RECON!] + Razor Stealth ATGM/Fang + Phantom Saboteurs
+                (79, 1, NO_TRANSPORT, 3), (79, 1, NO_TRANSPORT, 3), (70, 1, 73, 3), (78, 2, NO_TRANSPORT, 3),
+                // [5] Flank Stalkers: Lynx Stealth-Cav + Mantis Phase
+                (129, 1, NO_TRANSPORT, 4), (68, 2, NO_TRANSPORT, 4),
+                // [6] Surgical CB Firebase: Siphon Supply + Stinger Mortar + Reaper 155 GSR-SPH
+                (64, 0, NO_TRANSPORT, 5), (83, 0, NO_TRANSPORT, 5), (133, 0, NO_TRANSPORT, 5),
+                // [7] Toxin & Stealth Air Wing (49/50 AP): Owl UAV + Echo UAV + Medusa 500px SAM + Nightjar + Vet-2 Serpent Toxin-VTL + Raven CAP + Harbinger SEAD
+                (75, 1, NO_TRANSPORT, 6), (130, 1, NO_TRANSPORT, 6), (134, 1, NO_TRANSPORT, 6), (89, 1, NO_TRANSPORT, 6), (136, 2, NO_TRANSPORT, 6), (135, 1, NO_TRANSPORT, 6), (91, 1, NO_TRANSPORT, 6),
+            ],
+        ),
+    ];
+
+    println!("=============================================================================");
+    println!(" NEON ORDER — GEN-6 COUNTER-META GAUNTLET (BEATING THE NEW GEN-5 META!)");
+    println!(" Zero stat/AI/map changes | Every challenger duels ALL 6 Gen-5 Meta Kings!");
+    println!("=============================================================================");
+    for (ci, d) in challengers.iter().enumerate() {
+        let cvs: i32 = d.cards.iter().filter(|c| UNIT_DEFS[c.unit_type as usize].is_command).map(|c| UNIT_DEFS[c.unit_type as usize].avail_by_vet[(c.vet as usize).min(3)] as i32).sum();
+        println!("  [G6-{}] {:<8} {:<22} | AP:{:>2}/50 | Cards:{:>2} | CVs:{:>2}", ci + 1, FACTION_META[d.faction as usize].code, d.name, d.used_ap(), d.cards.len(), cvs);
+    }
+
+    // MB1: Every Gen-6 Challenger vs ALL 6 Gen-5 Kings (3 maps x 2 sides = 36 games/challenger = 216 matches!)
+    let mut mb1_specs: Vec<MatchSpec> = Vec::with_capacity(challengers.len() * g5_bosses.len() * NUM_MAPS * 2);
+    let mut mb1_meta: Vec<(usize, usize, bool)> = Vec::with_capacity(challengers.len() * g5_bosses.len() * NUM_MAPS * 2);
+    for (ci, ch) in challengers.iter().enumerate() {
+        for (bi, &(_, ref bdeck)) in g5_bosses.iter().enumerate() {
+            for map_id in 0..NUM_MAPS {
+                for side in 0..2usize {
+                    let (b_fac, b_deck, r_fac, r_deck) = if side == 0 {
+                        (ch.faction, ch.clone(), bdeck.faction, bdeck.clone())
+                    } else {
+                        (bdeck.faction, bdeck.clone(), ch.faction, ch.clone())
+                    };
+                    mb1_specs.push(MatchSpec {
+                        seed: 0xAC10_0000 + (ci as u32) * 1000 + (bi as u32) * 50 + (map_id as u32) * 4 + side as u32,
+                        map_id,
+                        b_fac,
+                        r_fac,
+                        b_reg: if side == 0 { ci } else { bi },
+                        r_reg: if side == 0 { bi } else { ci },
+                        b_strat: AI_STRAT_AUTO,
+                        r_strat: AI_STRAT_AUTO,
+                        b_axis: AI_AXIS_AUTO,
+                        r_axis: AI_AXIS_AUTO,
+                        b_deploy: AI_DEPLOY_AUTO,
+                        r_deploy: AI_DEPLOY_AUTO,
+                        b_deck,
+                        r_deck,
+                    });
+                    mb1_meta.push((ci, bi, side == 0));
+                }
+            }
+        }
+    }
+    println!("\n[G6-MB1] Running {} Boss Gauntlet matches (ALL 6 challengers vs ALL 6 Gen-5 Kings x 3 maps x 2 sides)...", mb1_specs.len());
+    let t1 = Instant::now();
+    let mb1_res = run_parallel_matches(&mb1_specs);
+    println!("[G6-MB1] Done in {:.1}s!", t1.elapsed().as_secs_f64());
+
+    let mut vs_boss_w = [[0i32; 6]; 6];
+    let mut vs_boss_l = [[0i32; 6]; 6];
+    let mut vs_boss_d = [[0i32; 6]; 6];
+    let mut vs_boss_vp = [[0i64; 6]; 6];
+    for (idx, r) in mb1_res.iter().enumerate() {
+        let (ci, bi, ch_is_blue) = mb1_meta[idx];
+        let diff = if ch_is_blue { (r.b_vp - r.r_vp) as i64 } else { (r.r_vp - r.b_vp) as i64 };
+        vs_boss_vp[ci][bi] += diff;
+        if (ch_is_blue && r.winner_team == 0) || (!ch_is_blue && r.winner_team == 1) {
+            vs_boss_w[ci][bi] += 1;
+        } else if r.winner_team == -1 {
+            vs_boss_d[ci][bi] += 1;
+        } else {
+            vs_boss_l[ci][bi] += 1;
+        }
+    }
+    println!("\n[G6-MB1] HEAD-TO-HEAD VS ALL 6 GEN-5 META KINGS (6 games each: 3 maps x 2 sides):");
+    for (ci, ch) in challengers.iter().enumerate() {
+        let mut tw = 0; let mut tl = 0; let mut td = 0; let mut tvp = 0i64;
+        let mut cells = Vec::new();
+        for (bi, &(blbl, _)) in g5_bosses.iter().enumerate() {
+            let w = vs_boss_w[ci][bi]; let l = vs_boss_l[ci][bi]; let d = vs_boss_d[ci][bi];
+            let n = (w + l + d).max(1);
+            let sc = (w * 100 + d * 50) / n;
+            tw += w; tl += l; td += d; tvp += vs_boss_vp[ci][bi];
+            cells.push(format!("{}:{}%({}-{}-{})", &blbl[..blbl.len().min(10)], sc, w, l, d));
+        }
+        let tn = (tw + tl + td).max(1);
+        let tsc = (tw * 100 + td * 50) / tn;
+        println!(
+            "  {:<8} {:<21} TOTAL {:>2}% ({:>2}-{:>2}-{:>2}, VP{:>+4}) | {}",
+            FACTION_META[ch.faction as usize].code, ch.name, tsc, tw, tl, td, tvp / tn as i64, cells.join("  ")
+        );
+    }
+
+    // MB2: Full 48-Match Cross-Faction Benchmark vs ALL 24 Official Enemy Regiments!
+    let mut mb2_specs: Vec<MatchSpec> = Vec::with_capacity(challengers.len() * 48);
+    let mut mb2_ci: Vec<usize> = Vec::with_capacity(challengers.len() * 48);
+    let n_regs = regs[0].len();
+    for (ci, ch) in challengers.iter().enumerate() {
+        let cf = ch.faction as usize;
+        for ef in 0..3usize {
+            if ef == cf { continue; }
+            for er in 0..n_regs {
+                let map_id = (ci + er + ef) % NUM_MAPS;
+                for side in 0..2usize {
+                    let (b_fac, b_deck, r_fac, r_deck) = if side == 0 {
+                        (ch.faction, ch.clone(), ef as u8, regs[ef][er].clone())
+                    } else {
+                        (ef as u8, regs[ef][er].clone(), ch.faction, ch.clone())
+                    };
+                    mb2_specs.push(MatchSpec {
+                        seed: 0xAC20_0000 + (ci as u32) * 1000 + (ef as u32) * 100 + (er as u32) * 4 + side as u32,
+                        map_id,
+                        b_fac,
+                        r_fac,
+                        b_reg: if side == 0 { ci } else { er },
+                        r_reg: if side == 0 { er } else { ci },
+                        b_strat: AI_STRAT_AUTO,
+                        r_strat: AI_STRAT_AUTO,
+                        b_axis: AI_AXIS_AUTO,
+                        r_axis: AI_AXIS_AUTO,
+                        b_deploy: AI_DEPLOY_AUTO,
+                        r_deploy: AI_DEPLOY_AUTO,
+                        b_deck,
+                        r_deck,
+                    });
+                    mb2_ci.push(ci);
+                }
+            }
+        }
+    }
+    println!("\n[G6-MB2] Running {} Full-Field Benchmark matches (48/challenger vs all 24 official enemy Regiments)...", mb2_specs.len());
+    let t2 = Instant::now();
+    let mb2_res = run_parallel_matches(&mb2_specs);
+    println!("[G6-MB2] Done in {:.1}s!", t2.elapsed().as_secs_f64());
+
+    println!("\n[G6-MB2] FULL-FIELD 48-MATCH LEADERBOARD BENCHMARK (Compare vs Gen-5 Kings: SOVEREIGN-APEX 75%, 7TH KESTREL 63%, MOLOCH-APEX 58%):");
+    println!("  CHALLENGER               FAC      DEPLOY       STRAT        W-L-D   B/R   WR%  VP600  VP   M0/M1/M2%  DEP% CVL");
+    for (ci, ch) in challengers.iter().enumerate() {
+        let mut w = 0i32; let mut l = 0i32; let mut d = 0i32;
+        let mut bw = 0i32; let mut rw = 0i32;
+        let mut vp = 0i64; let mut vp6 = 0i64; let mut dep = 0i64; let mut cvl = 0i64;
+        let mut mw = [0i32; NUM_MAPS]; let mut md = [0i32; NUM_MAPS]; let mut mn = [0i32; NUM_MAPS];
+        let mut dep_cnt = [0i32; NUM_AI_DEPLOYS];
+        let mut str_cnt = [0i32; NUM_AI_STRATS];
+        for (idx, r) in mb2_res.iter().enumerate() {
+            if mb2_ci[idx] != ci { continue; }
+            let ch_is_blue = r.b_fac == ch.faction;
+            let ti = if ch_is_blue { 0usize } else { 1usize };
+            let diff = if ch_is_blue { (r.b_vp - r.r_vp) as i64 } else { (r.r_vp - r.b_vp) as i64 };
+            let diff6 = if ch_is_blue { (r.early_vp_600[0] - r.early_vp_600[1]) as i64 } else { (r.early_vp_600[1] - r.early_vp_600[0]) as i64 };
+            vp += diff; vp6 += diff6;
+            dep += r.deploy_spend_pct[ti] as i64;
+            cvl += r.cvs_lost[ti] as i64;
+            dep_cnt[(if ch_is_blue { r.b_deploy_eff } else { r.r_deploy_eff }) as usize] += 1;
+            str_cnt[(if ch_is_blue { r.b_strat_eff } else { r.r_strat_eff }) as usize] += 1;
+            mn[r.map_id] += 1;
+            if (ch_is_blue && r.winner_team == 0) || (!ch_is_blue && r.winner_team == 1) {
+                w += 1; mw[r.map_id] += 1;
+                if ch_is_blue { bw += 1; } else { rw += 1; }
+            } else if r.winner_team == -1 {
+                d += 1; md[r.map_id] += 1;
+            } else {
+                l += 1;
+            }
+        }
+        let n = (w + l + d).max(1);
+        let wr = (w * 100 + d * 50) / n;
+        let dom_dep = (1..NUM_AI_DEPLOYS).max_by_key(|&k| dep_cnt[k]).unwrap_or(1);
+        let dom_str = (1..NUM_AI_STRATS).max_by_key(|&k| str_cnt[k]).unwrap_or(1);
+        let m_wr = |m: usize| (mw[m] * 100 + md[m] * 50) / mn[m].max(1);
+        println!(
+            "  {:<24} {:<8} {:<12} {:<12} {:>2}-{:>2}-{:>2} {:>2}/{:>2}  {:>3}%  {:>+5} {:>+4}  {:>2}/{:>2}/{:>2}%  {:>3}% {:>3.1}",
+            ch.name, FACTION_META[ch.faction as usize].code,
+            AI_DEPLOY_NAMES[dom_dep], AI_STRAT_NAMES[dom_str],
+            w, l, d, bw, rw, wr, vp6 / n as i64, vp / n as i64,
+            m_wr(0), m_wr(1), m_wr(2), dep / n as i64, cvl as f64 / n as f64,
+        );
+    }
+    println!("\n=== GEN-6 COUNTER-META GAUNTLET COMPLETE IN {:.1}s ===", t_start.elapsed().as_secs_f64());
+}
+
+/// Gen-7 Counter-Meta Gauntlet (`--meta-breakers-g7`):
+/// Forges 6 brand-new 49-50 AP Counter-Meta armies (ZERO stat/AI/map changes) specifically engineered
+/// to BREAK the reigning Gen-6 Kings (`CAIMAN THERMO-PURGE 67%`, `FOREMAN CAIMAN-SLAYER 60%`,
+/// `SOVEREIGN STALKER-TOXIN 6-0-30`, `SOVEREIGN SKY-HUNTER 68%`, `CRAWLER RECON-APEX 61%`, `CRAWLER SEAD-RAID 57%`)!
+fn run_meta_breakers_g7() {
+    let t_start = Instant::now();
+    let regs: [Vec<ArmyDeck>; 3] = [
+        ArmyDeck::faction_regiments(FACTION_AEGIS),
+        ArmyDeck::faction_regiments(FACTION_FERRUM),
+        ArmyDeck::faction_regiments(FACTION_CHIMERA),
+    ];
+
+    // The 6 Reigning Gen-6 Meta Kings to Beat!
+    let g6_bosses: Vec<(&str, ArmyDeck)> = vec![
+        (
+            "CAIMAN THERMO(67%)",
+            build_custom_regiment(
+                "CAIMAN THERMO-PURGE",
+                FACTION_FERRUM,
+                &[
+                    ("MOLOCH CRUSHER FIST", FORM_WEDGE),
+                    ("2X BMPT 2X KILN", FORM_LINE),
+                    ("2X VDV HOUND WOODS", FORM_SPREAD),
+                    ("SHTURM RIDGE OVW", FORM_LINE),
+                    ("2X CAIMAN MOTH CAV", FORM_WEDGE),
+                    ("PION TOS BATTERY", FORM_SPREAD),
+                    ("PIKE HORNET SEAD", FORM_WEDGE),
+                ],
+                &[
+                    (32, 1, NO_TRANSPORT, 0), (50, 1, NO_TRANSPORT, 0), (49, 1, NO_TRANSPORT, 0), (58, 0, NO_TRANSPORT, 0), (118, 1, NO_TRANSPORT, 0),
+                    (31, 1, NO_TRANSPORT, 1), (40, 1, 43, 1), (38, 1, 44, 1), (110, 1, 42, 1), (116, 1, NO_TRANSPORT, 1), (116, 1, NO_TRANSPORT, 1), (52, 1, NO_TRANSPORT, 1), (52, 1, NO_TRANSPORT, 1),
+                    (109, 1, NO_TRANSPORT, 2), (109, 1, NO_TRANSPORT, 2), (48, 0, NO_TRANSPORT, 2), (111, 1, NO_TRANSPORT, 2),
+                    (115, 1, NO_TRANSPORT, 3),
+                    (114, 0, NO_TRANSPORT, 4), (114, 1, NO_TRANSPORT, 4), (45, 0, NO_TRANSPORT, 4),
+                    (107, 0, NO_TRANSPORT, 5), (54, 0, NO_TRANSPORT, 5), (117, 1, NO_TRANSPORT, 5), (57, 0, NO_TRANSPORT, 5),
+                    (59, 1, NO_TRANSPORT, 6), (121, 0, NO_TRANSPORT, 6), (120, 1, NO_TRANSPORT, 6),
+                ],
+            ),
+        ),
+        (
+            "CAIMAN SLAYER(60%)",
+            build_custom_regiment(
+                "FOREMAN CAIMAN-SLAYER",
+                FACTION_FERRUM,
+                &[
+                    ("VET-2 MOLOCH FIST", FORM_WEDGE),
+                    ("FOREMAN EXOSUIT AGS", FORM_LINE),
+                    ("2X VDV HOUND WOODS", FORM_SPREAD),
+                    ("2X CAIMAN AMPHIB", FORM_LINE),
+                    ("2X HORNET SEAD WING", FORM_WEDGE),
+                    ("TOS 2X-SLEDGE HQ", FORM_SPREAD),
+                    ("PIKE OPTICAL IADS", FORM_WEDGE),
+                ],
+                &[
+                    (32, 1, NO_TRANSPORT, 0), (50, 2, NO_TRANSPORT, 0), (49, 2, NO_TRANSPORT, 0), (58, 1, NO_TRANSPORT, 0),
+                    (31, 2, NO_TRANSPORT, 1), (116, 2, NO_TRANSPORT, 1), (52, 2, NO_TRANSPORT, 1), (40, 2, 43, 1), (110, 1, 42, 1), (112, 2, 42, 1),
+                    (109, 2, NO_TRANSPORT, 2), (109, 2, NO_TRANSPORT, 2), (48, 1, NO_TRANSPORT, 2), (111, 2, NO_TRANSPORT, 2), (111, 2, NO_TRANSPORT, 2),
+                    (114, 0, NO_TRANSPORT, 3), (114, 1, NO_TRANSPORT, 3),
+                    (121, 0, NO_TRANSPORT, 4), (121, 0, NO_TRANSPORT, 4), (120, 1, NO_TRANSPORT, 4),
+                    (107, 0, NO_TRANSPORT, 5), (117, 1, NO_TRANSPORT, 5), (57, 1, NO_TRANSPORT, 5), (54, 1, NO_TRANSPORT, 5), (54, 1, NO_TRANSPORT, 5),
+                    (45, 0, NO_TRANSPORT, 6), (118, 2, NO_TRANSPORT, 6), (59, 1, NO_TRANSPORT, 6),
+                ],
+            ),
+        ),
+        (
+            "STALKER-TOX (6-0)",
+            build_custom_regiment(
+                "SOVEREIGN STALKER-TOXIN",
+                FACTION_CHIMERA,
+                &[
+                    ("GORGON AMBUSH FIST", FORM_WEDGE),
+                    ("VEIL VIPER CARAPACE", FORM_LINE),
+                    ("WIDOW WOODS KILLBOX", FORM_SPREAD),
+                    ("2X STALKER RAZOR", FORM_LINE),
+                    ("LYNX PHASE FLANK", FORM_WEDGE),
+                    ("REAPER CB FIREBASE", FORM_SPREAD),
+                    ("SERPENT TOXIN WING", FORM_WEDGE),
+                ],
+                &[
+                    (63, 1, NO_TRANSPORT, 0), (131, 1, NO_TRANSPORT, 0), (87, 1, NO_TRANSPORT, 0),
+                    (122, 1, 73, 1), (124, 1, 128, 1), (124, 1, 128, 1), (69, 1, 73, 1), (88, 1, NO_TRANSPORT, 1),
+                    (66, 1, 73, 2), (76, 2, NO_TRANSPORT, 2), (77, 1, NO_TRANSPORT, 2), (126, 1, 73, 2), (127, 1, NO_TRANSPORT, 2), (86, 1, NO_TRANSPORT, 2),
+                    (79, 1, NO_TRANSPORT, 3), (79, 1, NO_TRANSPORT, 3), (70, 1, 73, 3), (78, 2, NO_TRANSPORT, 3),
+                    (129, 1, NO_TRANSPORT, 4), (68, 2, NO_TRANSPORT, 4),
+                    (64, 0, NO_TRANSPORT, 5), (83, 0, NO_TRANSPORT, 5), (133, 0, NO_TRANSPORT, 5),
+                    (75, 1, NO_TRANSPORT, 6), (130, 1, NO_TRANSPORT, 6), (134, 1, NO_TRANSPORT, 6), (89, 1, NO_TRANSPORT, 6), (136, 2, NO_TRANSPORT, 6), (135, 1, NO_TRANSPORT, 6), (91, 1, NO_TRANSPORT, 6),
+                ],
+            ),
+        ),
+        (
+            "SKY-HUNTER (68%)",
+            build_custom_regiment(
+                "SOVEREIGN SKY-HUNTER",
+                FACTION_CHIMERA,
+                &[
+                    ("GORGON AMBUSH FIST", FORM_WEDGE),
+                    ("VEIL VIPER CARAPACE", FORM_LINE),
+                    ("WIDOW WOODS KILLBOX", FORM_SPREAD),
+                    ("STALKER RAZOR BOX", FORM_LINE),
+                    ("HYDRA PHASE FLANK", FORM_WEDGE),
+                    ("REAPER CB FIREBASE", FORM_SPREAD),
+                    ("2X RAVEN SKY-SWEEP", FORM_WEDGE),
+                ],
+                &[
+                    (63, 1, NO_TRANSPORT, 0), (131, 1, NO_TRANSPORT, 0), (87, 1, NO_TRANSPORT, 0),
+                    (122, 1, 73, 1), (124, 1, 128, 1), (124, 1, 128, 1), (69, 1, 73, 1), (88, 1, NO_TRANSPORT, 1),
+                    (66, 1, 73, 2), (76, 2, NO_TRANSPORT, 2), (77, 1, NO_TRANSPORT, 2), (126, 1, 73, 2), (127, 1, NO_TRANSPORT, 2), (86, 1, NO_TRANSPORT, 2),
+                    (79, 1, NO_TRANSPORT, 3), (70, 1, 73, 3), (78, 2, NO_TRANSPORT, 3),
+                    (132, 1, NO_TRANSPORT, 4), (129, 1, NO_TRANSPORT, 4), (68, 2, NO_TRANSPORT, 4),
+                    (64, 0, NO_TRANSPORT, 5), (83, 0, NO_TRANSPORT, 5), (133, 0, NO_TRANSPORT, 5),
+                    (75, 1, NO_TRANSPORT, 6), (130, 1, NO_TRANSPORT, 6), (134, 1, NO_TRANSPORT, 6), (89, 1, NO_TRANSPORT, 6), (135, 1, NO_TRANSPORT, 6), (135, 2, NO_TRANSPORT, 6), (91, 1, NO_TRANSPORT, 6),
+                ],
+            ),
+        ),
+        (
+            "CRAWLER REC (61%)",
+            build_custom_regiment(
+                "CRAWLER RECON-APEX",
+                FACTION_AEGIS,
+                &[
+                    ("PALADIN DRAGOON FIST", FORM_WEDGE),
+                    ("2X CRAWLER WOODS", FORM_LINE),
+                    ("2X FWD JAEGER GSR", FORM_SPREAD),
+                    ("JAVELIN RIDGE OVW", FORM_LINE),
+                    ("JUSTICAR PHASE CAV", FORM_WEDGE),
+                    ("SMOKE & MORTAR HQ", FORM_SPREAD),
+                    ("KESTREL AIR WING", FORM_WEDGE),
+                ],
+                &[
+                    (11, 1, NO_TRANSPORT, 0), (19, 1, NO_TRANSPORT, 0), (27, 1, NO_TRANSPORT, 0), (99, 1, NO_TRANSPORT, 0),
+                    (95, 1, 6, 1), (102, 1, NO_TRANSPORT, 1), (102, 1, NO_TRANSPORT, 1),
+                    (94, 1, NO_TRANSPORT, 2), (94, 1, NO_TRANSPORT, 2), (17, 0, NO_TRANSPORT, 2), (18, 2, NO_TRANSPORT, 2), (96, 1, NO_TRANSPORT, 2),
+                    (22, 1, NO_TRANSPORT, 3), (14, 1, NO_TRANSPORT, 3), (5, 1, NO_TRANSPORT, 3), (28, 1, NO_TRANSPORT, 3),
+                    (92, 0, NO_TRANSPORT, 4), (20, 1, NO_TRANSPORT, 4), (1, 1, NO_TRANSPORT, 4), (2, 2, NO_TRANSPORT, 4),
+                    (12, 0, NO_TRANSPORT, 5), (23, 0, NO_TRANSPORT, 5), (25, 0, NO_TRANSPORT, 5),
+                    (4, 1, NO_TRANSPORT, 6), (100, 1, NO_TRANSPORT, 6), (104, 1, NO_TRANSPORT, 6), (29, 1, NO_TRANSPORT, 6), (105, 1, NO_TRANSPORT, 6), (106, 1, NO_TRANSPORT, 6),
+                ],
+            ),
+        ),
+        (
+            "CRAWLER SEAD(57%)",
+            build_custom_regiment(
+                "CRAWLER SEAD-RAID",
+                FACTION_AEGIS,
+                &[
+                    ("VET-2 PALADIN FIST", FORM_WEDGE),
+                    ("CRAWLER PACIFIER", FORM_LINE),
+                    ("FWD JAEGER GSR NET", FORM_SPREAD),
+                    ("DUAL OPTICAL WALL", FORM_LINE),
+                    ("JUSTICAR PHASE CAV", FORM_WEDGE),
+                    ("SMOKE & MORTAR HQ", FORM_SPREAD),
+                    ("SEAD FLANK WING", FORM_WEDGE),
+                ],
+                &[
+                    (11, 1, NO_TRANSPORT, 0), (19, 2, NO_TRANSPORT, 0), (22, 2, NO_TRANSPORT, 0), (102, 2, NO_TRANSPORT, 0), (27, 1, NO_TRANSPORT, 0), (99, 1, NO_TRANSPORT, 0),
+                    (95, 2, 6, 1), (16, 1, 10, 1),
+                    (94, 1, NO_TRANSPORT, 2), (17, 0, NO_TRANSPORT, 2), (18, 2, NO_TRANSPORT, 2), (96, 1, NO_TRANSPORT, 2),
+                    (14, 1, NO_TRANSPORT, 3), (5, 1, NO_TRANSPORT, 3), (28, 1, NO_TRANSPORT, 3), (28, 1, NO_TRANSPORT, 3),
+                    (92, 0, NO_TRANSPORT, 4), (20, 2, NO_TRANSPORT, 4), (1, 1, NO_TRANSPORT, 4), (2, 2, NO_TRANSPORT, 4),
+                    (12, 0, NO_TRANSPORT, 5), (23, 1, NO_TRANSPORT, 5), (25, 1, NO_TRANSPORT, 5),
+                    (4, 0, NO_TRANSPORT, 6), (100, 0, NO_TRANSPORT, 6), (104, 1, NO_TRANSPORT, 6), (30, 1, NO_TRANSPORT, 6), (105, 0, NO_TRANSPORT, 6), (106, 0, NO_TRANSPORT, 6),
+                ],
+            ),
+        ),
+    ];
+
+    // 6 Brand-New Gen-7 Counter-Meta Challengers (2/Faction, 49-50 AP)!
+    let challengers: Vec<ArmyDeck> = vec![
+        // G7-1. AEGIS: VANGUARD IRON-KESTREL (49/50 AP | CNTR-TECH | wds=20% -> BROAD-FRONT M1! Paladin + Vanguard Strider [16 ERA AMP!] + Centurion-II + Javelin + Lancer + Unmounted Jaegers + Argus + 2x Optical SAM + Valkyrie/Seraphim/Falcon!)
+        build_custom_regiment(
+            "VANGUARD IRON-KESTREL",
+            FACTION_AEGIS,
+            &[
+                ("PALADIN STRIDER FIST", FORM_WEDGE),
+                ("GRENADIER URBAN COY", FORM_LINE),
+                ("FWD JAEGER GSR NET", FORM_SPREAD),
+                ("JAVELIN 2X OPT-SAM", FORM_LINE),
+                ("JUSTICAR PHASE CAV", FORM_WEDGE),
+                ("SMOKE & MORTAR HQ", FORM_SPREAD),
+                ("KESTREL AIR WING", FORM_WEDGE),
+            ],
+            &[
+                // [1] Heavy ERA Armor Fist: Warden CV + Paladin + Centurion-II + Vanguard Strider [260hp, 16 ERA, AMP!] + Halcyon + Dragoon
+                (11, 1, NO_TRANSPORT, 0), (19, 1, NO_TRANSPORT, 0), (101, 1, NO_TRANSPORT, 0), (7, 1, NO_TRANSPORT, 0), (27, 1, NO_TRANSPORT, 0), (99, 1, NO_TRANSPORT, 0),
+                // [2] Urban Anchor: Grenadiers/Razorback IFV
+                (95, 1, 6, 1),
+                // [3] T=0 Forward Woodland Wall: UNMOUNTED Sylvan Jaegers [DEPLOY_RECON!] + Argus GSR + Specter + Lance MANPADS
+                (94, 1, NO_TRANSPORT, 2), (17, 0, NO_TRANSPORT, 2), (18, 2, NO_TRANSPORT, 2), (96, 1, NO_TRANSPORT, 2),
+                // [4] Ridge KE & SEAD-Immune AA Wall: Javelin KE-22 TD + Sentinel ATGM + Siren EW + 2x Optical SAM
+                (22, 1, NO_TRANSPORT, 3), (14, 1, NO_TRANSPORT, 3), (5, 1, NO_TRANSPORT, 3), (28, 1, NO_TRANSPORT, 3), (28, 1, NO_TRANSPORT, 3),
+                // [5] Flank Cav: Justicar Recon-CV + Lancer Hover-Tank + Seraph Jumpers + Null-Sec Phase
+                (92, 0, NO_TRANSPORT, 4), (20, 1, NO_TRANSPORT, 4), (1, 1, NO_TRANSPORT, 4), (2, 2, NO_TRANSPORT, 4),
+                // [6] Arty Firebase: Heavy Hauler + Whisper Mortar + Shroud Smoke
+                (12, 0, NO_TRANSPORT, 5), (23, 0, NO_TRANSPORT, 5), (25, 0, NO_TRANSPORT, 5),
+                // [7] Full Air-Cav Strike Wing: Kestrel UAV + Oracle UAV + Patriot-L + Valkyrie ATGM + Seraphim CAS + Falcon CAP
+                (4, 1, NO_TRANSPORT, 6), (100, 1, NO_TRANSPORT, 6), (104, 1, NO_TRANSPORT, 6), (29, 1, NO_TRANSPORT, 6), (105, 1, NO_TRANSPORT, 6), (106, 1, NO_TRANSPORT, 6),
+            ],
+        ),
+        // G7-2. AEGIS: PALADIN STRIDER-SPEAR (49/50 AP | SPEARHEAD/BLITZ! arm=31%! 2x Vanguard Strider [16 ERA AMP!] + Paladin + Centurion-II + Javelin + Lancer + 2x Sentinel ATGM + Unmounted Jaegers + 2x Optical!)
+        build_custom_regiment(
+            "PALADIN STRIDER-SPEAR",
+            FACTION_AEGIS,
+            &[
+                ("2X STRIDER PALADIN", FORM_WEDGE),
+                ("GRENADIER SMOKE COY", FORM_LINE),
+                ("FWD JAEGER GSR NET", FORM_SPREAD),
+                ("2X ATGM 2X OPT-SAM", FORM_LINE),
+                ("LANCER PHASE CAV", FORM_WEDGE),
+                ("SMOKE & MORTAR HQ", FORM_SPREAD),
+                ("KESTREL AIR WING", FORM_WEDGE),
+            ],
+            &[
+                // [1] 6/6 Heavy ERA Armor Fist (arm=31% -> SPEARHEAD vs Ferrum, BROAD-FRONT M1 vs Chimera!): Warden CV + Paladin + Centurion-II + 2x Vanguard Strider + Halcyon + Dragoon
+                (11, 1, NO_TRANSPORT, 0), (19, 1, NO_TRANSPORT, 0), (101, 1, NO_TRANSPORT, 0), (7, 1, NO_TRANSPORT, 0), (7, 1, NO_TRANSPORT, 0), (27, 1, NO_TRANSPORT, 0), (99, 1, NO_TRANSPORT, 0),
+                // [2] Urban Anchor: Grenadiers/Bulwark Smoke-APC
+                (95, 1, 10, 1),
+                // [3] T=0 Forward Woodland Wall: UNMOUNTED Sylvan Jaegers [DEPLOY_RECON!] + Argus GSR + Specter + Lance MANPADS
+                (94, 1, NO_TRANSPORT, 2), (17, 0, NO_TRANSPORT, 2), (18, 2, NO_TRANSPORT, 2), (96, 1, NO_TRANSPORT, 2),
+                // [4] Heavy Anti-Armor & SEAD-Immune AA: Javelin KE-22 TD + 2x Sentinel ATGM + 2x Optical SAM
+                (22, 1, NO_TRANSPORT, 3), (14, 1, NO_TRANSPORT, 3), (14, 1, NO_TRANSPORT, 3), (28, 1, NO_TRANSPORT, 3), (28, 1, NO_TRANSPORT, 3),
+                // [5] Flank Cav: Justicar Recon-CV + Lancer Hover-Tank + Null-Sec Phase
+                (92, 0, NO_TRANSPORT, 4), (20, 1, NO_TRANSPORT, 4), (2, 2, NO_TRANSPORT, 4),
+                // [6] Arty Firebase: Heavy Hauler + Whisper Mortar + Shroud Smoke
+                (12, 0, NO_TRANSPORT, 5), (23, 0, NO_TRANSPORT, 5), (25, 0, NO_TRANSPORT, 5),
+                // [7] Full Air-Cav Wing: Kestrel UAV + Oracle UAV + Patriot-L + Valkyrie ATGM + Seraphim CAS + Falcon CAP
+                (4, 1, NO_TRANSPORT, 6), (100, 1, NO_TRANSPORT, 6), (104, 1, NO_TRANSPORT, 6), (29, 1, NO_TRANSPORT, 6), (105, 1, NO_TRANSPORT, 6), (106, 1, NO_TRANSPORT, 6),
+            ],
+        ),
+        // G7-3. FERRUM-9: GOLIATH ANVIL-CRUSHER (49/50 AP | SPEARHEAD/BLITZ! Foreman CV + 2x Caiman + Goliath [17 ERA AMP!] + 2x Anvil KE-21 [16 arm 380r!] + Moloch + Crusher + BMPT + Shturm + Pike + Hornet + SEAD!)
+        build_custom_regiment(
+            "GOLIATH ANVIL-CRUSHER",
+            FACTION_FERRUM,
+            &[
+                ("MOLOCH CRUSHER FIST", FORM_WEDGE),
+                ("FOREMAN BMPT EXO", FORM_LINE),
+                ("2X VDV HAMMER WOODS", FORM_SPREAD),
+                ("2X ANVIL SHTURM OVW", FORM_LINE),
+                ("2X CAIMAN GOLIATH", FORM_WEDGE),
+                ("PION TOS BATTERY", FORM_SPREAD),
+                ("PIKE HORNET SEAD", FORM_WEDGE),
+            ],
+            &[
+                // [1] Highway Armor Fist (arm=32% -> SPEARHEAD M0/M2 & BROAD-FRONT M1!): Foundry CV + Moloch + Crusher + Shredder + Arrow-10
+                (32, 1, NO_TRANSPORT, 0), (50, 1, NO_TRANSPORT, 0), (49, 1, NO_TRANSPORT, 0), (58, 0, NO_TRANSPORT, 0), (118, 1, NO_TRANSPORT, 0),
+                // [2] Armored Urban Anchor: Foreman CMD Track + Piston Exosuits/Boar + Kiln-AGS/APC + Terminator BMPT
+                (31, 1, NO_TRANSPORT, 1), (40, 1, 43, 1), (110, 1, 42, 1), (116, 1, NO_TRANSPORT, 1),
+                // [3] Forward Woodland Wall: 2x Desant VDV + Hound GSR + Hammer AT + Sting MANPADS
+                (109, 1, NO_TRANSPORT, 2), (109, 1, NO_TRANSPORT, 2), (48, 0, NO_TRANSPORT, 2), (39, 0, NO_TRANSPORT, 2), (111, 1, NO_TRANSPORT, 2),
+                // [4] Heavy KE-21 Ridge Wall (crushes Caiman/BMPT/Kiln/Crawler/Stalker!): 2x Anvil KE-21 [16 arm, 380r!] + Viper-AT Shturm [415r!]
+                (53, 1, NO_TRANSPORT, 3), (53, 1, NO_TRANSPORT, 3), (115, 1, NO_TRANSPORT, 3),
+                // [5] Amphibious Forward Cav & Walker: 2x Caiman Amphib Recon (9x!) + Goliath Quad-Mech [17 ERA, AMP!] + Moth UAV
+                (114, 0, NO_TRANSPORT, 4), (114, 1, NO_TRANSPORT, 4), (51, 1, NO_TRANSPORT, 4), (45, 0, NO_TRANSPORT, 4),
+                // [6] Siege Battery (art=7%): Bulk Depot + Sledge Mortar + Vet-1 Colossus 203 + Smelter TOS
+                (107, 0, NO_TRANSPORT, 5), (54, 0, NO_TRANSPORT, 5), (117, 1, NO_TRANSPORT, 5), (57, 0, NO_TRANSPORT, 5),
+                // [7] Long-Range SAM & Strike (aa_c=4 < 6!): Pike Radar SAM + Vet-0 Hornet Rocket-VTL + SEAD-Rook
+                (59, 1, NO_TRANSPORT, 6), (121, 0, NO_TRANSPORT, 6), (120, 1, NO_TRANSPORT, 6),
+            ],
+        ),
+        // G7-4. FERRUM-9: FOREMAN SHARK-HUNTER (50/50 AP | FLANK-RAID! Foreman CV + 2x Caiman + Vet-2 Anvil KE-21 + Moloch + Crusher + BMPT + Scorpion-50 Shark [ATGM+AA!] + Hornet + SEAD-Rook + Pike!)
+        build_custom_regiment(
+            "FOREMAN SHARK-HUNTER",
+            FACTION_FERRUM,
+            &[
+                ("VET-2 MOLOCH FIST", FORM_WEDGE),
+                ("FOREMAN EXOSUIT AGS", FORM_LINE),
+                ("2X VDV HAMMER WOODS", FORM_SPREAD),
+                ("2X CAIMAN ANVIL", FORM_LINE),
+                ("SHARK HORNET SEAD", FORM_WEDGE),
+                ("TOS 2X-SLEDGE HQ", FORM_SPREAD),
+                ("PIKE OPTICAL IADS", FORM_WEDGE),
+            ],
+            &[
+                // [1] Vet-2 Armor Core (arm=17% < 19% -> FLANK-RAID!): Foundry CV + Vet-2 Moloch + Vet-2 Crusher + Vet-1 Shredder
+                (32, 1, NO_TRANSPORT, 0), (50, 2, NO_TRANSPORT, 0), (49, 2, NO_TRANSPORT, 0), (58, 1, NO_TRANSPORT, 0),
+                // [2] Urban Anchor: Vet-2 Foreman CV + Vet-2 Terminator BMPT + Vet-2 Exosuits/Boar + Kiln-AGS/APC
+                (31, 2, NO_TRANSPORT, 1), (116, 2, NO_TRANSPORT, 1), (40, 2, 43, 1), (110, 1, 42, 1),
+                // [3] Forward Woods + AT: 2x Vet-2 Desant VDV + Vet-1 Hound GSR + Vet-1 Hammer AT + 2x Vet-2 Sting MANPADS
+                (109, 2, NO_TRANSPORT, 2), (109, 2, NO_TRANSPORT, 2), (48, 1, NO_TRANSPORT, 2), (39, 1, NO_TRANSPORT, 2), (111, 2, NO_TRANSPORT, 2), (111, 2, NO_TRANSPORT, 2),
+                // [4] Anti-Caiman/Anti-Crawler KE-21 + Forward Amphib Recon: Vet-2 Anvil KE-21 + 2x Caiman (9x!)
+                (53, 2, NO_TRANSPORT, 3), (114, 0, NO_TRANSPORT, 3), (114, 1, NO_TRANSPORT, 3),
+                // [5] FLANK-RAID Gunship Killer Wing: Vet-0 Hornet Rocket-VTL + Scorpion-50 Shark [365r ATGM+AA!] + SEAD-Rook
+                (121, 0, NO_TRANSPORT, 4), (119, 1, NO_TRANSPORT, 4), (120, 1, NO_TRANSPORT, 4),
+                // [6] Woods-Flush Battery: Bulk Depot + Vet-1 Colossus 203 + Vet-1 Smelter TOS + 2x Vet-1 Sledge Mortar
+                (107, 0, NO_TRANSPORT, 5), (117, 1, NO_TRANSPORT, 5), (57, 1, NO_TRANSPORT, 5), (54, 1, NO_TRANSPORT, 5), (54, 1, NO_TRANSPORT, 5),
+                // [7] Layered SAM & Eyes (aa_c=5 < 6!): Moth UAV + Vet-2 Arrow-10 Optical + Pike Radar SAM
+                (45, 0, NO_TRANSPORT, 6), (118, 2, NO_TRANSPORT, 6), (59, 1, NO_TRANSPORT, 6),
+            ],
+        ),
+        // G7-5. CHIMERA: HYDRA NIGHTJAR-BREAKER (49/50 AP | BROAD-FRONT/FLANK-RAID! Veil CV/Fang + 2x Hydra Rail-Hover [AMP!] + Stalker KE-23 + 2x Chitin/Carapace + Viper/Fang + Razor/Fang + 2x Nightjar!)
+        build_custom_regiment(
+            "HYDRA NIGHTJAR-BREAKER",
+            FACTION_CHIMERA,
+            &[
+                ("2X HYDRA RAIL FIST", FORM_WEDGE),
+                ("VEIL VIPER CARAPACE", FORM_LINE),
+                ("WIDOW WOODS KILLBOX", FORM_SPREAD),
+                ("STALKER RAZOR BOX", FORM_LINE),
+                ("LYNX PHASE FLANK", FORM_WEDGE),
+                ("REAPER CB FIREBASE", FORM_SPREAD),
+                ("2X NIGHTJAR AIR", FORM_WEDGE),
+            ],
+            &[
+                // [1] Dual-Hydra Amphibious Railgun Fist (out-ranges Caiman/Kiln/BMPT/Crawler!): Sovereign Spider CV + 2x Hydra Rail-Hover [AMP!] + Basilisk
+                (63, 1, NO_TRANSPORT, 0), (132, 1, NO_TRANSPORT, 0), (132, 2, NO_TRANSPORT, 0), (87, 1, NO_TRANSPORT, 0),
+                // [2] Unbreakable Urban + Building-Garrison CV: Veil CV/Fang + 2x Chitin-Guard/Carapace + Viper Toxin/Fang + Nightmare EW
+                (122, 1, 73, 1), (124, 1, 128, 1), (124, 1, 128, 1), (69, 1, 73, 1), (88, 1, NO_TRANSPORT, 1),
+                // [3] Woodland Killbox: Replicants/Fang + Widow + Spider-Eye GSR + Kraken/Fang + Vespa MANPADS + Needle Optical SAM
+                (66, 1, 73, 2), (76, 2, NO_TRANSPORT, 2), (77, 1, NO_TRANSPORT, 2), (126, 1, 73, 2), (127, 1, NO_TRANSPORT, 2), (86, 1, NO_TRANSPORT, 2),
+                // [4] Ridge Crossfire: Stalker KE-23 TD [DEPLOY_RECON!] + Razor Stealth ATGM/Fang + Phantom Saboteurs
+                (79, 1, NO_TRANSPORT, 3), (70, 1, 73, 3), (78, 2, NO_TRANSPORT, 3),
+                // [5] Flank Stalkers: Lynx Stealth-Cav + Mantis Phase
+                (129, 1, NO_TRANSPORT, 4), (68, 2, NO_TRANSPORT, 4),
+                // [6] Surgical CB Firebase: Siphon Supply + Stinger Mortar + Reaper 155 GSR-SPH
+                (64, 0, NO_TRANSPORT, 5), (83, 0, NO_TRANSPORT, 5), (133, 0, NO_TRANSPORT, 5),
+                // [7] Dual-Nightjar SEAD Strike Wing (49/50 AP): Owl UAV + Echo UAV + Medusa 500px SAM + 2x Nightjar (vet-1 + vet-2!) + Raven CAP + Harbinger SEAD
+                (75, 1, NO_TRANSPORT, 6), (130, 1, NO_TRANSPORT, 6), (134, 1, NO_TRANSPORT, 6), (89, 1, NO_TRANSPORT, 6), (89, 2, NO_TRANSPORT, 6), (135, 1, NO_TRANSPORT, 6), (91, 1, NO_TRANSPORT, 6),
+            ],
+        ),
+        // G7-6. CHIMERA: STALKER HYDRA-APEX (49/50 AP | BROAD-FRONT/FLANK-RAID! Veil CV/Fang + 2x Stalker KE-23 [DEPLOY_RECON!] + Hydra Rail-Hover [AMP!] + Viper/Fang + Razor/Fang + 2x Nightjar!)
+        build_custom_regiment(
+            "STALKER HYDRA-APEX",
+            FACTION_CHIMERA,
+            &[
+                ("HYDRA RAIL FIST", FORM_WEDGE),
+                ("VEIL VIPER CARAPACE", FORM_LINE),
+                ("WIDOW WOODS KILLBOX", FORM_SPREAD),
+                ("2X STALKER RAZOR", FORM_LINE),
+                ("LYNX PHASE FLANK", FORM_WEDGE),
+                ("REAPER CB FIREBASE", FORM_SPREAD),
+                ("2X NIGHTJAR AIR", FORM_WEDGE),
+            ],
+            &[
+                // [1] Amphib Railgun Anchor: Sovereign Spider CV + Hydra Rail-Hover [AMP!] + Basilisk
+                (63, 1, NO_TRANSPORT, 0), (132, 1, NO_TRANSPORT, 0), (87, 1, NO_TRANSPORT, 0),
+                // [2] Unbreakable Urban + Building-Garrison CV: Veil CV/Fang + 2x Chitin-Guard/Carapace + Viper Toxin/Fang + Nightmare EW
+                (122, 1, 73, 1), (124, 1, 128, 1), (124, 1, 128, 1), (69, 1, 73, 1), (88, 1, NO_TRANSPORT, 1),
+                // [3] Woodland Killbox: Replicants/Fang + Widow + Spider-Eye GSR + Kraken/Fang + Vespa MANPADS + Needle Optical SAM
+                (66, 1, 73, 2), (76, 2, NO_TRANSPORT, 2), (77, 1, NO_TRANSPORT, 2), (126, 1, 73, 2), (127, 1, NO_TRANSPORT, 2), (86, 1, NO_TRANSPORT, 2),
+                // [4] T=0 Forward KE-23 Crossfire (melts Caiman/BMPT/Kiln/Crawler/Gorgon!): 2x Stalker KE-23 TD [DEPLOY_RECON!] + Razor Stealth ATGM/Fang + Phantom
+                (79, 1, NO_TRANSPORT, 3), (79, 1, NO_TRANSPORT, 3), (70, 1, 73, 3), (78, 2, NO_TRANSPORT, 3),
+                // [5] Flank Stalkers: Lynx Stealth-Cav + Mantis Phase
+                (129, 1, NO_TRANSPORT, 4), (68, 2, NO_TRANSPORT, 4),
+                // [6] Surgical CB Firebase: Siphon Supply + Stinger Mortar + Reaper 155 GSR-SPH
+                (64, 0, NO_TRANSPORT, 5), (83, 0, NO_TRANSPORT, 5), (133, 0, NO_TRANSPORT, 5),
+                // [7] Dual-Nightjar SEAD Strike Wing (49/50 AP): Owl UAV + Echo UAV + Medusa 500px SAM + 2x Nightjar (vet-1 + vet-2!) + Raven CAP + Harbinger SEAD
+                (75, 1, NO_TRANSPORT, 6), (130, 1, NO_TRANSPORT, 6), (134, 1, NO_TRANSPORT, 6), (89, 1, NO_TRANSPORT, 6), (89, 2, NO_TRANSPORT, 6), (135, 1, NO_TRANSPORT, 6), (91, 1, NO_TRANSPORT, 6),
+            ],
+        ),
+    ];
+
+    println!("=============================================================================");
+    println!(" NEON ORDER — GEN-7 COUNTER-META GAUNTLET (BEATING THE GEN-6 META KINGS!)");
+    println!(" Zero stat/AI/map changes | All 3 maps x Both sides | Zero slot-map variance!");
+    println!("=============================================================================");
+    for (ci, d) in challengers.iter().enumerate() {
+        let cvs: i32 = d.cards.iter().filter(|c| UNIT_DEFS[c.unit_type as usize].is_command).map(|c| UNIT_DEFS[c.unit_type as usize].avail_by_vet[(c.vet as usize).min(3)] as i32).sum();
+        println!("  [G7-{}] {:<8} {:<22} | AP:{:>2}/50 | Cards:{:>2} | CVs:{:>2}", ci + 1, FACTION_META[d.faction as usize].code, d.name, d.used_ap(), d.cards.len(), cvs);
+    }
+
+    // MB1: Every Gen-7 Challenger vs ALL 6 Gen-6 Kings (3 maps x 2 sides = 36 games/challenger = 216 matches!)
+    let mut mb1_specs: Vec<MatchSpec> = Vec::with_capacity(challengers.len() * g6_bosses.len() * NUM_MAPS * 2);
+    let mut mb1_meta: Vec<(usize, usize, bool)> = Vec::with_capacity(challengers.len() * g6_bosses.len() * NUM_MAPS * 2);
+    for (ci, ch) in challengers.iter().enumerate() {
+        for (bi, &(_, ref bdeck)) in g6_bosses.iter().enumerate() {
+            for map_id in 0..NUM_MAPS {
+                for side in 0..2usize {
+                    let (b_fac, b_deck, r_fac, r_deck) = if side == 0 {
+                        (ch.faction, ch.clone(), bdeck.faction, bdeck.clone())
+                    } else {
+                        (bdeck.faction, bdeck.clone(), ch.faction, ch.clone())
+                    };
+                    mb1_specs.push(MatchSpec {
+                        seed: 0xAD10_0000 + (ci as u32) * 1000 + (bi as u32) * 50 + (map_id as u32) * 4 + side as u32,
+                        map_id,
+                        b_fac,
+                        r_fac,
+                        b_reg: if side == 0 { ci } else { bi },
+                        r_reg: if side == 0 { bi } else { ci },
+                        b_strat: AI_STRAT_AUTO,
+                        r_strat: AI_STRAT_AUTO,
+                        b_axis: AI_AXIS_AUTO,
+                        r_axis: AI_AXIS_AUTO,
+                        b_deploy: AI_DEPLOY_AUTO,
+                        r_deploy: AI_DEPLOY_AUTO,
+                        b_deck,
+                        r_deck,
+                    });
+                    mb1_meta.push((ci, bi, side == 0));
+                }
+            }
+        }
+    }
+    println!("\n[G7-MB1] Running {} Boss Gauntlet matches (ALL 6 challengers vs ALL 6 Gen-6 Kings x 3 maps x 2 sides)...", mb1_specs.len());
+    let t1 = Instant::now();
+    let mb1_res = run_parallel_matches(&mb1_specs);
+    println!("[G7-MB1] Done in {:.1}s!", t1.elapsed().as_secs_f64());
+
+    let mut vs_boss_w = [[0i32; 6]; 6];
+    let mut vs_boss_l = [[0i32; 6]; 6];
+    let mut vs_boss_d = [[0i32; 6]; 6];
+    let mut vs_boss_vp = [[0i64; 6]; 6];
+    for (idx, r) in mb1_res.iter().enumerate() {
+        let (ci, bi, ch_is_blue) = mb1_meta[idx];
+        let diff = if ch_is_blue { (r.b_vp - r.r_vp) as i64 } else { (r.r_vp - r.b_vp) as i64 };
+        vs_boss_vp[ci][bi] += diff;
+        if (ch_is_blue && r.winner_team == 0) || (!ch_is_blue && r.winner_team == 1) {
+            vs_boss_w[ci][bi] += 1;
+        } else if r.winner_team == -1 {
+            vs_boss_d[ci][bi] += 1;
+        } else {
+            vs_boss_l[ci][bi] += 1;
+        }
+    }
+    println!("\n[G7-MB1] HEAD-TO-HEAD VS ALL 6 GEN-6 META KINGS (6 games each: 3 maps x 2 sides):");
+    for (ci, ch) in challengers.iter().enumerate() {
+        let mut tw = 0; let mut tl = 0; let mut td = 0; let mut tvp = 0i64;
+        let mut cells = Vec::new();
+        for (bi, &(blbl, _)) in g6_bosses.iter().enumerate() {
+            let w = vs_boss_w[ci][bi]; let l = vs_boss_l[ci][bi]; let d = vs_boss_d[ci][bi];
+            let n = (w + l + d).max(1);
+            let sc = (w * 100 + d * 50) / n;
+            tw += w; tl += l; td += d; tvp += vs_boss_vp[ci][bi];
+            cells.push(format!("{}:{}%({}-{}-{})", &blbl[..blbl.len().min(10)], sc, w, l, d));
+        }
+        let tn = (tw + tl + td).max(1);
+        let tsc = (tw * 100 + td * 50) / tn;
+        println!(
+            "  {:<8} {:<22} TOTAL {:>2}% ({:>2}-{:>2}-{:>2}, VP{:>+4}) | {}",
+            FACTION_META[ch.faction as usize].code, ch.name, tsc, tw, tl, td, tvp / tn as i64, cells.join("  ")
+        );
+    }
+
+    // MB2: Full 48-Match Cross-Faction Benchmark vs ALL 24 Official Enemy Regiments (identical (reg, map) schedule per faction!)
+    let mut mb2_specs: Vec<MatchSpec> = Vec::with_capacity(challengers.len() * 48);
+    let mut mb2_ci: Vec<usize> = Vec::with_capacity(challengers.len() * 48);
+    let n_regs = regs[0].len();
+    for (ci, ch) in challengers.iter().enumerate() {
+        let cf = ch.faction as usize;
+        for ef in 0..3usize {
+            if ef == cf { continue; }
+            for er in 0..n_regs {
+                let map_id = (er + ef) % NUM_MAPS;
+                for side in 0..2usize {
+                    let (b_fac, b_deck, r_fac, r_deck) = if side == 0 {
+                        (ch.faction, ch.clone(), ef as u8, regs[ef][er].clone())
+                    } else {
+                        (ef as u8, regs[ef][er].clone(), ch.faction, ch.clone())
+                    };
+                    mb2_specs.push(MatchSpec {
+                        seed: 0xAD20_0000 + (ef as u32) * 100 + (er as u32) * 4 + side as u32,
+                        map_id,
+                        b_fac,
+                        r_fac,
+                        b_reg: if side == 0 { ci } else { er },
+                        r_reg: if side == 0 { er } else { ci },
+                        b_strat: AI_STRAT_AUTO,
+                        r_strat: AI_STRAT_AUTO,
+                        b_axis: AI_AXIS_AUTO,
+                        r_axis: AI_AXIS_AUTO,
+                        b_deploy: AI_DEPLOY_AUTO,
+                        r_deploy: AI_DEPLOY_AUTO,
+                        b_deck,
+                        r_deck,
+                    });
+                    mb2_ci.push(ci);
+                }
+            }
+        }
+    }
+    println!("\n[G7-MB2] Running {} Full-Field Benchmark matches (48/challenger vs all 24 official enemy Regiments, 16/16/16 maps, 24B/24R)...", mb2_specs.len());
+    let t2 = Instant::now();
+    let mb2_res = run_parallel_matches(&mb2_specs);
+    println!("[G7-MB2] Done in {:.1}s!", t2.elapsed().as_secs_f64());
+
+    println!("\n[G7-MB2] FULL-FIELD 48-MATCH LEADERBOARD BENCHMARK (Compare vs Gen-6 Kings: SKY-HUNTER 68%, CAIMAN THERMO 67%, CRAWLER REC 61%):");
+    println!("  CHALLENGER               FAC      DEPLOY       STRAT        W-L-D   B/R   WR%  VP600  VP   M0/M1/M2%  DEP% CVL");
+    for (ci, ch) in challengers.iter().enumerate() {
+        let mut w = 0i32; let mut l = 0i32; let mut d = 0i32;
+        let mut bw = 0i32; let mut rw = 0i32;
+        let mut vp = 0i64; let mut vp6 = 0i64; let mut dep = 0i64; let mut cvl = 0i64;
+        let mut mw = [0i32; NUM_MAPS]; let mut md = [0i32; NUM_MAPS]; let mut mn = [0i32; NUM_MAPS];
+        let mut dep_cnt = [0i32; NUM_AI_DEPLOYS];
+        let mut str_cnt = [0i32; NUM_AI_STRATS];
+        for (idx, r) in mb2_res.iter().enumerate() {
+            if mb2_ci[idx] != ci { continue; }
+            let ch_is_blue = r.b_fac == ch.faction;
+            let ti = if ch_is_blue { 0usize } else { 1usize };
+            let diff = if ch_is_blue { (r.b_vp - r.r_vp) as i64 } else { (r.r_vp - r.b_vp) as i64 };
+            let diff6 = if ch_is_blue { (r.early_vp_600[0] - r.early_vp_600[1]) as i64 } else { (r.early_vp_600[1] - r.early_vp_600[0]) as i64 };
+            vp += diff; vp6 += diff6;
+            dep += r.deploy_spend_pct[ti] as i64;
+            cvl += r.cvs_lost[ti] as i64;
+            dep_cnt[(if ch_is_blue { r.b_deploy_eff } else { r.r_deploy_eff }) as usize] += 1;
+            str_cnt[(if ch_is_blue { r.b_strat_eff } else { r.r_strat_eff }) as usize] += 1;
+            mn[r.map_id] += 1;
+            if (ch_is_blue && r.winner_team == 0) || (!ch_is_blue && r.winner_team == 1) {
+                w += 1; mw[r.map_id] += 1;
+                if ch_is_blue { bw += 1; } else { rw += 1; }
+            } else if r.winner_team == -1 {
+                d += 1; md[r.map_id] += 1;
+            } else {
+                l += 1;
+            }
+        }
+        let n = (w + l + d).max(1);
+        let wr = (w * 100 + d * 50) / n;
+        let dom_dep = (1..NUM_AI_DEPLOYS).max_by_key(|&k| dep_cnt[k]).unwrap_or(1);
+        let dom_str = (1..NUM_AI_STRATS).max_by_key(|&k| str_cnt[k]).unwrap_or(1);
+        let m_wr = |m: usize| (mw[m] * 100 + md[m] * 50) / mn[m].max(1);
+        println!(
+            "  {:<24} {:<8} {:<12} {:<12} {:>2}-{:>2}-{:>2} {:>2}/{:>2}  {:>3}%  {:>+5} {:>+4}  {:>2}/{:>2}/{:>2}%  {:>3}% {:>3.1}",
+            ch.name, FACTION_META[ch.faction as usize].code,
+            AI_DEPLOY_NAMES[dom_dep], AI_STRAT_NAMES[dom_str],
+            w, l, d, bw, rw, wr, vp6 / n as i64, vp / n as i64,
+            m_wr(0), m_wr(1), m_wr(2), dep / n as i64, cvl as f64 / n as f64,
+        );
+    }
+    println!("\n=== GEN-7 COUNTER-META GAUNTLET COMPLETE IN {:.1}s ===", t_start.elapsed().as_secs_f64());
+}
+
+/// Gen-8 Final Boss Counter-Meta Gauntlet (`--meta-breakers-g8`):
+/// Ultimate Stress Test: Forges 6 brand-new 49-50 AP armies (ZERO stat/AI/map changes) specifically
+/// engineered to BREAK `HYDRA NIGHTJAR-BREAKER` (76%, VP +85, 75/71/81%) & the All-Time Top-6 Kings!
+fn run_meta_breakers_g8() {
+    let t_start = Instant::now();
+    let regs: [Vec<ArmyDeck>; 3] = [
+        ArmyDeck::faction_regiments(FACTION_AEGIS),
+        ArmyDeck::faction_regiments(FACTION_FERRUM),
+        ArmyDeck::faction_regiments(FACTION_CHIMERA),
+    ];
+
+    // The 6 All-Time Strongest Kings Across Gens 4..7!
+    let g7_bosses: Vec<(&str, ArmyDeck)> = vec![
+        (
+            "HYDRA-NJT (76%+85)",
+            build_custom_regiment(
+                "HYDRA NIGHTJAR-BREAKER",
+                FACTION_CHIMERA,
+                &[
+                    ("2X HYDRA RAIL FIST", FORM_WEDGE),
+                    ("VEIL VIPER CARAPACE", FORM_LINE),
+                    ("WIDOW WOODS KILLBOX", FORM_SPREAD),
+                    ("STALKER RAZOR BOX", FORM_LINE),
+                    ("LYNX PHASE FLANK", FORM_WEDGE),
+                    ("REAPER CB FIREBASE", FORM_SPREAD),
+                    ("2X NIGHTJAR AIR", FORM_WEDGE),
+                ],
+                &[
+                    (63, 1, NO_TRANSPORT, 0), (132, 1, NO_TRANSPORT, 0), (132, 2, NO_TRANSPORT, 0), (87, 1, NO_TRANSPORT, 0),
+                    (122, 1, 73, 1), (124, 1, 128, 1), (124, 1, 128, 1), (69, 1, 73, 1), (88, 1, NO_TRANSPORT, 1),
+                    (66, 1, 73, 2), (76, 2, NO_TRANSPORT, 2), (77, 1, NO_TRANSPORT, 2), (126, 1, 73, 2), (127, 1, NO_TRANSPORT, 2), (86, 1, NO_TRANSPORT, 2),
+                    (79, 1, NO_TRANSPORT, 3), (70, 1, 73, 3), (78, 2, NO_TRANSPORT, 3),
+                    (129, 1, NO_TRANSPORT, 4), (68, 2, NO_TRANSPORT, 4),
+                    (64, 0, NO_TRANSPORT, 5), (83, 0, NO_TRANSPORT, 5), (133, 0, NO_TRANSPORT, 5),
+                    (75, 1, NO_TRANSPORT, 6), (130, 1, NO_TRANSPORT, 6), (134, 1, NO_TRANSPORT, 6), (89, 1, NO_TRANSPORT, 6), (89, 2, NO_TRANSPORT, 6), (135, 1, NO_TRANSPORT, 6), (91, 1, NO_TRANSPORT, 6),
+                ],
+            ),
+        ),
+        (
+            "STALK-HYD (76%+85)",
+            build_custom_regiment(
+                "STALKER HYDRA-APEX",
+                FACTION_CHIMERA,
+                &[
+                    ("HYDRA RAIL FIST", FORM_WEDGE),
+                    ("VEIL VIPER CARAPACE", FORM_LINE),
+                    ("WIDOW WOODS KILLBOX", FORM_SPREAD),
+                    ("2X STALKER RAZOR", FORM_LINE),
+                    ("LYNX PHASE FLANK", FORM_WEDGE),
+                    ("REAPER CB FIREBASE", FORM_SPREAD),
+                    ("2X NIGHTJAR AIR", FORM_WEDGE),
+                ],
+                &[
+                    (63, 1, NO_TRANSPORT, 0), (132, 1, NO_TRANSPORT, 0), (87, 1, NO_TRANSPORT, 0),
+                    (122, 1, 73, 1), (124, 1, 128, 1), (124, 1, 128, 1), (69, 1, 73, 1), (88, 1, NO_TRANSPORT, 1),
+                    (66, 1, 73, 2), (76, 2, NO_TRANSPORT, 2), (77, 1, NO_TRANSPORT, 2), (126, 1, 73, 2), (127, 1, NO_TRANSPORT, 2), (86, 1, NO_TRANSPORT, 2),
+                    (79, 1, NO_TRANSPORT, 3), (79, 1, NO_TRANSPORT, 3), (70, 1, 73, 3), (78, 2, NO_TRANSPORT, 3),
+                    (129, 1, NO_TRANSPORT, 4), (68, 2, NO_TRANSPORT, 4),
+                    (64, 0, NO_TRANSPORT, 5), (83, 0, NO_TRANSPORT, 5), (133, 0, NO_TRANSPORT, 5),
+                    (75, 1, NO_TRANSPORT, 6), (130, 1, NO_TRANSPORT, 6), (134, 1, NO_TRANSPORT, 6), (89, 1, NO_TRANSPORT, 6), (89, 2, NO_TRANSPORT, 6), (135, 1, NO_TRANSPORT, 6), (91, 1, NO_TRANSPORT, 6),
+                ],
+            ),
+        ),
+        (
+            "CAIMAN THRM (67%)",
+            build_custom_regiment(
+                "CAIMAN THERMO-PURGE",
+                FACTION_FERRUM,
+                &[
+                    ("MOLOCH CRUSHER FIST", FORM_WEDGE),
+                    ("2X BMPT 2X KILN", FORM_LINE),
+                    ("2X VDV HOUND WOODS", FORM_SPREAD),
+                    ("SHTURM RIDGE OVW", FORM_LINE),
+                    ("2X CAIMAN MOTH CAV", FORM_WEDGE),
+                    ("PION TOS BATTERY", FORM_SPREAD),
+                    ("PIKE HORNET SEAD", FORM_WEDGE),
+                ],
+                &[
+                    (32, 1, NO_TRANSPORT, 0), (50, 1, NO_TRANSPORT, 0), (49, 1, NO_TRANSPORT, 0), (58, 0, NO_TRANSPORT, 0), (118, 1, NO_TRANSPORT, 0),
+                    (31, 1, NO_TRANSPORT, 1), (40, 1, 43, 1), (38, 1, 44, 1), (110, 1, 42, 1), (116, 1, NO_TRANSPORT, 1), (116, 1, NO_TRANSPORT, 1), (52, 1, NO_TRANSPORT, 1), (52, 1, NO_TRANSPORT, 1),
+                    (109, 1, NO_TRANSPORT, 2), (109, 1, NO_TRANSPORT, 2), (48, 0, NO_TRANSPORT, 2), (111, 1, NO_TRANSPORT, 2),
+                    (115, 1, NO_TRANSPORT, 3),
+                    (114, 0, NO_TRANSPORT, 4), (114, 1, NO_TRANSPORT, 4), (45, 0, NO_TRANSPORT, 4),
+                    (107, 0, NO_TRANSPORT, 5), (54, 0, NO_TRANSPORT, 5), (117, 1, NO_TRANSPORT, 5), (57, 0, NO_TRANSPORT, 5),
+                    (59, 1, NO_TRANSPORT, 6), (121, 0, NO_TRANSPORT, 6), (120, 1, NO_TRANSPORT, 6),
+                ],
+            ),
+        ),
+        (
+            "SHARK-HUNT (59%)",
+            build_custom_regiment(
+                "FOREMAN SHARK-HUNTER",
+                FACTION_FERRUM,
+                &[
+                    ("VET-2 MOLOCH FIST", FORM_WEDGE),
+                    ("FOREMAN EXOSUIT AGS", FORM_LINE),
+                    ("2X VDV HAMMER WOODS", FORM_SPREAD),
+                    ("2X CAIMAN ANVIL", FORM_LINE),
+                    ("SHARK HORNET SEAD", FORM_WEDGE),
+                    ("TOS 2X-SLEDGE HQ", FORM_SPREAD),
+                    ("PIKE OPTICAL IADS", FORM_WEDGE),
+                ],
+                &[
+                    (32, 1, NO_TRANSPORT, 0), (50, 2, NO_TRANSPORT, 0), (49, 2, NO_TRANSPORT, 0), (58, 1, NO_TRANSPORT, 0),
+                    (31, 2, NO_TRANSPORT, 1), (116, 2, NO_TRANSPORT, 1), (40, 2, 43, 1), (110, 1, 42, 1),
+                    (109, 2, NO_TRANSPORT, 2), (109, 2, NO_TRANSPORT, 2), (48, 1, NO_TRANSPORT, 2), (39, 1, NO_TRANSPORT, 2), (111, 2, NO_TRANSPORT, 2), (111, 2, NO_TRANSPORT, 2),
+                    (53, 2, NO_TRANSPORT, 3), (114, 0, NO_TRANSPORT, 3), (114, 1, NO_TRANSPORT, 3),
+                    (121, 0, NO_TRANSPORT, 4), (119, 1, NO_TRANSPORT, 4), (120, 1, NO_TRANSPORT, 4),
+                    (107, 0, NO_TRANSPORT, 5), (117, 1, NO_TRANSPORT, 5), (57, 1, NO_TRANSPORT, 5), (54, 1, NO_TRANSPORT, 5), (54, 1, NO_TRANSPORT, 5),
+                    (45, 0, NO_TRANSPORT, 6), (118, 2, NO_TRANSPORT, 6), (59, 1, NO_TRANSPORT, 6),
+                ],
+            ),
+        ),
+        (
+            "7TH KESTREL (63%)",
+            regs[FACTION_AEGIS as usize][4].clone(),
+        ),
+        (
+            "VANGUARD-KS(56%B)",
+            build_custom_regiment(
+                "VANGUARD IRON-KESTREL",
+                FACTION_AEGIS,
+                &[
+                    ("PALADIN STRIDER FIST", FORM_WEDGE),
+                    ("GRENADIER URBAN COY", FORM_LINE),
+                    ("FWD JAEGER GSR NET", FORM_SPREAD),
+                    ("JAVELIN 2X OPT-SAM", FORM_LINE),
+                    ("JUSTICAR PHASE CAV", FORM_WEDGE),
+                    ("SMOKE & MORTAR HQ", FORM_SPREAD),
+                    ("KESTREL AIR WING", FORM_WEDGE),
+                ],
+                &[
+                    (11, 1, NO_TRANSPORT, 0), (19, 1, NO_TRANSPORT, 0), (101, 1, NO_TRANSPORT, 0), (7, 1, NO_TRANSPORT, 0), (27, 1, NO_TRANSPORT, 0), (99, 1, NO_TRANSPORT, 0),
+                    (95, 1, 6, 1),
+                    (94, 1, NO_TRANSPORT, 2), (17, 0, NO_TRANSPORT, 2), (18, 2, NO_TRANSPORT, 2), (96, 1, NO_TRANSPORT, 2),
+                    (22, 1, NO_TRANSPORT, 3), (14, 1, NO_TRANSPORT, 3), (5, 1, NO_TRANSPORT, 3), (28, 1, NO_TRANSPORT, 3), (28, 1, NO_TRANSPORT, 3),
+                    (92, 0, NO_TRANSPORT, 4), (20, 1, NO_TRANSPORT, 4), (1, 1, NO_TRANSPORT, 4), (2, 2, NO_TRANSPORT, 4),
+                    (12, 0, NO_TRANSPORT, 5), (23, 0, NO_TRANSPORT, 5), (25, 0, NO_TRANSPORT, 5),
+                    (4, 1, NO_TRANSPORT, 6), (100, 1, NO_TRANSPORT, 6), (104, 1, NO_TRANSPORT, 6), (29, 1, NO_TRANSPORT, 6), (105, 1, NO_TRANSPORT, 6), (106, 1, NO_TRANSPORT, 6),
+                ],
+            ),
+        ),
+    ];
+
+    // 6 Brand-New Gen-8 Final-Boss-Breaker Challengers (2/Faction, 49-50 AP)!
+    let challengers: Vec<ArmyDeck> = vec![
+        // G8-1. AEGIS: JUSTICAR SKY-BREAKER (49/50 AP | CNTR-TECH | 100% DEPLOY_RECON CVs [2x Justicar!] + 2x Falcon CAP [DEPLOY_RECON!] + 2x Argus GSR + 2x Javelin KE-22 + Vanguard Strider + 2x Optical SAM!)
+        build_custom_regiment(
+            "JUSTICAR SKY-BREAKER",
+            FACTION_AEGIS,
+            &[
+                ("PALADIN STRIDER FIST", FORM_WEDGE),
+                ("PACIFIER URBAN COY", FORM_LINE),
+                ("2X ARGUS FWD JAEGER", FORM_SPREAD),
+                ("2X JAVELIN 2X OPT", FORM_LINE),
+                ("2X JUSTICAR LANCER", FORM_WEDGE),
+                ("SMOKE & MORTAR HQ", FORM_SPREAD),
+                ("2X FALCON VALK WING", FORM_WEDGE),
+            ],
+            &[
+                // [1] Armor + 1st Forward Recon-CV: Justicar Recon-CV [DEPLOY_RECON!] + Paladin + Vanguard Strider [16 ERA AMP!] + Halcyon + Dragoon
+                (92, 0, NO_TRANSPORT, 0), (19, 1, NO_TRANSPORT, 0), (7, 1, NO_TRANSPORT, 0), (27, 1, NO_TRANSPORT, 0), (99, 1, NO_TRANSPORT, 0),
+                // [2] Thermobaric Urban Breach (evicts Veil CV!): Grenadiers/Razorback + Pacifier Thermobaric/Bulwark Smoke-APC
+                (95, 1, 6, 1), (16, 1, 10, 1),
+                // [3] Dual-GSR Anti-Stealth Woodland Wall: UNMOUNTED Sylvan Jaegers [DEPLOY_RECON!] + 2x Argus GSR + Lance MANPADS [DEPLOY_RECON!]
+                (94, 1, NO_TRANSPORT, 2), (17, 0, NO_TRANSPORT, 2), (17, 1, NO_TRANSPORT, 2), (96, 1, NO_TRANSPORT, 2),
+                // [4] Anti-Hydra KE-22 + SEAD-Immune Optical AA Wall: 2x Javelin KE-22 TD + Sentinel ATGM + Siren EW + 2x Optical SAM
+                (22, 1, NO_TRANSPORT, 3), (22, 1, NO_TRANSPORT, 3), (14, 1, NO_TRANSPORT, 3), (5, 1, NO_TRANSPORT, 3), (28, 1, NO_TRANSPORT, 3), (28, 1, NO_TRANSPORT, 3),
+                // [5] 2nd Forward Recon-CV + Flank Cav: Justicar Recon-CV (vet-1 -> 11 CVs ALL DEPLOY_RECON!) + Lancer Hover-Tank + Null-Sec Phase
+                (92, 1, NO_TRANSPORT, 4), (20, 1, NO_TRANSPORT, 4), (2, 2, NO_TRANSPORT, 4),
+                // [6] Arty Firebase: Heavy Hauler + Whisper Mortar + Shroud Smoke
+                (12, 0, NO_TRANSPORT, 5), (23, 0, NO_TRANSPORT, 5), (25, 0, NO_TRANSPORT, 5),
+                // [7] Total Sky-Lock Wing (murders 2x Nightjar + Owl/Echo!): Kestrel UAV + Oracle UAV + Patriot-L + Valkyrie ATGM + 2x Falcon CAP [DEPLOY_RECON!]
+                (4, 1, NO_TRANSPORT, 6), (100, 1, NO_TRANSPORT, 6), (104, 1, NO_TRANSPORT, 6), (29, 1, NO_TRANSPORT, 6), (106, 0, NO_TRANSPORT, 6), (106, 1, NO_TRANSPORT, 6),
+            ],
+        ),
+        // G8-2. AEGIS: JUSTICAR PHANTOM-SLAYER (49/50 AP | FLANK-RAID! 100% DEPLOY_RECON CVs [2x Justicar!] + 2x Falcon CAP + 2x Argus GSR + 2x Optical SAM + Vet-2 Paladin/Strider/Javelin/Lancer!)
+        build_custom_regiment(
+            "JUSTICAR PHANTOM-SLAYER",
+            FACTION_AEGIS,
+            &[
+                ("VET-2 STRIDER FIST", FORM_WEDGE),
+                ("PACIFIER URBAN COY", FORM_LINE),
+                ("2X ARGUS SPECTER", FORM_SPREAD),
+                ("ATGM & 2X OPT-SAM", FORM_LINE),
+                ("2X JUSTICAR PHASE", FORM_WEDGE),
+                ("SMOKE & MORTAR HQ", FORM_SPREAD),
+                ("2X FALCON FLANK", FORM_WEDGE),
+            ],
+            &[
+                // [1] Vet-2 Armor Core (arm=15% < 19% -> FLANK-RAID!): Justicar Recon-CV + Vet-2 Paladin + Vet-2 Strider + Vet-2 Javelin + Halcyon + Dragoon
+                (92, 0, NO_TRANSPORT, 0), (19, 2, NO_TRANSPORT, 0), (7, 2, NO_TRANSPORT, 0), (22, 2, NO_TRANSPORT, 0), (27, 1, NO_TRANSPORT, 0), (99, 1, NO_TRANSPORT, 0),
+                // [2] Thermobaric Urban Breach: Grenadiers/Razorback (vet-1 -> wds=29% < 30%!) + Pacifier Thermobaric/Bulwark Smoke-APC
+                (95, 1, 6, 1), (16, 1, 10, 1),
+                // [3] Dual-GSR Anti-Stealth Woods: UNMOUNTED Vet-2 Jaegers [DEPLOY_RECON!] + 2x Argus GSR + Specter + Lance MANPADS
+                (94, 2, NO_TRANSPORT, 2), (17, 0, NO_TRANSPORT, 2), (17, 1, NO_TRANSPORT, 2), (18, 2, NO_TRANSPORT, 2), (96, 1, NO_TRANSPORT, 2),
+                // [4] Anti-Armor & SEAD-Immune AA: Sentinel ATGM + Siren EW + 2x Optical SAM
+                (14, 1, NO_TRANSPORT, 3), (5, 1, NO_TRANSPORT, 3), (28, 1, NO_TRANSPORT, 3), (28, 1, NO_TRANSPORT, 3),
+                // [5] 2nd Forward Recon-CV + Phase Cav: Justicar Recon-CV + Vet-2 Lancer + Seraph Jumpers + Null-Sec Phase
+                (92, 1, NO_TRANSPORT, 4), (20, 2, NO_TRANSPORT, 4), (1, 1, NO_TRANSPORT, 4), (2, 2, NO_TRANSPORT, 4),
+                // [6] Arty Firebase: Heavy Hauler + Vet-1 Whisper Mortar + Vet-1 Shroud Smoke
+                (12, 0, NO_TRANSPORT, 5), (23, 1, NO_TRANSPORT, 5), (25, 1, NO_TRANSPORT, 5),
+                // [7] FLANK-RAID Sky-Lock Wing: Vet-0 Oracle UAV + Patriot-L + Valkyrie ATGM + 2x Falcon CAP [DEPLOY_RECON!]
+                (100, 0, NO_TRANSPORT, 6), (104, 1, NO_TRANSPORT, 6), (29, 1, NO_TRANSPORT, 6), (106, 0, NO_TRANSPORT, 6), (106, 1, NO_TRANSPORT, 6),
+            ],
+        ),
+        // G8-3. FERRUM-9: CAIMAN SKY-IRON PURGE (49/50 AP | SPEARHEAD/BLITZ! 100% SEAD-Immune [2x Arrow-10 + Shredder + 2x Sting!] + Anvil KE-21 + Shturm + Shark + Hornet + 2x Caiman + Foreman CV + Furnace!)
+        build_custom_regiment(
+            "CAIMAN SKY-IRON PURGE",
+            FACTION_FERRUM,
+            &[
+                ("MOLOCH CRUSHER FIST", FORM_WEDGE),
+                ("FOREMAN BMPT KILN", FORM_LINE),
+                ("2X VDV 2X STING", FORM_SPREAD),
+                ("ANVIL SHTURM OVW", FORM_LINE),
+                ("2X CAIMAN MOTH CAV", FORM_WEDGE),
+                ("PION TOS BATTERY", FORM_SPREAD),
+                ("OPTICAL SHARK WING", FORM_WEDGE),
+            ],
+            &[
+                // [1] Highway Armor Fist (arm=31% -> SPEARHEAD M0/M2 & BROAD-FRONT M1!): Foundry CV + Moloch + Vet-0 Crusher + Shredder + Arrow-10 Optical
+                (32, 1, NO_TRANSPORT, 0), (50, 1, NO_TRANSPORT, 0), (49, 0, NO_TRANSPORT, 0), (58, 0, NO_TRANSPORT, 0), (118, 1, NO_TRANSPORT, 0),
+                // [2] Armored Urban Flame-Purge: Foreman CV + Exosuits/Boar + Furnace/Mole + Kiln-AGS/APC + BMPT + Kiln Flame-Tank
+                (31, 1, NO_TRANSPORT, 1), (40, 1, 43, 1), (38, 1, 44, 1), (110, 1, 42, 1), (116, 1, NO_TRANSPORT, 1), (52, 1, NO_TRANSPORT, 1),
+                // [3] Forward Anti-Nightjar & Woods Wall: 2x Desant VDV + Hound GSR + 2x Sting MANPADS
+                (109, 1, NO_TRANSPORT, 2), (109, 1, NO_TRANSPORT, 2), (48, 0, NO_TRANSPORT, 2), (111, 1, NO_TRANSPORT, 2), (111, 1, NO_TRANSPORT, 2),
+                // [4] Anti-Hydra KE-21 Standoff Wall: Vet-0 Anvil KE-21 [4x, 16 arm, 380r!] + Viper-AT Shturm [415r!]
+                (53, 0, NO_TRANSPORT, 3), (115, 1, NO_TRANSPORT, 3),
+                // [5] T=0 Forward Amphibious Recon Wall: 2x Caiman Amphib Recon (9x!) + Moth UAV
+                (114, 0, NO_TRANSPORT, 4), (114, 1, NO_TRANSPORT, 4), (45, 0, NO_TRANSPORT, 4),
+                // [6] Thermobaric Siege Battery (art=7%): Bulk Depot + Sledge Mortar + Vet-1 Colossus 203 + Smelter TOS
+                (107, 0, NO_TRANSPORT, 5), (54, 0, NO_TRANSPORT, 5), (117, 1, NO_TRANSPORT, 5), (57, 0, NO_TRANSPORT, 5),
+                // [7] 100% SEAD-Immune Optical AA (aa_c=5 < 6!) + Anti-Air/AT Gunships: 2nd Arrow-10 Optical + Vet-0 Hornet + Scorpion-50 Shark [365r ATGM+AA!]
+                (118, 1, NO_TRANSPORT, 6), (121, 0, NO_TRANSPORT, 6), (119, 1, NO_TRANSPORT, 6),
+            ],
+        ),
+        // G8-4. FERRUM-9: FOREMAN SHARK-OPTICAL (50/50 AP | FLANK-RAID! 100% SEAD-Immune [2x Arrow-10 + Shredder + 2x Sting] + 2x Scorpion-50 Shark [4x ATGM+AA!] + Hornet + 2x Caiman + Anvil + Furnace/Mole!)
+        build_custom_regiment(
+            "FOREMAN SHARK-OPTICAL",
+            FACTION_FERRUM,
+            &[
+                ("VET-2 MOLOCH FIST", FORM_WEDGE),
+                ("FOREMAN FURNACE", FORM_LINE),
+                ("2X VDV 2X STING", FORM_SPREAD),
+                ("2X CAIMAN ANVIL", FORM_LINE),
+                ("2X SHARK HORNET", FORM_WEDGE),
+                ("TOS 2X-SLEDGE HQ", FORM_SPREAD),
+                ("2X OPTICAL IADS", FORM_WEDGE),
+            ],
+            &[
+                // [1] Vet-2 Armor Core (arm=17% < 19% -> FLANK-RAID!): Foundry CV + Vet-2 Moloch + Vet-2 Crusher + Vet-1 Shredder
+                (32, 1, NO_TRANSPORT, 0), (50, 2, NO_TRANSPORT, 0), (49, 2, NO_TRANSPORT, 0), (58, 1, NO_TRANSPORT, 0),
+                // [2] Anti-Veil Building-Purge Core: Vet-2 Foreman CV + Vet-2 BMPT + Vet-2 Exosuits/Boar + Furnace/Mole + Kiln-AGS/APC
+                (31, 2, NO_TRANSPORT, 1), (116, 2, NO_TRANSPORT, 1), (40, 2, 43, 1), (38, 1, 44, 1), (110, 1, 42, 1),
+                // [3] Forward Anti-Nightjar Woods: 2x Vet-2 Desant VDV + Vet-1 Hound GSR + 2x Vet-2 Sting MANPADS
+                (109, 2, NO_TRANSPORT, 2), (109, 2, NO_TRANSPORT, 2), (48, 1, NO_TRANSPORT, 2), (111, 2, NO_TRANSPORT, 2), (111, 2, NO_TRANSPORT, 2),
+                // [4] Anti-Hydra KE-21 + Forward Amphib Recon: Vet-2 Anvil KE-21 + 2x Caiman (9x!)
+                (53, 2, NO_TRANSPORT, 3), (114, 0, NO_TRANSPORT, 3), (114, 1, NO_TRANSPORT, 3),
+                // [5] FLANK-RAID Dual-Shark Sky & Tank Killer Wing: Vet-0 Hornet Rocket-VTL + 2x Scorpion-50 Shark (4x 365r ATGM+AA!)
+                (121, 0, NO_TRANSPORT, 4), (119, 1, NO_TRANSPORT, 4), (119, 1, NO_TRANSPORT, 4),
+                // [6] Woods-Flush Battery: Bulk Depot + Vet-1 Colossus 203 + Vet-0 Smelter TOS (2x!) + 2x Vet-1 Sledge Mortar
+                (107, 0, NO_TRANSPORT, 5), (117, 1, NO_TRANSPORT, 5), (57, 0, NO_TRANSPORT, 5), (54, 1, NO_TRANSPORT, 5), (54, 1, NO_TRANSPORT, 5),
+                // [7] 100% SEAD-Immune Optical IADS (aa_c=5 < 6!): Moth UAV + 2x Vet-2 Arrow-10 Optical
+                (45, 0, NO_TRANSPORT, 6), (118, 2, NO_TRANSPORT, 6), (118, 2, NO_TRANSPORT, 6),
+            ],
+        ),
+        // G8-5. CHIMERA: HYDRA RAVEN-SUPREMACY (49/50 AP | Mirror-Breaker: 2x Hydra + Stalker + Veil/Fang + 2x Chitin/Carapace + 2x Raven CAP [DEPLOY_RECON!] + 2x Spider-Eye GSR!)
+        build_custom_regiment(
+            "HYDRA RAVEN-SUPREMACY",
+            FACTION_CHIMERA,
+            &[
+                ("2X HYDRA RAIL FIST", FORM_WEDGE),
+                ("VEIL VIPER CARAPACE", FORM_LINE),
+                ("2X GSR WOODS HUNT", FORM_SPREAD),
+                ("STALKER RAZOR BOX", FORM_LINE),
+                ("LYNX PHASE FLANK", FORM_WEDGE),
+                ("REAPER CB FIREBASE", FORM_SPREAD),
+                ("2X RAVEN SKY-SWEEP", FORM_WEDGE),
+            ],
+            &[
+                // [1] Dual-Hydra Amphibious Railgun Fist: Sovereign Spider CV + 2x Hydra Rail-Hover + Basilisk
+                (63, 1, NO_TRANSPORT, 0), (132, 1, NO_TRANSPORT, 0), (132, 2, NO_TRANSPORT, 0), (87, 1, NO_TRANSPORT, 0),
+                // [2] Unbreakable Urban + Building-Garrison CV: Veil CV/Fang + 2x Chitin-Guard/Carapace + Viper Toxin/Fang + Nightmare EW
+                (122, 1, 73, 1), (124, 1, 128, 1), (124, 1, 128, 1), (69, 1, 73, 1), (88, 1, NO_TRANSPORT, 1),
+                // [3] Dual-GSR Anti-Stealth Woods: Replicants/Fang + Widow + 2x Spider-Eye GSR + Kraken/Fang + Vespa + Needle Optical SAM
+                (66, 1, 73, 2), (76, 2, NO_TRANSPORT, 2), (77, 1, NO_TRANSPORT, 2), (77, 1, NO_TRANSPORT, 2), (126, 1, 73, 2), (127, 1, NO_TRANSPORT, 2), (86, 1, NO_TRANSPORT, 2),
+                // [4] Ridge Crossfire: Stalker KE-23 TD + Razor Stealth ATGM/Fang
+                (79, 1, NO_TRANSPORT, 3), (70, 1, 73, 3),
+                // [5] Flank Stalkers: Lynx Stealth-Cav + Mantis Phase
+                (129, 1, NO_TRANSPORT, 4), (68, 2, NO_TRANSPORT, 4),
+                // [6] Surgical CB Firebase: Siphon Supply + Stinger Mortar + Reaper 155 GSR-SPH
+                (64, 0, NO_TRANSPORT, 5), (83, 0, NO_TRANSPORT, 5), (133, 0, NO_TRANSPORT, 5),
+                // [7] Dual-Raven Sky-Sweep Wing (49/50 AP): Owl UAV + Echo UAV + Medusa 500px SAM + Nightjar + 2x Raven CAP (vet-1 + vet-2!) + Harbinger SEAD
+                (75, 1, NO_TRANSPORT, 6), (130, 1, NO_TRANSPORT, 6), (134, 1, NO_TRANSPORT, 6), (89, 1, NO_TRANSPORT, 6), (135, 1, NO_TRANSPORT, 6), (135, 2, NO_TRANSPORT, 6), (91, 1, NO_TRANSPORT, 6),
+            ],
+        ),
+        // G8-6. CHIMERA: HYDRA NEEDLE-APEX (49/50 AP | 100% SEAD-Immune Mirror-Slayer: 2x Needle Ambush Optical SAM [DEPLOY_RECON!] + 2x Hydra + Stalker + 2x Nightjar + 2x Spider-Eye GSR!)
+        build_custom_regiment(
+            "HYDRA NEEDLE-APEX",
+            FACTION_CHIMERA,
+            &[
+                ("2X HYDRA RAIL FIST", FORM_WEDGE),
+                ("VEIL VIPER CARAPACE", FORM_LINE),
+                ("2X NEEDLE 2X GSR", FORM_SPREAD),
+                ("STALKER RAZOR BOX", FORM_LINE),
+                ("LYNX PHASE FLANK", FORM_WEDGE),
+                ("REAPER CB FIREBASE", FORM_SPREAD),
+                ("2X NIGHTJAR AIR", FORM_WEDGE),
+            ],
+            &[
+                // [1] Dual-Hydra Amphibious Railgun Fist: Sovereign Spider CV + 2x Hydra Rail-Hover + Basilisk Laser AA
+                (63, 1, NO_TRANSPORT, 0), (132, 1, NO_TRANSPORT, 0), (132, 2, NO_TRANSPORT, 0), (87, 1, NO_TRANSPORT, 0),
+                // [2] Unbreakable Urban + Building-Garrison CV: Veil CV/Fang + 2x Chitin-Guard/Carapace + Viper Toxin/Fang + Nightmare EW
+                (122, 1, 73, 1), (124, 1, 128, 1), (124, 1, 128, 1), (69, 1, 73, 1), (88, 1, NO_TRANSPORT, 1),
+                // [3] 100% SEAD-Immune Forward Woods Ambush: Replicants/Fang + Widow + 2x Spider-Eye GSR + Kraken/Fang + Vespa + 2x Needle Optical SAM [DEPLOY_RECON!]
+                (66, 1, 73, 2), (76, 2, NO_TRANSPORT, 2), (77, 1, NO_TRANSPORT, 2), (77, 1, NO_TRANSPORT, 2), (126, 1, 73, 2), (127, 1, NO_TRANSPORT, 2), (86, 1, NO_TRANSPORT, 2), (86, 1, NO_TRANSPORT, 2),
+                // [4] Ridge Crossfire: Stalker KE-23 TD + Razor Stealth ATGM/Fang
+                (79, 1, NO_TRANSPORT, 3), (70, 1, 73, 3),
+                // [5] Flank Stalkers: Lynx Stealth-Cav + Mantis Phase
+                (129, 1, NO_TRANSPORT, 4), (68, 2, NO_TRANSPORT, 4),
+                // [6] Surgical CB Firebase: Siphon Supply + Stinger Mortar + Reaper 155 GSR-SPH
+                (64, 0, NO_TRANSPORT, 5), (83, 0, NO_TRANSPORT, 5), (133, 0, NO_TRANSPORT, 5),
+                // [7] Dual-Nightjar SEAD Strike Wing (49/50 AP): Owl UAV + Echo UAV + 2x Nightjar (vet-1 + vet-2!) + Raven CAP + Harbinger SEAD
+                (75, 1, NO_TRANSPORT, 6), (130, 1, NO_TRANSPORT, 6), (89, 1, NO_TRANSPORT, 6), (89, 2, NO_TRANSPORT, 6), (135, 1, NO_TRANSPORT, 6), (91, 1, NO_TRANSPORT, 6),
+            ],
+        ),
+    ];
+
+    println!("=============================================================================");
+    println!(" NEON ORDER — GEN-8 FINAL BOSS LITMUS TEST (BREAKING HYDRA NIGHTJAR 76%!)");
+    println!(" Zero stat/AI/map changes | All 3 maps x Both sides | Zero slot-map variance!");
+    println!("=============================================================================");
+    for (ci, d) in challengers.iter().enumerate() {
+        let cvs: i32 = d.cards.iter().filter(|c| UNIT_DEFS[c.unit_type as usize].is_command).map(|c| UNIT_DEFS[c.unit_type as usize].avail_by_vet[(c.vet as usize).min(3)] as i32).sum();
+        println!("  [G8-{}] {:<8} {:<23} | AP:{:>2}/50 | Cards:{:>2} | CVs:{:>2}", ci + 1, FACTION_META[d.faction as usize].code, d.name, d.used_ap(), d.cards.len(), cvs);
+    }
+
+    // MB1: Every Gen-8 Challenger vs ALL 6 All-Time Kings (3 maps x 2 sides = 36 games/challenger = 216 matches!)
+    let mut mb1_specs: Vec<MatchSpec> = Vec::with_capacity(challengers.len() * g7_bosses.len() * NUM_MAPS * 2);
+    let mut mb1_meta: Vec<(usize, usize, bool)> = Vec::with_capacity(challengers.len() * g7_bosses.len() * NUM_MAPS * 2);
+    for (ci, ch) in challengers.iter().enumerate() {
+        for (bi, &(_, ref bdeck)) in g7_bosses.iter().enumerate() {
+            for map_id in 0..NUM_MAPS {
+                for side in 0..2usize {
+                    let (b_fac, b_deck, r_fac, r_deck) = if side == 0 {
+                        (ch.faction, ch.clone(), bdeck.faction, bdeck.clone())
+                    } else {
+                        (bdeck.faction, bdeck.clone(), ch.faction, ch.clone())
+                    };
+                    mb1_specs.push(MatchSpec {
+                        seed: 0xAE10_0000 + (ci as u32) * 1000 + (bi as u32) * 50 + (map_id as u32) * 4 + side as u32,
+                        map_id,
+                        b_fac,
+                        r_fac,
+                        b_reg: if side == 0 { ci } else { bi },
+                        r_reg: if side == 0 { bi } else { ci },
+                        b_strat: AI_STRAT_AUTO,
+                        r_strat: AI_STRAT_AUTO,
+                        b_axis: AI_AXIS_AUTO,
+                        r_axis: AI_AXIS_AUTO,
+                        b_deploy: AI_DEPLOY_AUTO,
+                        r_deploy: AI_DEPLOY_AUTO,
+                        b_deck,
+                        r_deck,
+                    });
+                    mb1_meta.push((ci, bi, side == 0));
+                }
+            }
+        }
+    }
+    println!("\n[G8-MB1] Running {} Boss Gauntlet matches (ALL 6 challengers vs ALL 6 All-Time Kings x 3 maps x 2 sides)...", mb1_specs.len());
+    let t1 = Instant::now();
+    let mb1_res = run_parallel_matches(&mb1_specs);
+    println!("[G8-MB1] Done in {:.1}s!", t1.elapsed().as_secs_f64());
+
+    let mut vs_boss_w = [[0i32; 6]; 6];
+    let mut vs_boss_l = [[0i32; 6]; 6];
+    let mut vs_boss_d = [[0i32; 6]; 6];
+    let mut vs_boss_vp = [[0i64; 6]; 6];
+    for (idx, r) in mb1_res.iter().enumerate() {
+        let (ci, bi, ch_is_blue) = mb1_meta[idx];
+        let diff = if ch_is_blue { (r.b_vp - r.r_vp) as i64 } else { (r.r_vp - r.b_vp) as i64 };
+        vs_boss_vp[ci][bi] += diff;
+        if (ch_is_blue && r.winner_team == 0) || (!ch_is_blue && r.winner_team == 1) {
+            vs_boss_w[ci][bi] += 1;
+        } else if r.winner_team == -1 {
+            vs_boss_d[ci][bi] += 1;
+        } else {
+            vs_boss_l[ci][bi] += 1;
+        }
+    }
+    println!("\n[G8-MB1] HEAD-TO-HEAD VS ALL 6 ALL-TIME KINGS (6 games each: 3 maps x 2 sides):");
+    for (ci, ch) in challengers.iter().enumerate() {
+        let mut tw = 0; let mut tl = 0; let mut td = 0; let mut tvp = 0i64;
+        let mut cells = Vec::new();
+        for (bi, &(blbl, _)) in g7_bosses.iter().enumerate() {
+            let w = vs_boss_w[ci][bi]; let l = vs_boss_l[ci][bi]; let d = vs_boss_d[ci][bi];
+            let n = (w + l + d).max(1);
+            let sc = (w * 100 + d * 50) / n;
+            tw += w; tl += l; td += d; tvp += vs_boss_vp[ci][bi];
+            cells.push(format!("{}:{}%({}-{}-{})", &blbl[..blbl.len().min(10)], sc, w, l, d));
+        }
+        let tn = (tw + tl + td).max(1);
+        let tsc = (tw * 100 + td * 50) / tn;
+        println!(
+            "  {:<8} {:<23} TOTAL {:>2}% ({:>2}-{:>2}-{:>2}, VP{:>+4}) | {}",
+            FACTION_META[ch.faction as usize].code, ch.name, tsc, tw, tl, td, tvp / tn as i64, cells.join("  ")
+        );
+    }
+
+    // MB2: Full 48-Match Cross-Faction Benchmark vs ALL 24 Official Enemy Regiments (exact 16/16/16 maps, 24B/24R, zero slot variance!)
+    let mut mb2_specs: Vec<MatchSpec> = Vec::with_capacity(challengers.len() * 48);
+    let mut mb2_ci: Vec<usize> = Vec::with_capacity(challengers.len() * 48);
+    let n_regs = regs[0].len();
+    for (ci, ch) in challengers.iter().enumerate() {
+        let cf = ch.faction as usize;
+        for ef in 0..3usize {
+            if ef == cf { continue; }
+            for er in 0..n_regs {
+                let map_id = (er + ef) % NUM_MAPS;
+                for side in 0..2usize {
+                    let (b_fac, b_deck, r_fac, r_deck) = if side == 0 {
+                        (ch.faction, ch.clone(), ef as u8, regs[ef][er].clone())
+                    } else {
+                        (ef as u8, regs[ef][er].clone(), ch.faction, ch.clone())
+                    };
+                    mb2_specs.push(MatchSpec {
+                        seed: 0xAE20_0000 + (ef as u32) * 100 + (er as u32) * 4 + side as u32,
+                        map_id,
+                        b_fac,
+                        r_fac,
+                        b_reg: if side == 0 { ci } else { er },
+                        r_reg: if side == 0 { er } else { ci },
+                        b_strat: AI_STRAT_AUTO,
+                        r_strat: AI_STRAT_AUTO,
+                        b_axis: AI_AXIS_AUTO,
+                        r_axis: AI_AXIS_AUTO,
+                        b_deploy: AI_DEPLOY_AUTO,
+                        r_deploy: AI_DEPLOY_AUTO,
+                        b_deck,
+                        r_deck,
+                    });
+                    mb2_ci.push(ci);
+                }
+            }
+        }
+    }
+    println!("\n[G8-MB2] Running {} Full-Field Benchmark matches (48/challenger vs all 24 official enemy Regiments, 16/16/16 maps, 24B/24R)...", mb2_specs.len());
+    let t2 = Instant::now();
+    let mb2_res = run_parallel_matches(&mb2_specs);
+    println!("[G8-MB2] Done in {:.1}s!", t2.elapsed().as_secs_f64());
+
+    println!("\n[G8-MB2] FULL-FIELD 48-MATCH LEADERBOARD BENCHMARK (Compare vs All-Time Kings: HYDRA-NJT 76%, CAIMAN THERMO 67%, 7TH KESTREL 63%):");
+    println!("  CHALLENGER               FAC      DEPLOY       STRAT        W-L-D   B/R   WR%  VP600  VP   M0/M1/M2%  DEP% CVL");
+    for (ci, ch) in challengers.iter().enumerate() {
+        let mut w = 0i32; let mut l = 0i32; let mut d = 0i32;
+        let mut bw = 0i32; let mut rw = 0i32;
+        let mut vp = 0i64; let mut vp6 = 0i64; let mut dep = 0i64; let mut cvl = 0i64;
+        let mut mw = [0i32; NUM_MAPS]; let mut md = [0i32; NUM_MAPS]; let mut mn = [0i32; NUM_MAPS];
+        let mut dep_cnt = [0i32; NUM_AI_DEPLOYS];
+        let mut str_cnt = [0i32; NUM_AI_STRATS];
+        for (idx, r) in mb2_res.iter().enumerate() {
+            if mb2_ci[idx] != ci { continue; }
+            let ch_is_blue = r.b_fac == ch.faction;
+            let ti = if ch_is_blue { 0usize } else { 1usize };
+            let diff = if ch_is_blue { (r.b_vp - r.r_vp) as i64 } else { (r.r_vp - r.b_vp) as i64 };
+            let diff6 = if ch_is_blue { (r.early_vp_600[0] - r.early_vp_600[1]) as i64 } else { (r.early_vp_600[1] - r.early_vp_600[0]) as i64 };
+            vp += diff; vp6 += diff6;
+            dep += r.deploy_spend_pct[ti] as i64;
+            cvl += r.cvs_lost[ti] as i64;
+            dep_cnt[(if ch_is_blue { r.b_deploy_eff } else { r.r_deploy_eff }) as usize] += 1;
+            str_cnt[(if ch_is_blue { r.b_strat_eff } else { r.r_strat_eff }) as usize] += 1;
+            mn[r.map_id] += 1;
+            if (ch_is_blue && r.winner_team == 0) || (!ch_is_blue && r.winner_team == 1) {
+                w += 1; mw[r.map_id] += 1;
+                if ch_is_blue { bw += 1; } else { rw += 1; }
+            } else if r.winner_team == -1 {
+                d += 1; md[r.map_id] += 1;
+            } else {
+                l += 1;
+            }
+        }
+        let n = (w + l + d).max(1);
+        let wr = (w * 100 + d * 50) / n;
+        let dom_dep = (1..NUM_AI_DEPLOYS).max_by_key(|&k| dep_cnt[k]).unwrap_or(1);
+        let dom_str = (1..NUM_AI_STRATS).max_by_key(|&k| str_cnt[k]).unwrap_or(1);
+        let m_wr = |m: usize| (mw[m] * 100 + md[m] * 50) / mn[m].max(1);
+        println!(
+            "  {:<24} {:<8} {:<12} {:<12} {:>2}-{:>2}-{:>2} {:>2}/{:>2}  {:>3}%  {:>+5} {:>+4}  {:>2}/{:>2}/{:>2}%  {:>3}% {:>3.1}",
+            ch.name, FACTION_META[ch.faction as usize].code,
+            AI_DEPLOY_NAMES[dom_dep], AI_STRAT_NAMES[dom_str],
+            w, l, d, bw, rw, wr, vp6 / n as i64, vp / n as i64,
+            m_wr(0), m_wr(1), m_wr(2), dep / n as i64, cvl as f64 / n as f64,
+        );
+    }
+    println!("\n=== GEN-8 FINAL BOSS LITMUS TEST COMPLETE IN {:.1}s ===", t_start.elapsed().as_secs_f64());
+}
+
+/// Complete 54-Army (18/Faction Official Regiments across Gen 1-8) Full Cross-Faction
+/// Round Robin across ALL 3 Maps x Both Blue/Red Sides (`3 * 18 * 18 * 6 = 5,832` matches, `216` games/army!).
+fn run_full_54_round_robin() {
+    let t_start = Instant::now();
+    const N_PER_FAC: usize = OFFICIAL_REGIMENTS_PER_FACTION;
+    const N_TOTAL: usize = N_PER_FAC * 3;
+    let mut armies: [Vec<(ArmyDeck, &'static str)>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+    let gen_tags_by_fac: [[&'static str; 18]; 3] = [
+        // AEGIS: G1x3, G2x3, G3x3, G4x3, G5, G6, G6, G7, G8, G8
+        ["G1", "G1", "G1", "G2", "G2", "G2", "G3", "G3", "G3", "G4", "G4", "G4", "G5", "G6", "G6", "G7", "G8", "G8"],
+        // FERRUM-9: G1x3, G2x3, G3x3, G4x3, G5, G5, G6, G6, G7, G8
+        ["G1", "G1", "G1", "G2", "G2", "G2", "G3", "G3", "G3", "G4", "G4", "G4", "G5", "G5", "G6", "G6", "G7", "G8"],
+        // CHIMERA: G1x3, G2x3, G3x3, G4x3, G5, G5, G6, G6, G7, G8
+        ["G1", "G1", "G1", "G2", "G2", "G2", "G3", "G3", "G3", "G4", "G4", "G4", "G5", "G5", "G6", "G6", "G7", "G8"],
+    ];
+    for fac in 0..3u8 {
+        let tags = &gen_tags_by_fac[fac as usize];
+        for (i, d) in ArmyDeck::faction_regiments(fac).into_iter().enumerate() {
+            if let Err(e) = d.validate() {
+                eprintln!("Official regiment {} failed validate(): {e}", d.name);
+                std::process::exit(1);
+            }
+            armies[fac as usize].push((d, tags[i.min(tags.len() - 1)]));
+        }
+    }
+
+    for f in 0..3 {
+        assert_eq!(armies[f].len(), N_PER_FAC);
+    }
+
+    println!("=============================================================================");
+    println!(" NEON ORDER — FULL 54-ARMY CROSS-FACTION ROUND ROBIN (5,832 GAMES!)");
+    println!(" 18/Faction Official Regiments (36 Gen 1-4 + 18 Gen 5-8 Counter-Meta)");
+    println!(" All 3 Maps x Both Blue/Red Sides | 216 Games/Army (72/Map, 108B/108R)");
+    println!("=============================================================================");
+    let _ = std::io::Write::flush(&mut std::io::stdout());
+
+    // Stats arrays indexed by global army id `gid = fac * 18 + ri` (0..54)
+    let mut a_w = [0i32; N_TOTAL];
+    let mut a_l = [0i32; N_TOTAL];
+    let mut a_d = [0i32; N_TOTAL];
+    let mut a_bw = [0i32; N_TOTAL];
+    let mut a_rw = [0i32; N_TOTAL];
+    let mut a_vp = [0i64; N_TOTAL];
+    let mut a_vp6 = [0i64; N_TOTAL];
+    let mut a_dep = [0i64; N_TOTAL];
+    let mut a_cvl = [0i64; N_TOTAL];
+    let mut a_mw = [[0i32; NUM_MAPS]; N_TOTAL];
+    let mut a_md = [[0i32; NUM_MAPS]; N_TOTAL];
+    let mut a_mn = [[0i32; NUM_MAPS]; N_TOTAL];
+    let mut a_fw = [[0i32; 3]; N_TOTAL];
+    let mut a_fd = [[0i32; 3]; N_TOTAL];
+    let mut a_fn = [[0i32; 3]; N_TOTAL];
+    let mut a_dep_cnt = [[0i32; NUM_AI_DEPLOYS]; N_TOTAL];
+    let mut a_str_cnt = [[0i32; NUM_AI_STRATS]; N_TOTAL];
+
+    // Pairwise head-to-head [gid_a][gid_b] = (w, l, d, vp_diff) across 6 games
+    let mut h2h_w = vec![[0i32; N_TOTAL]; N_TOTAL];
+    let mut h2h_l = vec![[0i32; N_TOTAL]; N_TOTAL];
+    let mut h2h_d = vec![[0i32; N_TOTAL]; N_TOTAL];
+    let mut h2h_vp = vec![[0i64; N_TOTAL]; N_TOTAL];
+
+    // Faction matrix (all 54, Gen 1-4 official 36, Gen 5-8 counter-meta 18)
+    let mut fac_w = [[0i32; 3]; 3];
+    let mut fac_d = [[0i32; 3]; 3];
+    let mut fac_n = [[0i32; 3]; 3];
+    let mut g14_w = [[0i32; 3]; 3];
+    let mut g14_d = [[0i32; 3]; 3];
+    let mut g14_n = [[0i32; 3]; 3];
+    let mut g58_w = [[0i32; 3]; 3];
+    let mut g58_d = [[0i32; 3]; 3];
+    let mut g58_n = [[0i32; 3]; 3];
+
+    // Per-map Blue vs Red balance
+    let mut map_bw = [0i32; NUM_MAPS];
+    let mut map_rw = [0i32; NUM_MAPS];
+    let mut map_dr = [0i32; NUM_MAPS];
+    let mut map_bvp = [0i64; NUM_MAPS];
+
+    let fac_pairs: [(usize, usize); 3] = [(0, 1), (0, 2), (1, 2)];
+    let map_names = ["FULDA SPRAWL", "BLACK FOREST", "BLACKOUT AIRFIELD"];
+
+    for map_id in 0..NUM_MAPS {
+        let mut specs: Vec<MatchSpec> = Vec::with_capacity(3 * N_PER_FAC * N_PER_FAC * 2);
+        let mut meta: Vec<(usize, usize)> = Vec::with_capacity(3 * N_PER_FAC * N_PER_FAC * 2);
+        for &(fa, fb) in &fac_pairs {
+            for ra in 0..N_PER_FAC {
+                for rb in 0..N_PER_FAC {
+                    let ga = fa * N_PER_FAC + ra;
+                    let gb = fb * N_PER_FAC + rb;
+                    for side in 0..2usize {
+                        let (bf, br, bg, rf, rr, rg) = if side == 0 {
+                            (fa, ra, ga, fb, rb, gb)
+                        } else {
+                            (fb, rb, gb, fa, ra, ga)
+                        };
+                        specs.push(MatchSpec {
+                            seed: 0xF540_0000
+                                + (map_id as u32) * 100_000
+                                + (bg as u32) * 100
+                                + (rg as u32) * 2
+                                + side as u32,
+                            map_id,
+                            b_fac: bf as u8,
+                            r_fac: rf as u8,
+                            b_reg: br,
+                            r_reg: rr,
+                            b_strat: AI_STRAT_AUTO,
+                            r_strat: AI_STRAT_AUTO,
+                            b_axis: AI_AXIS_AUTO,
+                            r_axis: AI_AXIS_AUTO,
+                            b_deploy: AI_DEPLOY_AUTO,
+                            r_deploy: AI_DEPLOY_AUTO,
+                            b_deck: armies[bf][br].0.clone(),
+                            r_deck: armies[rf][rr].0.clone(),
+                        });
+                        meta.push((bg, rg));
+                    }
+                }
+            }
+        }
+        let tm = Instant::now();
+        println!("\n[MAP {}/3] Running {} games on {}...", map_id + 1, specs.len(), map_names[map_id]);
+        let _ = std::io::Write::flush(&mut std::io::stdout());
+        let res = run_parallel_matches(&specs);
+        println!(
+            "[MAP {}/3] {} complete in {:.1}s ({:.1} games/s)!",
+            map_id + 1,
+            map_names[map_id],
+            tm.elapsed().as_secs_f64(),
+            specs.len() as f64 / tm.elapsed().as_secs_f64().max(0.01)
+        );
+        let _ = std::io::Write::flush(&mut std::io::stdout());
+
+        for (idx, r) in res.iter().enumerate() {
+            let (bg, rg) = meta[idx];
+            let bf = bg / N_PER_FAC;
+            let rf = rg / N_PER_FAC;
+            let br = bg % N_PER_FAC;
+            let rr = rg % N_PER_FAC;
+            let b_diff = (r.b_vp - r.r_vp) as i64;
+            let b_diff6 = (r.early_vp_600[0] - r.early_vp_600[1]) as i64;
+
+            map_bvp[map_id] += b_diff;
+            if r.winner_team == 0 {
+                map_bw[map_id] += 1;
+            } else if r.winner_team == 1 {
+                map_rw[map_id] += 1;
+            } else {
+                map_dr[map_id] += 1;
+            }
+
+            // Update Blue (bg) & Red (rg) army accumulators
+            a_vp[bg] += b_diff;
+            a_vp[rg] -= b_diff;
+            a_vp6[bg] += b_diff6;
+            a_vp6[rg] -= b_diff6;
+            a_dep[bg] += r.deploy_spend_pct[0] as i64;
+            a_dep[rg] += r.deploy_spend_pct[1] as i64;
+            a_cvl[bg] += r.cvs_lost[0] as i64;
+            a_cvl[rg] += r.cvs_lost[1] as i64;
+            a_dep_cnt[bg][r.b_deploy_eff as usize] += 1;
+            a_dep_cnt[rg][r.r_deploy_eff as usize] += 1;
+            a_str_cnt[bg][r.b_strat_eff as usize] += 1;
+            a_str_cnt[rg][r.r_strat_eff as usize] += 1;
+            a_mn[bg][map_id] += 1;
+            a_mn[rg][map_id] += 1;
+            a_fn[bg][rf] += 1;
+            a_fn[rg][bf] += 1;
+
+            h2h_vp[bg][rg] += b_diff;
+            h2h_vp[rg][bg] -= b_diff;
+
+            fac_n[bf][rf] += 1;
+            fac_n[rf][bf] += 1;
+            let both_g14 = br < 12 && rr < 12;
+            let both_g58 = br >= 12 && rr >= 12;
+            if both_g14 {
+                g14_n[bf][rf] += 1;
+                g14_n[rf][bf] += 1;
+            }
+            if both_g58 {
+                g58_n[bf][rf] += 1;
+                g58_n[rf][bf] += 1;
+            }
+
+            if r.winner_team == 0 {
+                a_w[bg] += 1; a_bw[bg] += 1; a_mw[bg][map_id] += 1; a_fw[bg][rf] += 1;
+                a_l[rg] += 1;
+                h2h_w[bg][rg] += 1; h2h_l[rg][bg] += 1;
+                fac_w[bf][rf] += 1;
+                if both_g14 { g14_w[bf][rf] += 1; }
+                if both_g58 { g58_w[bf][rf] += 1; }
+            } else if r.winner_team == 1 {
+                a_w[rg] += 1; a_rw[rg] += 1; a_mw[rg][map_id] += 1; a_fw[rg][bf] += 1;
+                a_l[bg] += 1;
+                h2h_w[rg][bg] += 1; h2h_l[bg][rg] += 1;
+                fac_w[rf][bf] += 1;
+                if both_g14 { g14_w[rf][bf] += 1; }
+                if both_g58 { g58_w[rf][bf] += 1; }
+            } else {
+                a_d[bg] += 1; a_md[bg][map_id] += 1; a_fd[bg][rf] += 1;
+                a_d[rg] += 1; a_md[rg][map_id] += 1; a_fd[rg][bf] += 1;
+                h2h_d[bg][rg] += 1; h2h_d[rg][bg] += 1;
+                fac_d[bf][rf] += 1; fac_d[rf][bf] += 1;
+                if both_g14 { g14_d[bf][rf] += 1; g14_d[rf][bf] += 1; }
+                if both_g58 { g58_d[bf][rf] += 1; g58_d[rf][bf] += 1; }
+            }
+        }
+    }
+
+    // 1. Faction Parity & RPS Summary
+    let print_fac_block = |title: &str, fw: &[[i32; 3]; 3], fd: &[[i32; 3]; 3], fn_: &[[i32; 3]; 3]| {
+        println!("\n=== {title} ===");
+        for f in 0..3 {
+            let mut tw = 0; let mut td = 0; let mut tn = 0;
+            let mut vs = Vec::new();
+            for e in 0..3 {
+                if e == f { continue; }
+                tw += fw[f][e]; td += fd[f][e]; tn += fn_[f][e];
+                let pct = (fw[f][e] * 100 + fd[f][e] * 50) / fn_[f][e].max(1);
+                vs.push(format!("vs {:<8} {:>2}% ({}W-{}L-{}D)", FACTION_META[e].code, pct, fw[f][e], fn_[f][e] - fw[f][e] - fd[f][e], fd[f][e]));
+            }
+            let tot = (tw * 100 + td * 50) / tn.max(1);
+            println!("  {:<8} OVERALL {:>2}% ({:>4}W-{:>4}L-{:>4}D) | {}", FACTION_META[f].code, tot, tw, tn - tw - td, td, vs.join("  |  "));
+        }
+    };
+    print_fac_block("FACTION PARITY — ALL 54 ARMIES (5,832 GAMES)", &fac_w, &fac_d, &fac_n);
+    print_fac_block("FACTION PARITY — OFFICIAL 36 (GEN 1-4 vs GEN 1-4, 2,592 GAMES)", &g14_w, &g14_d, &g14_n);
+    print_fac_block("FACTION PARITY — COUNTER-META 18 (GEN 5-8 vs GEN 5-8, 648 GAMES)", &g58_w, &g58_d, &g58_n);
+
+    // 2. Per-Map & Side Balance
+    println!("\n=== PER-MAP & BLUE-VS-RED SIDE BALANCE (5,832 GAMES) ===");
+    let mut tbw = 0; let mut trw = 0; let mut tdr = 0; let mut tvp = 0i64;
+    for m in 0..NUM_MAPS {
+        let n = (map_bw[m] + map_rw[m] + map_dr[m]).max(1);
+        let b_pct = (map_bw[m] * 100 + map_dr[m] * 50) / n;
+        let r_pct = (map_rw[m] * 100 + map_dr[m] * 50) / n;
+        tbw += map_bw[m]; trw += map_rw[m]; tdr += map_dr[m]; tvp += map_bvp[m];
+        println!("  {:<20} | Blue {:>2}% ({:>4}W) vs Red {:>2}% ({:>4}W) | Draws {:>4} ({:>2}%) | Avg B-R VP: {:>+4}",
+            map_names[m], b_pct, map_bw[m], r_pct, map_rw[m], map_dr[m], map_dr[m] * 100 / n, map_bvp[m] / n as i64);
+    }
+    let tn = (tbw + trw + tdr).max(1);
+    println!("  {:<20} | Blue {:>2}% ({:>4}W) vs Red {:>2}% ({:>4}W) | Draws {:>4} ({:>2}%) | Avg B-R VP: {:>+4}",
+        "ALL 3 MAPS TOTAL", (tbw * 100 + tdr * 50) / tn, tbw, (trw * 100 + tdr * 50) / tn, trw, tdr, tdr * 100 / tn, tvp / tn as i64);
+
+    // 3. Complete 54-Army Ranked Leaderboard
+    let mut order: Vec<usize> = (0..N_TOTAL).collect();
+    order.sort_by(|&a, &b| {
+        let sa = (a_w[a] * 1000 + a_d[a] * 500) / (a_w[a] + a_l[a] + a_d[a]).max(1);
+        let sb = (a_w[b] * 1000 + a_d[b] * 500) / (a_w[b] + a_l[b] + a_d[b]).max(1);
+        sb.cmp(&sa).then_with(|| a_vp[b].cmp(&a_vp[a]))
+    });
+    println!("\n=== COMPLETE 54-ARMY FULL ROUND-ROBIN LEADERBOARD (216 GAMES/ARMY: 72/MAP, 108B/108R) ===");
+    println!("  RNK FAC      ARMY                     GEN DEPLOY       STRAT        W-  L-  D   B/ R   WR%  VP600  VP   M0/M1/M2%  vsAEG/FER/CHM  DEP% CVL");
+    for (rank, &g) in order.iter().enumerate() {
+        let f = g / N_PER_FAC;
+        let r = g % N_PER_FAC;
+        let n = (a_w[g] + a_l[g] + a_d[g]).max(1);
+        let wr = (a_w[g] * 100 + a_d[g] * 50) / n;
+        let dom_dep = (1..NUM_AI_DEPLOYS).max_by_key(|&k| a_dep_cnt[g][k]).unwrap_or(1);
+        let dom_str = (1..NUM_AI_STRATS).max_by_key(|&k| a_str_cnt[g][k]).unwrap_or(1);
+        let m_wr = |m: usize| (a_mw[g][m] * 100 + a_md[g][m] * 50) / a_mn[g][m].max(1);
+        let f_wr = |ef: usize| if ef == f { "--".to_string() } else { format!("{:>2}", (a_fw[g][ef] * 100 + a_fd[g][ef] * 50) / a_fn[g][ef].max(1)) };
+        println!(
+            "  {:>2}. {:<8} {:<24} {:<3} {:<12} {:<12} {:>3}-{:>3}-{:>3} {:>3}/{:>2}  {:>3}%  {:>+5} {:>+4}  {:>2}/{:>2}/{:>2}%    {}/{}/{}%    {:>3}% {:>3.1}",
+            rank + 1, FACTION_META[f].code, armies[f][r].0.name, armies[f][r].1,
+            AI_DEPLOY_NAMES[dom_dep], AI_STRAT_NAMES[dom_str],
+            a_w[g], a_l[g], a_d[g], a_bw[g], a_rw[g], wr,
+            a_vp6[g] / n as i64, a_vp[g] / n as i64,
+            m_wr(0), m_wr(1), m_wr(2),
+            f_wr(0), f_wr(1), f_wr(2),
+            a_dep[g] / n as i64, a_cvl[g] as f64 / n as f64
+        );
+    }
+
+    // 4. Hardest Counters for the Top-12 Armies (Proof of Counter-Play Across 5,832 Games!)
+    println!("\n=== HARDEST COUNTERS FOR THE TOP-12 ARMIES (6-Game H2H Across All 3 Maps x Both Sides) ===");
+    for (rank, &g) in order.iter().take(12).enumerate() {
+        let f = g / N_PER_FAC;
+        let r = g % N_PER_FAC;
+        let mut foes: Vec<(usize, i32, i32, i32, i64)> = Vec::new();
+        for eg in 0..N_TOTAL {
+            if eg / N_PER_FAC == f { continue; }
+            let w = h2h_w[g][eg]; let l = h2h_l[g][eg]; let d = h2h_d[g][eg];
+            let sc = (w * 100 + d * 50) / (w + l + d).max(1);
+            foes.push((eg, sc, w, l, h2h_vp[g][eg]));
+        }
+        foes.sort_by(|x, y| x.1.cmp(&y.1).then_with(|| x.4.cmp(&y.4)));
+        let top3: Vec<String> = foes.iter().take(3).map(|&(eg, sc, w, l, _)| {
+            let ef = eg / N_PER_FAC; let er = eg % N_PER_FAC;
+            format!("{} {}({}% {}-{}-{})", FACTION_META[ef].code, armies[ef][er].0.name, sc, w, l, 6 - w - l)
+        }).collect();
+        println!("  #{:<2} {:<8} {:<24} | Toughest foes: {}", rank + 1, FACTION_META[f].code, armies[f][r].0.name, top3.join(" ; "));
+    }
+
+    // 5. Generation Progression Summary (G1..G8)
+    println!("\n=== GENERATION PROGRESSION (G1 -> G8 ACROSS 5,832 GAMES) ===");
+    for gtag in ["G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8"] {
+        let mut cnt = 0; let mut tw = 0; let mut td = 0; let mut tn = 0; let mut tvp = 0i64;
+        for g in 0..N_TOTAL {
+            let f = g / N_PER_FAC; let r = g % N_PER_FAC;
+            if armies[f][r].1 == gtag {
+                cnt += 1;
+                tw += a_w[g]; td += a_d[g]; tn += a_w[g] + a_l[g] + a_d[g]; tvp += a_vp[g];
+            }
+        }
+        if cnt > 0 {
+            let pct = (tw * 100 + td * 50) / tn.max(1);
+            println!("  {:<3} ({:>2} armies) | Avg WR: {:>2}% | Avg VP: {:>+4} ({}W-{}L-{}D)",
+                gtag, cnt, pct, tvp / tn.max(1) as i64, tw, tn - tw - td, td);
+        }
+    }
+
+    println!("\n=== FULL 54-ARMY ROUND ROBIN (5,832 GAMES) COMPLETE IN {:.1}s ===", t_start.elapsed().as_secs_f64());
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--full-round-robin") {
+        run_full_54_round_robin();
+        return;
+    }
+    if args.iter().any(|a| a == "--meta-breakers-g8") {
+        run_meta_breakers_g8();
+        return;
+    }
+    if args.iter().any(|a| a == "--meta-breakers-g7") {
+        run_meta_breakers_g7();
+        return;
+    }
+    if args.iter().any(|a| a == "--meta-breakers-g6") {
+        run_meta_breakers_g6();
+        return;
+    }
+    if args.iter().any(|a| a == "--meta-breakers") {
+        run_meta_breakers();
+        return;
+    }
     if args.iter().any(|a| a == "--deploy-smoke") {
         run_deploy_smoke_test();
         return;
@@ -3581,6 +5913,10 @@ fn main() {
     }
     if args.iter().any(|a| a == "--diag-side") {
         run_diag_side();
+        return;
+    }
+    if args.iter().any(|a| a == "--diag-anomaly") {
+        run_diag_anomaly();
         return;
     }
     if args.iter().any(|a| a == "--grand-league") {

@@ -337,7 +337,7 @@ fn is_analytic_water(map_id: i32, tx: i32, ty: i32, margin_tiles: i32) -> bool {
                 let norm = (dx * dx * 100) / (erx * erx).max(1) + (dy * dy * 100) / (ery * ery).max(1) + wob;
                 norm <= 104
             };
-            in_lake(90, 72, 28, 22, 13) || in_lake(154, 174, 24, 18, 37)
+            in_lake(86, 70, 23, 18, 13) || in_lake(154, 174, 24, 18, 37)
         }
         _ => {
             let cy = map2_canyon_y(tx as f32).round() as i32;
@@ -753,7 +753,7 @@ pub const MAPS: [MapSpec; NUM_MAPS] = [
         id: 0,
         code: "FULDA SPRAWL",
         name: "SECTOR 07 // FULDA SPRAWL",
-        subtitle: "KESTREL FIELDS +2 (N) | RIVERBEND CITADEL +3 (C) | BLACKWOOD +2 (SE)",
+        subtitle: "KESTREL FIELDS +3 (N) | RIVERBEND CITADEL +4 (C) | BLACKWOOD +3 (SE)",
         sectors: [
             SectorDef {
                 code: "A", name: "ALPHA // WEST DEPOT", terrain_tag: "LOGISTICS SECTOR",
@@ -762,17 +762,17 @@ pub const MAPS: [MapSpec; NUM_MAPS] = [
             },
             SectorDef {
                 code: "N", name: "NORTH // KESTREL FIELDS", terrain_tag: "HEDGEROW FARMS",
-                x_tiles: 96, y_tiles: 46, radius_tiles: 34, vp_weight: 2,
+                x_tiles: 96, y_tiles: 46, radius_tiles: 34, vp_weight: 3,
                 poly: &[(58, 14), (138, 14), (144, 62), (118, 78), (56, 72)],
             },
             SectorDef {
                 code: "B", name: "BRAVO // RIVERBEND", terrain_tag: "URBAN CITADEL",
-                x_tiles: 118, y_tiles: 122, radius_tiles: 36, vp_weight: 3,
-                poly: &[(76, 86), (156, 86), (158, 152), (98, 156), (76, 132)],
+                x_tiles: 119, y_tiles: 122, radius_tiles: 36, vp_weight: 4,
+                poly: &[(82, 86), (156, 86), (158, 152), (98, 156), (82, 132)],
             },
             SectorDef {
                 code: "S", name: "SOUTH // BLACKWOOD", terrain_tag: "TIMBER SECTOR",
-                x_tiles: 142, y_tiles: 196, radius_tiles: 34, vp_weight: 2,
+                x_tiles: 142, y_tiles: 196, radius_tiles: 34, vp_weight: 3,
                 poly: &[(102, 166), (180, 164), (182, 228), (106, 228), (92, 196)],
             },
             SectorDef {
@@ -788,7 +788,7 @@ pub const MAPS: [MapSpec; NUM_MAPS] = [
         id: 1,
         code: "BLACK FOREST",
         name: "BLACK FOREST // DARK STREAM",
-        subtitle: "HEAVY WOODLAND CQB & STEALTH | TIMBER DAM +2 | DARKWOOD HUB +3 | QUARRY WOODS +2",
+        subtitle: "HEAVY WOODLAND CQB & STEALTH | TIMBER DAM +3 | DARKWOOD HUB +5 | QUARRY WOODS +3",
         sectors: [
             SectorDef {
                 code: "A", name: "ALPHA // WEST SAWMILL", terrain_tag: "SAWMILL TOWN",
@@ -797,23 +797,23 @@ pub const MAPS: [MapSpec; NUM_MAPS] = [
             },
             SectorDef {
                 code: "N", name: "NORTH // TIMBER DAM", terrain_tag: "FOREST DAM",
-                x_tiles: 132, y_tiles: 38, radius_tiles: 32, vp_weight: 2,
-                poly: &[(104, 12), (176, 12), (180, 62), (108, 66)],
+                x_tiles: 132, y_tiles: 38, radius_tiles: 32, vp_weight: 3,
+                poly: &[(104, 12), (174, 12), (176, 62), (106, 66)],
             },
             SectorDef {
                 code: "B", name: "BRAVO // DARKWOOD HUB", terrain_tag: "FOREST CROSSROADS",
-                x_tiles: 120, y_tiles: 120, radius_tiles: 36, vp_weight: 3,
-                poly: &[(82, 86), (158, 86), (162, 152), (80, 152)],
+                x_tiles: 118, y_tiles: 120, radius_tiles: 28, vp_weight: 5,
+                poly: &[(92, 94), (144, 94), (144, 146), (92, 146)],
             },
             SectorDef {
                 code: "S", name: "SOUTH // QUARRY WOODS", terrain_tag: "DEEP TIMBER",
-                x_tiles: 106, y_tiles: 198, radius_tiles: 32, vp_weight: 2,
-                poly: &[(66, 170), (144, 170), (144, 228), (62, 228)],
+                x_tiles: 108, y_tiles: 198, radius_tiles: 32, vp_weight: 3,
+                poly: &[(64, 170), (138, 170), (138, 228), (64, 228)],
             },
             SectorDef {
                 code: "C", name: "CHARLIE // PINE OUTPOST", terrain_tag: "WOODLAND BASE",
-                x_tiles: 198, y_tiles: 76, radius_tiles: 30, vp_weight: 1,
-                poly: &[(170, 44), (228, 44), (228, 114), (168, 114)],
+                x_tiles: 196, y_tiles: 76, radius_tiles: 30, vp_weight: 1,
+                poly: &[(164, 44), (228, 44), (228, 114), (160, 114)],
             },
         ],
         blue_entry: [(4, 48), (4, 176), (4, 206)],
@@ -832,23 +832,23 @@ pub const MAPS: [MapSpec; NUM_MAPS] = [
             },
             SectorDef {
                 code: "N", name: "NORTH // TIMBER DEPOT", terrain_tag: "FOREST DEPOT",
-                x_tiles: 112, y_tiles: 46, radius_tiles: 34, vp_weight: 3,
-                poly: &[(76, 14), (156, 14), (160, 72), (78, 72)],
+                x_tiles: 115, y_tiles: 46, radius_tiles: 34, vp_weight: 3,
+                poly: &[(78, 14), (158, 14), (160, 72), (80, 72)],
             },
             SectorDef {
                 code: "B", name: "BRAVO // RUNWAY HUB", terrain_tag: "AIRFIELD APRON",
-                x_tiles: 120, y_tiles: 120, radius_tiles: 38, vp_weight: 4,
-                poly: &[(78, 80), (164, 80), (168, 154), (78, 152)],
+                x_tiles: 120, y_tiles: 120, radius_tiles: 32, vp_weight: 4,
+                poly: &[(88, 84), (152, 84), (152, 152), (88, 152)],
             },
             SectorDef {
                 code: "S", name: "SOUTH // CANYON CROSS", terrain_tag: "RIVER CROSSING",
-                x_tiles: 128, y_tiles: 198, radius_tiles: 34, vp_weight: 3,
-                poly: &[(86, 170), (170, 170), (172, 228), (86, 228)],
+                x_tiles: 130, y_tiles: 204, radius_tiles: 34, vp_weight: 3,
+                poly: &[(84, 172), (170, 172), (170, 228), (84, 228)],
             },
             SectorDef {
                 code: "C", name: "CHARLIE // EAST RADAR", terrain_tag: "RADAR SECTOR",
-                x_tiles: 200, y_tiles: 142, radius_tiles: 28, vp_weight: 1,
-                poly: &[(176, 108), (228, 108), (228, 174), (176, 174)],
+                x_tiles: 198, y_tiles: 142, radius_tiles: 28, vp_weight: 1,
+                poly: &[(170, 108), (228, 108), (228, 174), (170, 174)],
             },
         ],
         blue_entry: [(4, 46), (4, 100), (4, 198)],
@@ -2073,9 +2073,9 @@ fn build_fulda_sprawl(s: &mut SimState) {
     m.stamp_road_splines(&splines);
     m.stamp_urban_features(0);
 
-    // 3. Key Overwatch Buildings framing Bravo Main Square, Riverbend Car Park, Bridges & Junk Yards!
-    let landmarks: [(i32, i32, i32, i32, u8, u8); 18] = [
-        (128, 113, 3, 2, 3, BVAR_ARCOLOGY),   // Bravo 3F Spire overlooking Main Bridge & Square!
+    // 3. Key Overwatch Buildings framing BOTH West-Bank & East-Bank Bravo, Riverbend Car Park, Bridges & Junk Yards!
+    let landmarks: [(i32, i32, i32, i32, u8, u8); 19] = [
+        (128, 113, 3, 2, 3, BVAR_ARCOLOGY),   // East-Bank Bravo 3F Spire overlooking Main Bridge & Square!
         (129, 128, 3, 2, 3, BVAR_COMMERCIAL), // Southern Bravo 3F Tower overlooking Riverbend Car Park!
         (134, 108, 2, 2, 2, BVAR_TENEMENT),   // Clean 2x2 2F Hab-Block (center 135,109 -> cap 2!)
         (136, 128, 3, 2, 3, BVAR_COMMERCIAL), // South Rim Square Overwatch Tower
@@ -2083,10 +2083,11 @@ fn build_fulda_sprawl(s: &mut SimState) {
         (144, 127, 2, 3, 2, BVAR_TENEMENT),
         (138, 101, 2, 2, 2, BVAR_TENEMENT),
         (128, 136, 2, 2, 2, BVAR_COMMERCIAL),
-        (156, 113, 3, 2, 3, BVAR_ARCOLOGY),   // Key East Autobahn Overwatch Spire!
-        (108, 41,  3, 2, 3, BVAR_RELAY),      // Kestrel Fields Radar Tower (3F Sniper Nest!)
-        (98,  49,  2, 2, 2, BVAR_TENEMENT),
-        (116, 49,  2, 2, 2, BVAR_HANGAR),
+        (106, 111, 3, 2, 3, BVAR_ARCOLOGY),   // West-Bank Bravo 3F Bridgehead Spire (balances East-Bank Bravo!)
+        (105, 125, 3, 2, 3, BVAR_COMMERCIAL), // West-Bank South Bridge 3F Tower overlooking Main Crossing!
+        (94,  41,  3, 2, 3, BVAR_RELAY),      // Kestrel Fields Radar Tower (centered on Sector N!)
+        (86,  49,  2, 2, 2, BVAR_TENEMENT),
+        (104, 49,  2, 2, 2, BVAR_HANGAR),
         (78,  116, 3, 2, 3, BVAR_FACTORY),    // West-Bank Bridgehead Foundry (3F overwatch balancing Bravo!)
         (77,  132, 3, 2, 1, BVAR_HANGAR),     // Clean 3x2 1F Hangar (center 78,133!)
         (142, 188, 3, 2, 2, BVAR_HYDROPONIC), // Blackwood Hydro-Mill Center
@@ -2100,11 +2101,12 @@ fn build_fulda_sprawl(s: &mut SimState) {
         m.try_building_paved(bx, by, bw, bh, st, var, hp, pad);
     }
 
-    // 4. Urban-Planned Asymmetric Quarters & Compact Industrial Yards (natural grass yards, zero blank concrete!)
-    m.planned_city_district(134, 122, 24, 20, true, 101);  // East-Bank Bravo Metropolis
+    // 4. Urban-Planned Asymmetric Quarters & Compact Industrial Yards (balanced West-Bank & East-Bank Bravo!)
+    m.planned_city_district(135, 122, 20, 17, true, 101);  // East-Bank Bravo Metropolis
+    m.planned_city_district(102, 115, 9,  8,  true, 155);  // West-Bank Riverbend Bridgehead Quarter!
     m.planned_city_district(42, 136, 16, 14, false, 202);  // Blue West Alpha Town
     m.planned_city_district(204, 108, 17, 15, false, 303); // Red East Charlie Town
-    m.planned_city_district(112, 46, 12, 9, false, 404);   // Kestrel Fields Village
+    m.planned_city_district(98,  46, 13, 10, false, 404);  // Kestrel Fields Village (centered on Sector N!)
     m.planned_industrial_yard(76, 126, 14, 13, 505);       // West-Bank River Dockyards
     m.planned_industrial_yard(192, 132, 15, 12, 606);      // East Freight Railhead
     m.planned_industrial_yard(34, 196, 13, 10, 707);       // SW Foundry Works
@@ -2115,6 +2117,10 @@ fn build_fulda_sprawl(s: &mut SimState) {
     // 6. Terrain-Conforming Shaped Woodlands (ZERO circular blobs! Bound cleanly to highways & borders!)
     //    - SE Blackwood Timber Polygon hugging South Hwy & East flank!
     m.shaped_woodland_poly(&[(148, 166), (226, 158), (232, 232), (126, 232), (134, 198)], 78, 901);
+    //    - NW Kestrel Timber Belt (balances SE Blackwood Timber for North Sector cover!)
+    m.shaped_woodland_poly(&[(56, 10), (96, 10), (90, 36), (54, 34)], 76, 906);
+    //    - West-Central Screening Woodland (balances Bravo-SE Screening Woodland!)
+    m.shaped_woodland_poly(&[(54, 146), (82, 148), (78, 176), (50, 174)], 74, 907);
     //    - NE Reserve Timber Polygon hugging North Hwy & East map edge!
     m.shaped_woodland_poly(&[(186, 10), (234, 10), (234, 72), (180, 68), (168, 40)], 76, 902);
     //    - Upper River Bend Woodland hugging curved east riverbank!
@@ -2137,14 +2143,12 @@ fn build_fulda_sprawl(s: &mut SimState) {
     m.copse_cluster(84, 160, 6, 5, 1913);
     m.copse_cluster(172, 92, 5, 5, 1914);
 
-    // 8. Roadside European Ribbon Villages + Tactical Walls & Ruins
+    // 8. Roadside European Ribbon Villages + Tactical Ruins (open West-Bank bridgehead!)
     m.ribbon_hamlet_along_spline(&splines[0], 0.14, 0.32, 15, 911);
     m.ribbon_hamlet_along_spline(&splines[0], 0.68, 0.86, 15, 922);
     m.ribbon_hamlet_along_spline(&splines[1], 0.18, 0.38, 16, 933);
     m.ribbon_hamlet_along_spline(&splines[2], 0.56, 0.80, 16, 944);
 
-    m.rect(111, 114, 1, 6, TERRAIN_WALL, 0);
-    m.rect(111, 126, 1, 6, TERRAIN_WALL, 0);
     for &(rx, ry, rw, rh) in &[(104, 110, 4, 3), (103, 131, 4, 3), (128, 178, 5, 3), (88, 60, 4, 3)] {
         m.rect(rx, ry, rw, rh, TERRAIN_RUIN, 0);
     }
@@ -2160,8 +2164,8 @@ fn build_fulda_sprawl(s: &mut SimState) {
 fn build_black_forest(s: &mut SimState) {
     let mut m = MapWriter::new(s);
 
-    // 1. Two Offset Woodland Lakes + Dark Stream Inlet & Outflow Creeks!
-    m.organic_lake(90, 72, 28, 22, 13);        // NW Dark Forest Lake
+    // 1. Two Offset Woodland Lakes (balanced size & center distance!) + Dark Stream Inlet & Outflow Creeks!
+    m.organic_lake(86, 70, 23, 18, 13);        // NW Dark Forest Lake
     m.organic_lake(154, 174, 24, 18, 37);      // SE Mill Pond Lake
     m.curved_river(0, 56, |y| (map1_north_inlet_x(y as f32).round() as i32, 2));
     m.curved_river(186, MAP_H as i32, |y| (map1_south_outflow_x(y as f32).round() as i32, 2));
@@ -2172,10 +2176,12 @@ fn build_black_forest(s: &mut SimState) {
     m.stamp_road_splines(&splines);
     m.stamp_urban_features(1);
 
-    // 3. Key Overwatch Timber Towers, Sawmills & Forest Crossroads Strongpoints!
-    let map1_overwatch: [(i32, i32, i32, i32, u8, u8); 8] = [
+    // 3. Key Overwatch Timber Towers, Sawmills & Forest Crossroads Strongpoints (balanced West/East Bravo!)
+    let map1_overwatch: [(i32, i32, i32, i32, u8, u8); 10] = [
         (37,  153, 3, 2, 3, BVAR_ARCOLOGY),   // Alpha West Sawmill Overwatch Tower
         (53,  152, 3, 2, 3, BVAR_COMMERCIAL), // Alpha East Boulevard Tower
+        (106, 114, 3, 2, 3, BVAR_RELAY),      // West-Bravo Darkwood Watchtower (balances East-Bravo!)
+        (108, 128, 3, 2, 2, BVAR_COMMERCIAL), // West-Bravo Crossroads Block
         (122, 108, 3, 2, 3, BVAR_RELAY),      // Darkwood Hub Central Forest Watchtower (3F!)
         (138, 106, 3, 2, 2, BVAR_COMMERCIAL), // Darkwood Square East Corner Block
         (186, 62,  3, 2, 3, BVAR_ARCOLOGY),   // Charlie Pine Outpost Square Tower
@@ -2188,10 +2194,10 @@ fn build_black_forest(s: &mut SimState) {
         m.try_building_paved(bx, by, bw, bh, st, var, 355, pad);
     }
 
-    // 4. Forest Crossroads Towns, Ranger Villages & Compact Sawmill Yards
+    // 4. Forest Crossroads Towns, Ranger Villages & Compact Sawmill Yards (centered Bravo!)
     m.planned_city_district(48, 164, 21, 18, true, 1101);  // Alpha West Sawmill Town
     m.planned_city_district(198, 76, 19, 16, true, 1202);  // Charlie Pine Outpost
-    m.planned_city_district(126, 120, 18, 15, true, 1303); // Bravo Darkwood Hub Village!
+    m.planned_city_district(116, 120, 18, 15, true, 1303); // Bravo Darkwood Hub Village (centered!)
     m.planned_industrial_yard(138, 38, 15, 9, 1404);       // North Timber Dam Yard
     m.planned_industrial_yard(106, 198, 15, 11, 1505);     // South Quarry Sawmill Yard
     m.planned_city_district(180, 136, 12, 10, false, 1606);// East Forest Clearing Hamlet
@@ -2204,7 +2210,7 @@ fn build_black_forest(s: &mut SimState) {
     //    Terrain-hugging timber expanses creating genuine WARNO heavy-forest stealth & CQB warfare!
     //    - Huge Western & Central-West Darkwood Ambush Timber (flanking Alpha -> Darkwood Hub!)
     m.shaped_woodland_poly(&[(6, 8), (94, 8), (82, 46), (56, 52), (6, 46)], 84, 1801);
-    m.shaped_woodland_poly(&[(6, 98), (108, 96), (92, 148), (64, 138), (6, 136)], 82, 1802);
+    m.shaped_woodland_poly(&[(6, 98), (98, 98), (88, 146), (64, 138), (6, 136)], 82, 1802);
     //    - Giant Northern & North-East Deep Spruce Forest (flanking Timber Dam -> Charlie!)
     m.shaped_woodland_poly(&[(114, 8), (234, 8), (234, 52), (174, 54), (156, 36)], 84, 1803);
     //    - Huge Central-East & South-East Black Pine Sanctuary (massive stealth infantry corridor!)
@@ -2231,8 +2237,6 @@ fn build_black_forest(s: &mut SimState) {
     m.ribbon_hamlet_along_spline(&splines[0], 0.58, 0.78, 16, 1812);
     m.ribbon_hamlet_along_spline(&splines[2], 0.18, 0.42, 16, 1813);
 
-    m.rect(112, 114, 1, 6, TERRAIN_WALL, 0);
-    m.rect(139, 120, 1, 6, TERRAIN_WALL, 0);
     for &(rx, ry, rw, rh) in &[(118, 104, 4, 3), (140, 125, 4, 3), (104, 178, 4, 3), (144, 52, 4, 3)] {
         m.rect(rx, ry, rw, rh, TERRAIN_RUIN, 0);
     }
@@ -2270,13 +2274,15 @@ fn build_blackout_airfield(s: &mut SimState) {
     m.stamp_urban_features(2);
 
     // 4. Staggered Airbase Hangars, Control Tower, Radar Arrays & Fuel Tank Farm (all clear of runways!)
-    let base_bldgs: [(i32, i32, i32, i32, u8, u8); 16] = [
+    let base_bldgs: [(i32, i32, i32, i32, u8, u8); 18] = [
         (114, 88,  3, 2, 3, BVAR_RELAY),    // Main Airfield Control Tower Spire overlooking X-runway!
         (82,  76,  4, 2, 1, BVAR_HANGAR),   // NW Armored Fighter Hangars
         (94,  82,  4, 2, 1, BVAR_HANGAR),
         (106, 88,  4, 2, 1, BVAR_HANGAR),
         (78,  118, 4, 2, 1, BVAR_HANGAR),   // South Apron Heavy Transport Hangars
         (98,  126, 4, 2, 1, BVAR_HANGAR),
+        (142, 126, 4, 2, 1, BVAR_HANGAR),   // East-South Alert Hangar (balances West Apron!)
+        (152, 96,  4, 2, 1, BVAR_HANGAR),   // East-North Alert Hangar (balances NW Apron!)
         (146, 106, 4, 2, 1, BVAR_HANGAR),   // East Alert Hangars
         (158, 114, 4, 2, 1, BVAR_HANGAR),
         (96,  48,  3, 2, 2, BVAR_FACTORY),  // West-North Timber Depot Warehouse (balances Sector N for Blue!)
@@ -2310,8 +2316,8 @@ fn build_blackout_airfield(s: &mut SimState) {
     m.shaped_woodland_poly(&[(154, 8), (234, 8), (234, 104), (176, 102), (160, 74)], 80, 2701);
     //    - NW Perimeter Spruce Belt hugging north edge!
     m.shaped_woodland_poly(&[(54, 8), (124, 8), (118, 34), (58, 36)], 76, 2702);
-    //    - SE Canyon Rim Forest hugging south-east edge!
-    m.shaped_woodland_poly(&[(186, 196), (234, 194), (234, 234), (176, 234)], 78, 2703);
+    //    - SE Canyon Rim Forest hugging south-east edge (keeps Red's South Rim Hwy corridor clear!)
+    m.shaped_woodland_poly(&[(198, 202), (234, 200), (234, 234), (190, 234)], 78, 2703);
     //    - South-East Runway Fringe Woods (screening Boneyard approach!)
     m.shaped_woodland_poly(&[(152, 152), (180, 150), (176, 172), (146, 168)], 72, 2704);
 

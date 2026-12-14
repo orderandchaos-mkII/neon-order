@@ -21,10 +21,10 @@ use crate::engine::factions::{
 };
 use crate::engine::types::*;
 
-/// Number of curated official Regiments built into every Launch Faction (`12` x 3 = `36` total at Gen 4!).
-/// Forged across 4 evolutionary batches of 3 Regiments/faction (`3 -> 6 -> 9 -> 12`), where each new batch
-/// of 3 is empirically designed with bespoke Combined-Arms Terrain Platoons to counter the reigning meta!
-pub const OFFICIAL_REGIMENTS_PER_FACTION: usize = 12;
+/// Number of curated official Regiments built into every Launch Faction (`18` x 3 = `54` total across Gen 1–8!).
+/// Forged across 4 evolutionary batches (`3 -> 6 -> 9 -> 12`) plus 4 counter-meta waves (Gen 5–8 -> `18`/faction),
+/// each built with bespoke Combined-Arms Terrain Platoons engineered to counter the reigning meta!
+pub const OFFICIAL_REGIMENTS_PER_FACTION: usize = 18;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PlatoonDef {
@@ -630,7 +630,7 @@ impl ArmyDeck {
         deck
     }
 
-    /// Evolutionary Official Combined-Arms Regiments per Launch Faction (4 batches of 3 -> 12/faction = 36 total!).
+    /// Evolutionary Official Combined-Arms Regiments per Launch Faction (Gen 1–8 -> 18/faction = 54 total!).
     /// - Batch 1 (Gen 1, indices `0..=2`): Foundational Combined-Arms Terrain Doctrines
     /// - Batch 2 (Gen 2, indices `3..=5`): Empirically forged to counter the strongest Gen 1 Meta!
     /// - Batch 3 (Gen 3, indices `6..=8`): Empirically forged to counter the strongest Gen 2 Meta!
@@ -974,6 +974,145 @@ impl ArmyDeck {
                         (104, 1, NO_TRANSPORT, 6), (106, 1, NO_TRANSPORT, 6), (30, 1, NO_TRANSPORT, 6),
                     ],
                 ));
+                // === GEN 5–8 META-BREAKERS (Forged Across 8 Counter-Meta Generations & 5,832-Game Round Robin!) ===
+                // GEN 5 #13: KESTREL PHANTOM-RAID (49/50 AP | FLANK-RAID Vet-2 Armor + 2x Jaegers/APC + Argus + Peregrine SEAD + 2x Optical SAM | 11 CVs)
+                list.push(Self::build_regiment_with_platoons(
+                    "KESTREL PHANTOM-RAID",
+                    FACTION_AEGIS,
+                    &[
+                        ("VET-2 PALADIN FIST", FORM_WEDGE),
+                        ("2X JAEGER SMOKE", FORM_LINE),
+                        ("ARGUS SPECTER NET", FORM_SPREAD),
+                        ("DUAL OPTICAL WALL", FORM_LINE),
+                        ("LANCER PHASE CAV", FORM_WEDGE),
+                        ("SMOKE & MORTAR HQ", FORM_SPREAD),
+                        ("FLANK-RAID AIR WING", FORM_WEDGE),
+                    ],
+                    &[
+                        (11, 1, NO_TRANSPORT, 0), (19, 2, NO_TRANSPORT, 0), (101, 2, NO_TRANSPORT, 0), (22, 2, NO_TRANSPORT, 0), (27, 1, NO_TRANSPORT, 0), (99, 1, NO_TRANSPORT, 0),
+                        (95, 2, 6, 1), (94, 1, 10, 1), (94, 1, 10, 1),
+                        (17, 0, NO_TRANSPORT, 2), (18, 2, NO_TRANSPORT, 2), (96, 1, NO_TRANSPORT, 2),
+                        (14, 1, NO_TRANSPORT, 3), (5, 1, NO_TRANSPORT, 3), (28, 1, NO_TRANSPORT, 3), (28, 1, NO_TRANSPORT, 3),
+                        (92, 0, NO_TRANSPORT, 4), (20, 2, NO_TRANSPORT, 4), (1, 1, NO_TRANSPORT, 4), (2, 2, NO_TRANSPORT, 4),
+                        (12, 0, NO_TRANSPORT, 5), (23, 1, NO_TRANSPORT, 5), (25, 1, NO_TRANSPORT, 5),
+                        (4, 0, NO_TRANSPORT, 6), (100, 0, NO_TRANSPORT, 6), (104, 1, NO_TRANSPORT, 6), (30, 1, NO_TRANSPORT, 6), (105, 0, NO_TRANSPORT, 6), (106, 0, NO_TRANSPORT, 6),
+                    ],
+                ));
+                // GEN 6 #14: CRAWLER RECON-APEX (49/50 AP | COUNTER-TECH 2x AEGIS Crawler-Mech + 2x Unmounted Forward Jaegers + Argus + Full Kestrel Wing | 11 CVs)
+                list.push(Self::build_regiment_with_platoons(
+                    "CRAWLER RECON-APEX",
+                    FACTION_AEGIS,
+                    &[
+                        ("PALADIN DRAGOON FIST", FORM_WEDGE),
+                        ("2X CRAWLER WOODS", FORM_LINE),
+                        ("2X FWD JAEGER GSR", FORM_SPREAD),
+                        ("JAVELIN RIDGE OVW", FORM_LINE),
+                        ("JUSTICAR PHASE CAV", FORM_WEDGE),
+                        ("SMOKE & MORTAR HQ", FORM_SPREAD),
+                        ("KESTREL AIR WING", FORM_WEDGE),
+                    ],
+                    &[
+                        (11, 1, NO_TRANSPORT, 0), (19, 1, NO_TRANSPORT, 0), (27, 1, NO_TRANSPORT, 0), (99, 1, NO_TRANSPORT, 0),
+                        (95, 1, 6, 1), (102, 1, NO_TRANSPORT, 1), (102, 1, NO_TRANSPORT, 1),
+                        (94, 1, NO_TRANSPORT, 2), (94, 1, NO_TRANSPORT, 2), (17, 0, NO_TRANSPORT, 2), (18, 2, NO_TRANSPORT, 2), (96, 1, NO_TRANSPORT, 2),
+                        (22, 1, NO_TRANSPORT, 3), (14, 1, NO_TRANSPORT, 3), (5, 1, NO_TRANSPORT, 3), (28, 1, NO_TRANSPORT, 3),
+                        (92, 0, NO_TRANSPORT, 4), (20, 1, NO_TRANSPORT, 4), (1, 1, NO_TRANSPORT, 4), (2, 2, NO_TRANSPORT, 4),
+                        (12, 0, NO_TRANSPORT, 5), (23, 0, NO_TRANSPORT, 5), (25, 0, NO_TRANSPORT, 5),
+                        (4, 1, NO_TRANSPORT, 6), (100, 1, NO_TRANSPORT, 6), (104, 1, NO_TRANSPORT, 6), (29, 1, NO_TRANSPORT, 6), (105, 1, NO_TRANSPORT, 6), (106, 1, NO_TRANSPORT, 6),
+                    ],
+                ));
+                // GEN 6 #15: CRAWLER SEAD-RAID (49/50 AP | FLANK-RAID Vet-2 Crawler/Paladin + Pacifier Thermobaric/Smoke-APC + Unmounted Jaegers + SEAD + 2x Optical | 11 CVs)
+                list.push(Self::build_regiment_with_platoons(
+                    "CRAWLER SEAD-RAID",
+                    FACTION_AEGIS,
+                    &[
+                        ("VET-2 PALADIN FIST", FORM_WEDGE),
+                        ("CRAWLER PACIFIER", FORM_LINE),
+                        ("FWD JAEGER GSR NET", FORM_SPREAD),
+                        ("DUAL OPTICAL WALL", FORM_LINE),
+                        ("JUSTICAR PHASE CAV", FORM_WEDGE),
+                        ("SMOKE & MORTAR HQ", FORM_SPREAD),
+                        ("SEAD FLANK WING", FORM_WEDGE),
+                    ],
+                    &[
+                        (11, 1, NO_TRANSPORT, 0), (19, 2, NO_TRANSPORT, 0), (22, 2, NO_TRANSPORT, 0), (102, 2, NO_TRANSPORT, 0), (27, 1, NO_TRANSPORT, 0), (99, 1, NO_TRANSPORT, 0),
+                        (95, 2, 6, 1), (16, 1, 10, 1),
+                        (94, 1, NO_TRANSPORT, 2), (17, 0, NO_TRANSPORT, 2), (18, 2, NO_TRANSPORT, 2), (96, 1, NO_TRANSPORT, 2),
+                        (14, 1, NO_TRANSPORT, 3), (5, 1, NO_TRANSPORT, 3), (28, 1, NO_TRANSPORT, 3), (28, 1, NO_TRANSPORT, 3),
+                        (92, 0, NO_TRANSPORT, 4), (20, 2, NO_TRANSPORT, 4), (1, 1, NO_TRANSPORT, 4), (2, 2, NO_TRANSPORT, 4),
+                        (12, 0, NO_TRANSPORT, 5), (23, 1, NO_TRANSPORT, 5), (25, 1, NO_TRANSPORT, 5),
+                        (4, 0, NO_TRANSPORT, 6), (100, 0, NO_TRANSPORT, 6), (104, 1, NO_TRANSPORT, 6), (30, 1, NO_TRANSPORT, 6), (105, 0, NO_TRANSPORT, 6), (106, 0, NO_TRANSPORT, 6),
+                    ],
+                ));
+                // GEN 7 #16: VANGUARD IRON-KESTREL (49/50 AP | COUNTER-TECH Vanguard Strider [16 ERA AMP] + Paladin + Centurion-II + 2x Optical SAM + Unmounted Jaegers | 11 CVs)
+                list.push(Self::build_regiment_with_platoons(
+                    "VANGUARD IRON-KESTREL",
+                    FACTION_AEGIS,
+                    &[
+                        ("PALADIN STRIDER FIST", FORM_WEDGE),
+                        ("GRENADIER URBAN COY", FORM_LINE),
+                        ("FWD JAEGER GSR NET", FORM_SPREAD),
+                        ("JAVELIN 2X OPT-SAM", FORM_LINE),
+                        ("JUSTICAR PHASE CAV", FORM_WEDGE),
+                        ("SMOKE & MORTAR HQ", FORM_SPREAD),
+                        ("KESTREL AIR WING", FORM_WEDGE),
+                    ],
+                    &[
+                        (11, 1, NO_TRANSPORT, 0), (19, 1, NO_TRANSPORT, 0), (101, 1, NO_TRANSPORT, 0), (7, 1, NO_TRANSPORT, 0), (27, 1, NO_TRANSPORT, 0), (99, 1, NO_TRANSPORT, 0),
+                        (95, 1, 6, 1),
+                        (94, 1, NO_TRANSPORT, 2), (17, 0, NO_TRANSPORT, 2), (18, 2, NO_TRANSPORT, 2), (96, 1, NO_TRANSPORT, 2),
+                        (22, 1, NO_TRANSPORT, 3), (14, 1, NO_TRANSPORT, 3), (5, 1, NO_TRANSPORT, 3), (28, 1, NO_TRANSPORT, 3), (28, 1, NO_TRANSPORT, 3),
+                        (92, 0, NO_TRANSPORT, 4), (20, 1, NO_TRANSPORT, 4), (1, 1, NO_TRANSPORT, 4), (2, 2, NO_TRANSPORT, 4),
+                        (12, 0, NO_TRANSPORT, 5), (23, 0, NO_TRANSPORT, 5), (25, 0, NO_TRANSPORT, 5),
+                        (4, 1, NO_TRANSPORT, 6), (100, 1, NO_TRANSPORT, 6), (104, 1, NO_TRANSPORT, 6), (29, 1, NO_TRANSPORT, 6), (105, 1, NO_TRANSPORT, 6), (106, 1, NO_TRANSPORT, 6),
+                    ],
+                ));
+                // GEN 8 #17: JUSTICAR PHANTOM-SLAYER (49/50 AP | FLANK-RAID 100% Forward-Deploy CVs [2x Justicar] + 2x Falcon CAP + 2x Argus GSR + 2x Optical SAM + Pacifier/APC | 11 CVs)
+                list.push(Self::build_regiment_with_platoons(
+                    "JUSTICAR PHANTOM-SLAYER",
+                    FACTION_AEGIS,
+                    &[
+                        ("VET-2 STRIDER FIST", FORM_WEDGE),
+                        ("PACIFIER URBAN COY", FORM_LINE),
+                        ("2X ARGUS SPECTER", FORM_SPREAD),
+                        ("ATGM & 2X OPT-SAM", FORM_LINE),
+                        ("2X JUSTICAR PHASE", FORM_WEDGE),
+                        ("SMOKE & MORTAR HQ", FORM_SPREAD),
+                        ("2X FALCON FLANK", FORM_WEDGE),
+                    ],
+                    &[
+                        (92, 0, NO_TRANSPORT, 0), (19, 2, NO_TRANSPORT, 0), (7, 2, NO_TRANSPORT, 0), (22, 2, NO_TRANSPORT, 0), (27, 1, NO_TRANSPORT, 0), (99, 1, NO_TRANSPORT, 0),
+                        (95, 1, 6, 1), (16, 1, 10, 1),
+                        (94, 2, NO_TRANSPORT, 2), (17, 0, NO_TRANSPORT, 2), (17, 1, NO_TRANSPORT, 2), (18, 2, NO_TRANSPORT, 2), (96, 1, NO_TRANSPORT, 2),
+                        (14, 1, NO_TRANSPORT, 3), (5, 1, NO_TRANSPORT, 3), (28, 1, NO_TRANSPORT, 3), (28, 1, NO_TRANSPORT, 3),
+                        (92, 1, NO_TRANSPORT, 4), (20, 2, NO_TRANSPORT, 4), (1, 1, NO_TRANSPORT, 4), (2, 2, NO_TRANSPORT, 4),
+                        (12, 0, NO_TRANSPORT, 5), (23, 1, NO_TRANSPORT, 5), (25, 1, NO_TRANSPORT, 5),
+                        (100, 0, NO_TRANSPORT, 6), (104, 1, NO_TRANSPORT, 6), (29, 1, NO_TRANSPORT, 6), (106, 0, NO_TRANSPORT, 6), (106, 1, NO_TRANSPORT, 6),
+                    ],
+                ));
+                // GEN 8 #18: JUSTICAR SKY-BREAKER (49/50 AP | COUNTER-TECH 2x Justicar Recon-CV + 2x Falcon CAP + 2x Argus GSR + 2x Javelin KE-22 + 2x Optical SAM | 11 CVs)
+                list.push(Self::build_regiment_with_platoons(
+                    "JUSTICAR SKY-BREAKER",
+                    FACTION_AEGIS,
+                    &[
+                        ("PALADIN STRIDER FIST", FORM_WEDGE),
+                        ("PACIFIER URBAN COY", FORM_LINE),
+                        ("2X ARGUS FWD JAEGER", FORM_SPREAD),
+                        ("2X JAVELIN 2X OPT", FORM_LINE),
+                        ("2X JUSTICAR LANCER", FORM_WEDGE),
+                        ("SMOKE & MORTAR HQ", FORM_SPREAD),
+                        ("2X FALCON VALK WING", FORM_WEDGE),
+                    ],
+                    &[
+                        (92, 0, NO_TRANSPORT, 0), (19, 1, NO_TRANSPORT, 0), (7, 1, NO_TRANSPORT, 0), (27, 1, NO_TRANSPORT, 0), (99, 1, NO_TRANSPORT, 0),
+                        (95, 1, 6, 1), (16, 1, 10, 1),
+                        (94, 1, NO_TRANSPORT, 2), (17, 0, NO_TRANSPORT, 2), (17, 1, NO_TRANSPORT, 2), (96, 1, NO_TRANSPORT, 2),
+                        (22, 1, NO_TRANSPORT, 3), (22, 1, NO_TRANSPORT, 3), (14, 1, NO_TRANSPORT, 3), (5, 1, NO_TRANSPORT, 3), (28, 1, NO_TRANSPORT, 3), (28, 1, NO_TRANSPORT, 3),
+                        (92, 1, NO_TRANSPORT, 4), (20, 1, NO_TRANSPORT, 4), (2, 2, NO_TRANSPORT, 4),
+                        (12, 0, NO_TRANSPORT, 5), (23, 0, NO_TRANSPORT, 5), (25, 0, NO_TRANSPORT, 5),
+                        (4, 1, NO_TRANSPORT, 6), (100, 1, NO_TRANSPORT, 6), (104, 1, NO_TRANSPORT, 6), (29, 1, NO_TRANSPORT, 6), (106, 0, NO_TRANSPORT, 6), (106, 1, NO_TRANSPORT, 6),
+                    ],
+                ));
             }
             FACTION_FERRUM => {
                 // GEN 1 #2: 3RD MOLOCH SPEARHEAD (49/50 AP | SPEARHEAD Heavy ERA Highway Fist + Organic Flak/Salvage | 13 CVs)
@@ -1309,6 +1448,145 @@ impl ArmyDeck {
                         (45, 0, NO_TRANSPORT, 6), (118, 1, NO_TRANSPORT, 6), (120, 1, NO_TRANSPORT, 6), (119, 1, NO_TRANSPORT, 6),
                     ],
                 ));
+                // === GEN 5–8 META-BREAKERS (Forged Across 8 Counter-Meta Generations & 5,832-Game Round Robin!) ===
+                // GEN 5 #13: 3RD MOLOCH APEX-PURGE (50/50 AP | SPEARHEAD Foreman CV + 7/7 Armor + Exosuits/Boar + 2x VDV + Pion/TOS + Pike + Hornet | 13 CVs)
+                list.push(Self::build_regiment_with_platoons(
+                    "3RD MOLOCH APEX-PURGE",
+                    FACTION_FERRUM,
+                    &[
+                        ("MOLOCH HWY FIST", FORM_WEDGE),
+                        ("EXOSUIT BMPT URBAN", FORM_LINE),
+                        ("2X VDV HOUND WOODS", FORM_SPREAD),
+                        ("ANVIL SHTURM RIDGE", FORM_LINE),
+                        ("CAIMAN GOLIATH CAV", FORM_WEDGE),
+                        ("PION TOS BATTERY", FORM_SPREAD),
+                        ("PIKE HORNET SEAD", FORM_WEDGE),
+                    ],
+                    &[
+                        (32, 1, NO_TRANSPORT, 0), (50, 1, NO_TRANSPORT, 0), (49, 1, NO_TRANSPORT, 0), (58, 0, NO_TRANSPORT, 0), (118, 1, NO_TRANSPORT, 0), (34, 0, NO_TRANSPORT, 0),
+                        (31, 1, NO_TRANSPORT, 1), (112, 1, 42, 1), (37, 1, 43, 1), (40, 1, 43, 1), (116, 1, NO_TRANSPORT, 1), (52, 1, NO_TRANSPORT, 1),
+                        (109, 1, NO_TRANSPORT, 2), (109, 1, NO_TRANSPORT, 2), (48, 0, NO_TRANSPORT, 2), (39, 0, NO_TRANSPORT, 2), (111, 1, NO_TRANSPORT, 2),
+                        (53, 1, NO_TRANSPORT, 3), (115, 1, NO_TRANSPORT, 3),
+                        (114, 1, NO_TRANSPORT, 4), (51, 1, NO_TRANSPORT, 4),
+                        (107, 0, NO_TRANSPORT, 5), (54, 0, NO_TRANSPORT, 5), (117, 1, NO_TRANSPORT, 5), (57, 0, NO_TRANSPORT, 5),
+                        (45, 0, NO_TRANSPORT, 6), (59, 1, NO_TRANSPORT, 6), (121, 0, NO_TRANSPORT, 6), (120, 1, NO_TRANSPORT, 6),
+                    ],
+                ));
+                // GEN 5 #14: FOREMAN FLANK-HORNET (50/50 AP | FLANK-RAID Foreman CV + Vet-2 Elite Ground + 2x VDV + Spetsnaz + Caiman + 2x Vet-0 Hornet + Shark | 11 CVs)
+                list.push(Self::build_regiment_with_platoons(
+                    "FOREMAN FLANK-HORNET",
+                    FACTION_FERRUM,
+                    &[
+                        ("VET-2 MOLOCH FIST", FORM_WEDGE),
+                        ("FOREMAN EXOSUIT", FORM_LINE),
+                        ("2X VDV SPZ WOODS", FORM_SPREAD),
+                        ("CAIMAN AMPHIB CAV", FORM_LINE),
+                        ("2X HORNET SHARK", FORM_WEDGE),
+                        ("TOS 2X-SLEDGE HQ", FORM_SPREAD),
+                        ("PIKE OPTICAL IADS", FORM_WEDGE),
+                    ],
+                    &[
+                        (32, 1, NO_TRANSPORT, 0), (50, 2, NO_TRANSPORT, 0), (49, 2, NO_TRANSPORT, 0), (58, 1, NO_TRANSPORT, 0),
+                        (31, 2, NO_TRANSPORT, 1), (116, 2, NO_TRANSPORT, 1), (52, 2, NO_TRANSPORT, 1), (40, 2, 43, 1), (112, 2, 42, 1),
+                        (109, 2, NO_TRANSPORT, 2), (109, 2, NO_TRANSPORT, 2), (113, 2, NO_TRANSPORT, 2), (48, 1, NO_TRANSPORT, 2), (39, 1, NO_TRANSPORT, 2), (111, 2, NO_TRANSPORT, 2), (111, 2, NO_TRANSPORT, 2),
+                        (114, 0, NO_TRANSPORT, 3),
+                        (121, 0, NO_TRANSPORT, 4), (121, 0, NO_TRANSPORT, 4), (119, 1, NO_TRANSPORT, 4),
+                        (107, 0, NO_TRANSPORT, 5), (117, 1, NO_TRANSPORT, 5), (57, 1, NO_TRANSPORT, 5), (54, 1, NO_TRANSPORT, 5), (54, 1, NO_TRANSPORT, 5),
+                        (45, 0, NO_TRANSPORT, 6), (118, 2, NO_TRANSPORT, 6), (59, 1, NO_TRANSPORT, 6),
+                    ],
+                ));
+                // GEN 6 #15: CAIMAN THERMO-PURGE (49/50 AP | SPEARHEAD Foreman CV + 2x Caiman + 2x BMPT + 2x Kiln + Furnace/Mole + Kiln-AGS + 2x VDV + Pike + Hornet | 13 CVs)
+                list.push(Self::build_regiment_with_platoons(
+                    "CAIMAN THERMO-PURGE",
+                    FACTION_FERRUM,
+                    &[
+                        ("MOLOCH CRUSHER FIST", FORM_WEDGE),
+                        ("2X BMPT 2X KILN", FORM_LINE),
+                        ("2X VDV HOUND WOODS", FORM_SPREAD),
+                        ("SHTURM RIDGE OVW", FORM_LINE),
+                        ("2X CAIMAN MOTH CAV", FORM_WEDGE),
+                        ("PION TOS BATTERY", FORM_SPREAD),
+                        ("PIKE HORNET SEAD", FORM_WEDGE),
+                    ],
+                    &[
+                        (32, 1, NO_TRANSPORT, 0), (50, 1, NO_TRANSPORT, 0), (49, 1, NO_TRANSPORT, 0), (58, 0, NO_TRANSPORT, 0), (118, 1, NO_TRANSPORT, 0),
+                        (31, 1, NO_TRANSPORT, 1), (40, 1, 43, 1), (38, 1, 44, 1), (110, 1, 42, 1), (116, 1, NO_TRANSPORT, 1), (116, 1, NO_TRANSPORT, 1), (52, 1, NO_TRANSPORT, 1), (52, 1, NO_TRANSPORT, 1),
+                        (109, 1, NO_TRANSPORT, 2), (109, 1, NO_TRANSPORT, 2), (48, 0, NO_TRANSPORT, 2), (111, 1, NO_TRANSPORT, 2),
+                        (115, 1, NO_TRANSPORT, 3),
+                        (114, 0, NO_TRANSPORT, 4), (114, 1, NO_TRANSPORT, 4), (45, 0, NO_TRANSPORT, 4),
+                        (107, 0, NO_TRANSPORT, 5), (54, 0, NO_TRANSPORT, 5), (117, 1, NO_TRANSPORT, 5), (57, 0, NO_TRANSPORT, 5),
+                        (59, 1, NO_TRANSPORT, 6), (121, 0, NO_TRANSPORT, 6), (120, 1, NO_TRANSPORT, 6),
+                    ],
+                ));
+                // GEN 6 #16: FOREMAN CAIMAN-SLAYER (50/50 AP | FLANK-RAID Foreman CV + 2x Caiman [9x DEPLOY_RECON] + Kiln-AGS + 2x VDV + 2x Hornet + SEAD-Rook + Pike | 11 CVs)
+                list.push(Self::build_regiment_with_platoons(
+                    "FOREMAN CAIMAN-SLAYER",
+                    FACTION_FERRUM,
+                    &[
+                        ("VET-2 MOLOCH FIST", FORM_WEDGE),
+                        ("FOREMAN EXOSUIT AGS", FORM_LINE),
+                        ("2X VDV HOUND WOODS", FORM_SPREAD),
+                        ("2X CAIMAN AMPHIB", FORM_LINE),
+                        ("2X HORNET SEAD WING", FORM_WEDGE),
+                        ("TOS 2X-SLEDGE HQ", FORM_SPREAD),
+                        ("PIKE OPTICAL IADS", FORM_WEDGE),
+                    ],
+                    &[
+                        (32, 1, NO_TRANSPORT, 0), (50, 2, NO_TRANSPORT, 0), (49, 2, NO_TRANSPORT, 0), (58, 1, NO_TRANSPORT, 0),
+                        (31, 2, NO_TRANSPORT, 1), (116, 2, NO_TRANSPORT, 1), (52, 2, NO_TRANSPORT, 1), (40, 2, 43, 1), (110, 1, 42, 1), (112, 2, 42, 1),
+                        (109, 2, NO_TRANSPORT, 2), (109, 2, NO_TRANSPORT, 2), (48, 1, NO_TRANSPORT, 2), (111, 2, NO_TRANSPORT, 2), (111, 2, NO_TRANSPORT, 2),
+                        (114, 0, NO_TRANSPORT, 3), (114, 1, NO_TRANSPORT, 3),
+                        (121, 0, NO_TRANSPORT, 4), (121, 0, NO_TRANSPORT, 4), (120, 1, NO_TRANSPORT, 4),
+                        (107, 0, NO_TRANSPORT, 5), (117, 1, NO_TRANSPORT, 5), (57, 1, NO_TRANSPORT, 5), (54, 1, NO_TRANSPORT, 5), (54, 1, NO_TRANSPORT, 5),
+                        (45, 0, NO_TRANSPORT, 6), (118, 2, NO_TRANSPORT, 6), (59, 1, NO_TRANSPORT, 6),
+                    ],
+                ));
+                // GEN 7 #17: FOREMAN SHARK-HUNTER (50/50 AP | FLANK-RAID Foreman CV + 2x Caiman + Anvil KE-21 + Hammer AT + Scorpion-50 Shark + Hornet + SEAD-Rook | 11 CVs)
+                list.push(Self::build_regiment_with_platoons(
+                    "FOREMAN SHARK-HUNTER",
+                    FACTION_FERRUM,
+                    &[
+                        ("VET-2 MOLOCH FIST", FORM_WEDGE),
+                        ("FOREMAN EXOSUIT AGS", FORM_LINE),
+                        ("2X VDV HAMMER WOODS", FORM_SPREAD),
+                        ("2X CAIMAN ANVIL", FORM_LINE),
+                        ("SHARK HORNET SEAD", FORM_WEDGE),
+                        ("TOS 2X-SLEDGE HQ", FORM_SPREAD),
+                        ("PIKE OPTICAL IADS", FORM_WEDGE),
+                    ],
+                    &[
+                        (32, 1, NO_TRANSPORT, 0), (50, 2, NO_TRANSPORT, 0), (49, 2, NO_TRANSPORT, 0), (58, 1, NO_TRANSPORT, 0),
+                        (31, 2, NO_TRANSPORT, 1), (116, 2, NO_TRANSPORT, 1), (40, 2, 43, 1), (110, 1, 42, 1),
+                        (109, 2, NO_TRANSPORT, 2), (109, 2, NO_TRANSPORT, 2), (48, 1, NO_TRANSPORT, 2), (39, 1, NO_TRANSPORT, 2), (111, 2, NO_TRANSPORT, 2), (111, 2, NO_TRANSPORT, 2),
+                        (53, 2, NO_TRANSPORT, 3), (114, 0, NO_TRANSPORT, 3), (114, 1, NO_TRANSPORT, 3),
+                        (121, 0, NO_TRANSPORT, 4), (119, 1, NO_TRANSPORT, 4), (120, 1, NO_TRANSPORT, 4),
+                        (107, 0, NO_TRANSPORT, 5), (117, 1, NO_TRANSPORT, 5), (57, 1, NO_TRANSPORT, 5), (54, 1, NO_TRANSPORT, 5), (54, 1, NO_TRANSPORT, 5),
+                        (45, 0, NO_TRANSPORT, 6), (118, 2, NO_TRANSPORT, 6), (59, 1, NO_TRANSPORT, 6),
+                    ],
+                ));
+                // GEN 8 #18: CAIMAN SKY-IRON PURGE (49/50 AP | BLITZ 100% SEAD-Immune [2x Arrow-10 + Shredder + 2x Sting] + Anvil KE-21 + Shturm + 2x Caiman + Shark + Hornet | 13 CVs)
+                list.push(Self::build_regiment_with_platoons(
+                    "CAIMAN SKY-IRON PURGE",
+                    FACTION_FERRUM,
+                    &[
+                        ("MOLOCH CRUSHER FIST", FORM_WEDGE),
+                        ("FOREMAN BMPT KILN", FORM_LINE),
+                        ("2X VDV 2X STING", FORM_SPREAD),
+                        ("ANVIL SHTURM OVW", FORM_LINE),
+                        ("2X CAIMAN MOTH CAV", FORM_WEDGE),
+                        ("PION TOS BATTERY", FORM_SPREAD),
+                        ("OPTICAL SHARK WING", FORM_WEDGE),
+                    ],
+                    &[
+                        (32, 1, NO_TRANSPORT, 0), (50, 1, NO_TRANSPORT, 0), (49, 0, NO_TRANSPORT, 0), (58, 0, NO_TRANSPORT, 0), (118, 1, NO_TRANSPORT, 0),
+                        (31, 1, NO_TRANSPORT, 1), (40, 1, 43, 1), (38, 1, 44, 1), (110, 1, 42, 1), (116, 1, NO_TRANSPORT, 1), (52, 1, NO_TRANSPORT, 1),
+                        (109, 1, NO_TRANSPORT, 2), (109, 1, NO_TRANSPORT, 2), (48, 0, NO_TRANSPORT, 2), (111, 1, NO_TRANSPORT, 2), (111, 1, NO_TRANSPORT, 2),
+                        (53, 0, NO_TRANSPORT, 3), (115, 1, NO_TRANSPORT, 3),
+                        (114, 0, NO_TRANSPORT, 4), (114, 1, NO_TRANSPORT, 4), (45, 0, NO_TRANSPORT, 4),
+                        (107, 0, NO_TRANSPORT, 5), (54, 0, NO_TRANSPORT, 5), (117, 1, NO_TRANSPORT, 5), (57, 0, NO_TRANSPORT, 5),
+                        (118, 1, NO_TRANSPORT, 6), (121, 0, NO_TRANSPORT, 6), (119, 1, NO_TRANSPORT, 6),
+                    ],
+                ));
             }
             _ => {
                 // GEN 1 #2: 1ST GORGON SPEARHEAD (48/50 AP | SPEARHEAD Obsidian Heavy Armor + Chitin Carapace | 13 CVs)
@@ -1642,6 +1920,145 @@ impl ArmyDeck {
                         (123, 0, NO_TRANSPORT, 5), (133, 0, NO_TRANSPORT, 5), (83, 0, NO_TRANSPORT, 5), (84, 0, NO_TRANSPORT, 5), (75, 1, NO_TRANSPORT, 5),
                         // [7] Zero-Feed IADS + SEAD/CAP: Medusa SAM + Harbinger SEAD + Raven CAP
                         (134, 1, NO_TRANSPORT, 6), (91, 1, NO_TRANSPORT, 6), (135, 1, NO_TRANSPORT, 6),
+                    ],
+                ));
+                // === GEN 5–8 META-BREAKERS (Forged Across 8 Counter-Meta Generations & 5,832-Game Round Robin!) ===
+                // GEN 5 #13: WIDOW SOVEREIGN-APEX (49/50 AP | BROAD-FRONT/FLANK-RAID Veil/Fang + 2x Chitin/Carapace + Razor/Fang + 2x Nightjar + Nightmare EW | 13 CVs)
+                list.push(Self::build_regiment_with_platoons(
+                    "WIDOW SOVEREIGN-APEX",
+                    FACTION_CHIMERA,
+                    &[
+                        ("GORGON AMBUSH FIST", FORM_WEDGE),
+                        ("2X CARAPACE VEIL", FORM_LINE),
+                        ("WIDOW WOODS KILLBOX", FORM_SPREAD),
+                        ("STALKER RIDGE BOX", FORM_LINE),
+                        ("HYDRA PHASE FLANK", FORM_WEDGE),
+                        ("REAPER CB FIREBASE", FORM_SPREAD),
+                        ("APEX AIR & SAM", FORM_WEDGE),
+                    ],
+                    &[
+                        (63, 1, NO_TRANSPORT, 0), (131, 1, NO_TRANSPORT, 0), (87, 1, NO_TRANSPORT, 0),
+                        (122, 1, 73, 1), (124, 1, 128, 1), (124, 1, 128, 1), (88, 1, NO_TRANSPORT, 1),
+                        (66, 1, 73, 2), (76, 2, NO_TRANSPORT, 2), (77, 1, NO_TRANSPORT, 2), (126, 1, 73, 2), (127, 1, NO_TRANSPORT, 2), (86, 1, NO_TRANSPORT, 2),
+                        (79, 1, NO_TRANSPORT, 3), (70, 1, 73, 3), (78, 2, NO_TRANSPORT, 3),
+                        (132, 1, NO_TRANSPORT, 4), (129, 1, NO_TRANSPORT, 4), (68, 2, NO_TRANSPORT, 4), (71, 1, NO_TRANSPORT, 4),
+                        (64, 0, NO_TRANSPORT, 5), (83, 0, NO_TRANSPORT, 5), (133, 0, NO_TRANSPORT, 5),
+                        (75, 1, NO_TRANSPORT, 6), (130, 1, NO_TRANSPORT, 6), (134, 1, NO_TRANSPORT, 6), (89, 1, NO_TRANSPORT, 6), (89, 2, NO_TRANSPORT, 6), (135, 1, NO_TRANSPORT, 6), (91, 1, NO_TRANSPORT, 6),
+                    ],
+                ));
+                // GEN 5 #14: WIDOW CARAPACE-FANG II (49/50 AP | BROAD-FRONT/FLANK-RAID Veil/Fang + 2x Chitin/Carapace + Viper Neuro-Toxin/Fang + 2x Nightjar | 13 CVs)
+                list.push(Self::build_regiment_with_platoons(
+                    "WIDOW CARAPACE-FANG II",
+                    FACTION_CHIMERA,
+                    &[
+                        ("GORGON AMBUSH FIST", FORM_WEDGE),
+                        ("2X CARAPACE FANG", FORM_LINE),
+                        ("WIDOW FANG WOODS", FORM_SPREAD),
+                        ("STALKER RIDGE BOX", FORM_LINE),
+                        ("HYDRA PHASE FLANK", FORM_WEDGE),
+                        ("REAPER CB FIREBASE", FORM_SPREAD),
+                        ("APEX AIR & SAM", FORM_WEDGE),
+                    ],
+                    &[
+                        (63, 1, NO_TRANSPORT, 0), (131, 1, NO_TRANSPORT, 0), (87, 1, NO_TRANSPORT, 0),
+                        (122, 1, 73, 1), (124, 1, 128, 1), (124, 1, 128, 1), (69, 1, 73, 1), (88, 1, NO_TRANSPORT, 1),
+                        (66, 1, 73, 2), (76, 2, NO_TRANSPORT, 2), (77, 1, NO_TRANSPORT, 2), (126, 1, 73, 2), (127, 1, NO_TRANSPORT, 2), (86, 1, NO_TRANSPORT, 2),
+                        (79, 1, NO_TRANSPORT, 3), (78, 2, NO_TRANSPORT, 3),
+                        (132, 1, NO_TRANSPORT, 4), (129, 1, NO_TRANSPORT, 4), (68, 2, NO_TRANSPORT, 4), (71, 1, NO_TRANSPORT, 4),
+                        (64, 0, NO_TRANSPORT, 5), (83, 0, NO_TRANSPORT, 5), (133, 0, NO_TRANSPORT, 5),
+                        (75, 1, NO_TRANSPORT, 6), (130, 1, NO_TRANSPORT, 6), (134, 1, NO_TRANSPORT, 6), (89, 1, NO_TRANSPORT, 6), (89, 2, NO_TRANSPORT, 6), (135, 1, NO_TRANSPORT, 6), (91, 1, NO_TRANSPORT, 6),
+                    ],
+                ));
+                // GEN 6 #15: SOVEREIGN STALKER-TOXIN (49/50 AP | BROAD-FRONT/FLANK-RAID 2x Stalker KE-23 [DEPLOY_RECON] + Viper/Fang + Razor/Fang + Serpent Toxin-VTL | 13 CVs)
+                list.push(Self::build_regiment_with_platoons(
+                    "SOVEREIGN STALKER-TOXIN",
+                    FACTION_CHIMERA,
+                    &[
+                        ("GORGON AMBUSH FIST", FORM_WEDGE),
+                        ("VEIL VIPER CARAPACE", FORM_LINE),
+                        ("WIDOW WOODS KILLBOX", FORM_SPREAD),
+                        ("2X STALKER RAZOR", FORM_LINE),
+                        ("LYNX PHASE FLANK", FORM_WEDGE),
+                        ("REAPER CB FIREBASE", FORM_SPREAD),
+                        ("SERPENT TOXIN WING", FORM_WEDGE),
+                    ],
+                    &[
+                        (63, 1, NO_TRANSPORT, 0), (131, 1, NO_TRANSPORT, 0), (87, 1, NO_TRANSPORT, 0),
+                        (122, 1, 73, 1), (124, 1, 128, 1), (124, 1, 128, 1), (69, 1, 73, 1), (88, 1, NO_TRANSPORT, 1),
+                        (66, 1, 73, 2), (76, 2, NO_TRANSPORT, 2), (77, 1, NO_TRANSPORT, 2), (126, 1, 73, 2), (127, 1, NO_TRANSPORT, 2), (86, 1, NO_TRANSPORT, 2),
+                        (79, 1, NO_TRANSPORT, 3), (79, 1, NO_TRANSPORT, 3), (70, 1, 73, 3), (78, 2, NO_TRANSPORT, 3),
+                        (129, 1, NO_TRANSPORT, 4), (68, 2, NO_TRANSPORT, 4),
+                        (64, 0, NO_TRANSPORT, 5), (83, 0, NO_TRANSPORT, 5), (133, 0, NO_TRANSPORT, 5),
+                        (75, 1, NO_TRANSPORT, 6), (130, 1, NO_TRANSPORT, 6), (134, 1, NO_TRANSPORT, 6), (89, 1, NO_TRANSPORT, 6), (136, 2, NO_TRANSPORT, 6), (135, 1, NO_TRANSPORT, 6), (91, 1, NO_TRANSPORT, 6),
+                    ],
+                ));
+                // GEN 6 #16: SOVEREIGN SKY-HUNTER (49/50 AP | BROAD-FRONT/FLANK-RAID 2x Raven CAP [DEPLOY_RECON] + Viper/Fang + Razor/Fang + 2x Carapace | 13 CVs)
+                list.push(Self::build_regiment_with_platoons(
+                    "SOVEREIGN SKY-HUNTER",
+                    FACTION_CHIMERA,
+                    &[
+                        ("GORGON AMBUSH FIST", FORM_WEDGE),
+                        ("VEIL VIPER CARAPACE", FORM_LINE),
+                        ("WIDOW WOODS KILLBOX", FORM_SPREAD),
+                        ("STALKER RAZOR BOX", FORM_LINE),
+                        ("HYDRA PHASE FLANK", FORM_WEDGE),
+                        ("REAPER CB FIREBASE", FORM_SPREAD),
+                        ("2X RAVEN SKY-SWEEP", FORM_WEDGE),
+                    ],
+                    &[
+                        (63, 1, NO_TRANSPORT, 0), (131, 1, NO_TRANSPORT, 0), (87, 1, NO_TRANSPORT, 0),
+                        (122, 1, 73, 1), (124, 1, 128, 1), (124, 1, 128, 1), (69, 1, 73, 1), (88, 1, NO_TRANSPORT, 1),
+                        (66, 1, 73, 2), (76, 2, NO_TRANSPORT, 2), (77, 1, NO_TRANSPORT, 2), (126, 1, 73, 2), (127, 1, NO_TRANSPORT, 2), (86, 1, NO_TRANSPORT, 2),
+                        (79, 1, NO_TRANSPORT, 3), (70, 1, 73, 3), (78, 2, NO_TRANSPORT, 3),
+                        (132, 1, NO_TRANSPORT, 4), (129, 1, NO_TRANSPORT, 4), (68, 2, NO_TRANSPORT, 4),
+                        (64, 0, NO_TRANSPORT, 5), (83, 0, NO_TRANSPORT, 5), (133, 0, NO_TRANSPORT, 5),
+                        (75, 1, NO_TRANSPORT, 6), (130, 1, NO_TRANSPORT, 6), (134, 1, NO_TRANSPORT, 6), (89, 1, NO_TRANSPORT, 6), (135, 1, NO_TRANSPORT, 6), (135, 2, NO_TRANSPORT, 6), (91, 1, NO_TRANSPORT, 6),
+                    ],
+                ));
+                // GEN 7 #17: HYDRA NIGHTJAR-BREAKER (49/50 AP | BROAD-FRONT/FLANK-RAID 2x Hydra Rail-Hover [AMP] + Stalker KE-23 + Viper/Fang + Razor/Fang + 2x Nightjar | 13 CVs)
+                list.push(Self::build_regiment_with_platoons(
+                    "HYDRA NIGHTJAR-BREAKER",
+                    FACTION_CHIMERA,
+                    &[
+                        ("2X HYDRA RAIL FIST", FORM_WEDGE),
+                        ("VEIL VIPER CARAPACE", FORM_LINE),
+                        ("WIDOW WOODS KILLBOX", FORM_SPREAD),
+                        ("STALKER RAZOR BOX", FORM_LINE),
+                        ("LYNX PHASE FLANK", FORM_WEDGE),
+                        ("REAPER CB FIREBASE", FORM_SPREAD),
+                        ("2X NIGHTJAR AIR", FORM_WEDGE),
+                    ],
+                    &[
+                        (63, 1, NO_TRANSPORT, 0), (132, 1, NO_TRANSPORT, 0), (132, 2, NO_TRANSPORT, 0), (87, 1, NO_TRANSPORT, 0),
+                        (122, 1, 73, 1), (124, 1, 128, 1), (124, 1, 128, 1), (69, 1, 73, 1), (88, 1, NO_TRANSPORT, 1),
+                        (66, 1, 73, 2), (76, 2, NO_TRANSPORT, 2), (77, 1, NO_TRANSPORT, 2), (126, 1, 73, 2), (127, 1, NO_TRANSPORT, 2), (86, 1, NO_TRANSPORT, 2),
+                        (79, 1, NO_TRANSPORT, 3), (70, 1, 73, 3), (78, 2, NO_TRANSPORT, 3),
+                        (129, 1, NO_TRANSPORT, 4), (68, 2, NO_TRANSPORT, 4),
+                        (64, 0, NO_TRANSPORT, 5), (83, 0, NO_TRANSPORT, 5), (133, 0, NO_TRANSPORT, 5),
+                        (75, 1, NO_TRANSPORT, 6), (130, 1, NO_TRANSPORT, 6), (134, 1, NO_TRANSPORT, 6), (89, 1, NO_TRANSPORT, 6), (89, 2, NO_TRANSPORT, 6), (135, 1, NO_TRANSPORT, 6), (91, 1, NO_TRANSPORT, 6),
+                    ],
+                ));
+                // GEN 8 #18: HYDRA NEEDLE-APEX (49/50 AP | BROAD-FRONT/FLANK-RAID 100% SEAD-Immune [2x Needle Optical SAM] + 2x Spider-Eye GSR + 2x Hydra + 2x Nightjar | 13 CVs)
+                list.push(Self::build_regiment_with_platoons(
+                    "HYDRA NEEDLE-APEX",
+                    FACTION_CHIMERA,
+                    &[
+                        ("2X HYDRA RAIL FIST", FORM_WEDGE),
+                        ("VEIL VIPER CARAPACE", FORM_LINE),
+                        ("2X NEEDLE 2X GSR", FORM_SPREAD),
+                        ("STALKER RAZOR BOX", FORM_LINE),
+                        ("LYNX PHASE FLANK", FORM_WEDGE),
+                        ("REAPER CB FIREBASE", FORM_SPREAD),
+                        ("2X NIGHTJAR AIR", FORM_WEDGE),
+                    ],
+                    &[
+                        (63, 1, NO_TRANSPORT, 0), (132, 1, NO_TRANSPORT, 0), (132, 2, NO_TRANSPORT, 0), (87, 1, NO_TRANSPORT, 0),
+                        (122, 1, 73, 1), (124, 1, 128, 1), (124, 1, 128, 1), (69, 1, 73, 1), (88, 1, NO_TRANSPORT, 1),
+                        (66, 1, 73, 2), (76, 2, NO_TRANSPORT, 2), (77, 1, NO_TRANSPORT, 2), (77, 1, NO_TRANSPORT, 2), (126, 1, 73, 2), (127, 1, NO_TRANSPORT, 2), (86, 1, NO_TRANSPORT, 2), (86, 1, NO_TRANSPORT, 2),
+                        (79, 1, NO_TRANSPORT, 3), (70, 1, 73, 3),
+                        (129, 1, NO_TRANSPORT, 4), (68, 2, NO_TRANSPORT, 4),
+                        (64, 0, NO_TRANSPORT, 5), (83, 0, NO_TRANSPORT, 5), (133, 0, NO_TRANSPORT, 5),
+                        (75, 1, NO_TRANSPORT, 6), (130, 1, NO_TRANSPORT, 6), (89, 1, NO_TRANSPORT, 6), (89, 2, NO_TRANSPORT, 6), (135, 1, NO_TRANSPORT, 6), (91, 1, NO_TRANSPORT, 6),
                     ],
                 ));
             }

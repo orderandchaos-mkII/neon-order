@@ -682,9 +682,9 @@ fn test_11_any_angle_smooth_pathfinding_off_grid_rails() {
             city.state.unit_alive -= 1;
         }
     }
-    let w = city.state.spawn_unit(0, UTYPE_WALKER, (84 * TILE_PX + 8) << FP_SHIFT, (118 * TILE_PX + 8) << FP_SHIFT, 1) as usize;
-    let tgx = 126 * TILE_PX + 8;
-    let tgy = 132 * TILE_PX + 8;
+    let w = city.state.spawn_unit(0, UTYPE_WALKER, (78 * TILE_PX + 8) << FP_SHIFT, (134 * TILE_PX + 8) << FP_SHIFT, 1) as usize;
+    let tgx = 132 * TILE_PX + 8;
+    let tgy = 118 * TILE_PX + 8;
     city.enqueue_command(Command::move_units(0, vec![w as u16], tgx << FP_SHIFT, tgy << FP_SHIFT, 0));
 
     let mut flow_non_grid = 0usize;
@@ -2511,18 +2511,18 @@ fn test_22_sector_recapture_ai_final_zone_and_conquest_victory() {
     // 2. Verify authentic WARNO `Simulation::conquest_vp_rates` (pure net zone difference `1x diff` VP/s
     //    towards CONQUEST_WIN_VP=2000 + `+5 VP/s` Total Conquest sweep, ZERO phantom AoC/fortification VP!):
     assert_eq!(CONQUEST_WIN_VP, 2000);
-    //    Map 0 weights: +1/+2/+3/+2/+1 = 9 total.
-    //    Currently Blue holds sectors 0,1,2,3 (1+2+3+2 = 8), Red holds sector 4 (1) -> diff = +7 -> (7, 0)!
-    assert_eq!(Simulation::conquest_vp_rates(&s.state), (7, 0));
-    //    Equal weights (0(1)+2(3)=4 vs 1(2)+3(2)=4, sec 4 neutral) -> exact (0, 0) deadlock!
-    s.state.sec_owner = [0, 1, 0, 1, -1];
+    //    Map 0 weights: +1/+3/+4/+3/+1 = 12 total (aligned with Map 1 & Map 2 decisive Conquest pacing).
+    //    Currently Blue holds sectors 0,1,2,3 (1+3+4+3 = 11), Red holds sector 4 (1) -> diff = +10 -> (10, 0)!
+    assert_eq!(Simulation::conquest_vp_rates(&s.state), (10, 0));
+    //    Equal weights (0(1)+3(3)=4 vs 1(3)+4(1)=4, sec 2 neutral) -> exact (0, 0) deadlock!
+    s.state.sec_owner = [0, 1, -1, 0, 1];
     assert_eq!(Simulation::conquest_vp_rates(&s.state), (0, 0));
-    //    Total Conquest: Blue holds all 5 uncontested (weight 9 + 5 sweep bonus) -> (14, 0)!
+    //    Total Conquest: Blue holds all 5 uncontested (weight 12 + 5 sweep bonus) -> (17, 0)!
     s.state.sec_owner = [0, 0, 0, 0, 0];
-    assert_eq!(Simulation::conquest_vp_rates(&s.state), (14, 0));
-    //    Red Total Conquest -> (0, 14)
+    assert_eq!(Simulation::conquest_vp_rates(&s.state), (17, 0));
+    //    Red Total Conquest -> (0, 17)
     s.state.sec_owner = [1, 1, 1, 1, 1];
-    assert_eq!(Simulation::conquest_vp_rates(&s.state), (0, 14));
+    assert_eq!(Simulation::conquest_vp_rates(&s.state), (0, 17));
     //    Verify Map 2 asymmetric weights (+1/+3/+4/+3/+1 = 12 total):
     let mut m2 = GameSession::new_on_map(0x2222_0009, 0, 2);
     m2.state.sec_contested = [0; NUM_SECTORS];
@@ -2774,12 +2774,12 @@ fn test_23_terrain_zones_aoc_frontline_force_control_and_urban_arenas() {
     // 2D. Verify authentic WARNO pure zone-control scoring: ZERO phantom AoC or fortification VP inflation!
     //     Equal zone weights stay deadlocked `(0, 0)` even with asymmetric AoC/fortifications, and holding
     //     fewer actual control zone points NEVER swings VP lead!
-    s.state.sec_owner = [0, 1, -1, -1, 1]; // Blue A(1) vs Red N(2)+C(1)=3 -> Red leads by +2/s!
+    s.state.sec_owner = [0, 1, -1, -1, 1]; // Blue A(1) vs Red N(3)+C(1)=4 -> Red leads by +3/s!
     s.state.sec_contested = [0; NUM_SECTORS];
     s.state.sec_fort_bonus = [1, 0, 0, 0, 0];
     s.state.aoc_pct = [74, 18];
-    assert_eq!(Simulation::conquest_vp_rates(&s.state), (0, 2), "AoC & fortification status must NEVER override actual Control Zone points!");
-    s.state.sec_owner = [0, 0, -1, 1, 1]; // Blue A(1)+N(2)=3 vs Red S(2)+C(1)=3 -> exact (0, 0) deadlock!
+    assert_eq!(Simulation::conquest_vp_rates(&s.state), (0, 3), "AoC & fortification status must NEVER override actual Control Zone points!");
+    s.state.sec_owner = [0, 0, -1, 1, 1]; // Blue A(1)+N(3)=4 vs Red S(3)+C(1)=4 -> exact (0, 0) deadlock!
     s.state.sec_fort_bonus = [1, 1, 0, 0, 0];
     assert_eq!(Simulation::conquest_vp_rates(&s.state), (0, 0), "Equal Control Zone weights must tick (0, 0) regardless of AoC or fortifications!");
 
@@ -4418,7 +4418,7 @@ fn test_32_18_regiments_warno_stealth_recon_strict_cv_contest_and_tactical_doctr
     }
 
     println!(
-        "[PASS] Test 32: 36 Official Regiments (12/faction, 47-50 AP, >=11 CVs, 7 Combined-Arms Platoons), Strict CV Contest Rule, [H] Stealth Mode + HUD Pill, WARNO Recon Zero-AoC & Stealth-Air vs Radar AA, Map Deploy-Belt Safety, and Multi-Doctrine Core-Mode NOR4 Determinism verified!"
+        "[PASS] Test 32: 54 Official Regiments (18/faction across Gen 1-8, 47-50 AP, >=11 CVs, 7 Combined-Arms Platoons), Strict CV Contest Rule, [H] Stealth Mode + HUD Pill, WARNO Recon Zero-AoC & Stealth-Air vs Radar AA, Map Deploy-Belt Safety, and Multi-Doctrine Core-Mode NOR4 Determinism verified!"
     );
 }
 
@@ -4824,11 +4824,11 @@ fn test_35_first_class_action_system() {
         s.state.unit_alive = 0;
         let jmp = s.state.spawn_unit(0, 1, (90 * TILE_PX) << FP_SHIFT, (118 * TILE_PX) << FP_SHIFT, 1) as usize;
         let phs = s.state.spawn_unit(0, 2, (92 * TILE_PX) << FP_SHIFT, (120 * TILE_PX) << FP_SHIFT, 1) as usize;
-        let mole = s.state.spawn_unit(0, 44, (86 * TILE_PX) << FP_SHIFT, (110 * TILE_PX) << FP_SHIFT, 1) as usize;
+        let mole = s.state.spawn_unit(0, 44, (68 * TILE_PX) << FP_SHIFT, (110 * TILE_PX) << FP_SHIFT, 1) as usize;
         let ifv = s.state.spawn_unit(0, 6, (94 * TILE_PX) << FP_SHIFT, (122 * TILE_PX) << FP_SHIFT, 1) as usize;
         let rdr = s.state.spawn_unit(0, 27, (88 * TILE_PX) << FP_SHIFT, (124 * TILE_PX) << FP_SHIFT, 1) as usize;
         let art = s.state.spawn_unit(0, 24, (70 * TILE_PX) << FP_SHIFT, (120 * TILE_PX) << FP_SHIFT, 1) as usize;
-        // Ensure Mole stands on open soil tile
+        // Ensure Mole stands on open soil tile and target +4 tiles east is also open soil
         let mtx = (s.state.u_x[mole] >> (FP_SHIFT + 4)) as usize;
         let mty = (s.state.u_y[mole] >> (FP_SHIFT + 4)) as usize;
         s.state.tile_type[mty * MAP_W + mtx] = TERRAIN_OPEN;
@@ -4838,9 +4838,11 @@ fn test_35_first_class_action_system() {
     let (jmp, phs, mole, ifv, rdr, art) = clear_and_spawn(&mut a);
 
     // Issue every core `CMD_ACTION` variant and verify simulation state transitions!
+    let mole_dst_x = (((a.state.u_x[mole] >> (FP_SHIFT + 4)) + 4) * TILE_PX) << FP_SHIFT;
+    let mole_dst_y = a.state.u_y[mole];
     a.enqueue_command(Command::action(0, ActionId::Jetpack, vec![jmp as u16], (96 * TILE_PX) << FP_SHIFT, (118 * TILE_PX) << FP_SHIFT, -1, 0));
     a.enqueue_command(Command::action(0, ActionId::Phase, vec![phs as u16], (98 * TILE_PX) << FP_SHIFT, (120 * TILE_PX) << FP_SHIFT, -1, 0));
-    a.enqueue_command(Command::action(0, ActionId::Burrow, vec![mole as u16], (90 * TILE_PX) << FP_SHIFT, (110 * TILE_PX) << FP_SHIFT, -1, 0));
+    a.enqueue_command(Command::action(0, ActionId::Burrow, vec![mole as u16], mole_dst_x, mole_dst_y, -1, 0));
     a.enqueue_command(Command::action(0, ActionId::Smoke, vec![ifv as u16], (96 * TILE_PX) << FP_SHIFT, (122 * TILE_PX) << FP_SHIFT, -1, 0));
     a.enqueue_command(Command::action(0, ActionId::RadarToggle, vec![rdr as u16], 0, 0, -1, 0));
     a.enqueue_command(Command::action(0, ActionId::FirePosHe, vec![art as u16], (115 * TILE_PX) << FP_SHIFT, (120 * TILE_PX) << FP_SHIFT, -1, 0));
