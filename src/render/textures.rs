@@ -48,6 +48,7 @@ pub struct GroundTextureBank {
 impl GroundTextureBank {
     pub fn build() -> Self {
         let mut maps = vec![[0u8; 4]; TEX_COUNT * TEX_PIXELS];
+        #[cfg(not(target_arch = "wasm32"))]
         std::thread::scope(|scope| {
             for (tid, slot) in maps.chunks_exact_mut(TEX_PIXELS).enumerate() {
                 scope.spawn(move || {
@@ -55,6 +56,10 @@ impl GroundTextureBank {
                 });
             }
         });
+        #[cfg(target_arch = "wasm32")]
+        for (tid, slot) in maps.chunks_exact_mut(TEX_PIXELS).enumerate() {
+            bake_material(tid, slot);
+        }
         Self { maps }
     }
 

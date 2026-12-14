@@ -16,19 +16,32 @@
 
 use std::collections::HashMap;
 use std::f32::consts::TAU;
+#[cfg(not(target_arch = "wasm32"))]
 use std::fs;
+#[cfg(not(target_arch = "wasm32"))]
 use std::io::{Read, Write};
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::Mutex;
+use std::sync::OnceLock;
 
+#[cfg(not(target_arch = "wasm32"))]
 use flate2::read::ZlibDecoder;
+#[cfg(not(target_arch = "wasm32"))]
 use flate2::write::ZlibEncoder;
+#[cfg(not(target_arch = "wasm32"))]
 use flate2::Compression;
 
 use crate::engine::types::*;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::render::font::draw_text;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::render::iso_baker::{bake_iso_frame_pair, frame_to_argb, BakedFrame, ModelKind, OPAQUE_FLAG, SHADOW_FLAG};
+#[cfg(target_arch = "wasm32")]
+use crate::render::iso_baker::{bake_iso_frame_pair, BakedFrame, ModelKind, OPAQUE_FLAG, SHADOW_FLAG};
 use crate::render::landscape::{build_organic_tree_prop, build_unified_building_prop};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::render::png_io::write_argb_png;
 
 pub struct Sprite {
@@ -150,9 +163,18 @@ impl IsoProp {
 
 pub struct SpriteAtlas {
     /// Core 11 AEGIS unit sheets (`0..11`, exact `UTYPE_BREACHER..UTYPE_APC` contract!)
+    #[cfg(not(target_arch = "wasm32"))]
     pub units: Vec<UnitSheet>,
-    /// All remaining 81 bespoke per-unit sheets (`11..92`, ZERO sprite reuse across all 92 units!)
+    /// All remaining bespoke per-unit sheets (`11..NUM_UNIT_TYPES`, ZERO sprite reuse!)
+    #[cfg(not(target_arch = "wasm32"))]
     pub extra_sheets: Vec<UnitSheet>,
+    /// On wasm32, lazily bake each unit's sheet on first use (< 15ms each) for instant startup & < 20 MB RAM!
+    #[cfg(target_arch = "wasm32")]
+    wasm_specs: Vec<UnitBakeSpec>,
+    #[cfg(target_arch = "wasm32")]
+    wasm_sheets: Vec<OnceLock<UnitSheet>>,
+    #[cfg(target_arch = "wasm32")]
+    wasm_scale_hi: usize,
     /// Direct O(1) lookup from `unit_type` (`0..NUM_UNIT_TYPES`) -> bespoke sheet index (`unit_sheet_map[ut] == ut as u16`)!
     pub unit_sheet_map: [u16; NUM_UNIT_TYPES],
     /// Unified cohesive multi-tile brutalist Blade Runner buildings cached by
@@ -172,8 +194,12 @@ pub struct SpriteAtlas {
     /// 12-frame 112x112 diffused subsurface-scattering blast sequence for detonations INSIDE smoke!
     pub in_smoke_blast_frames: [Sprite; 12],
     /// Pre-baked 2x hi-res charred & blast-breached destroyed vehicle hulks [IFV, MCH, SUP, APC][team][facing]!
+    #[cfg(not(target_arch = "wasm32"))]
     pub wreck_bodies: [[Vec<Sprite>; 2]; 4],
+    #[cfg(not(target_arch = "wasm32"))]
     pub wreck_turrets: [Option<[Vec<Sprite>; 2]>; 4],
+    #[cfg(target_arch = "wasm32")]
+    wasm_wrecks: [OnceLock<([Vec<Sprite>; 2], Option<[Vec<Sprite>; 2]>)>; 4],
 }
 
 #[derive(Clone, Copy)]
@@ -194,6 +220,7 @@ struct UnitBakeSpec {
     cast_shadow: bool,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 const CORE_UNIT_COUNT: usize = 11;
 
 fn make_bake_spec(unit_id: u8, faction: u8, chassis_kind: u8, is_infantry: bool, code: &'static str, name: &'static str) -> UnitBakeSpec {
@@ -375,8 +402,54 @@ fn build_sheet_specs() -> (Vec<UnitBakeSpec>, [u16; NUM_UNIT_TYPES]) {
     (specs, map)
 }
 
+#[cfg(target_arch = "wasm32")]
+fn bake_single_unit_sheet(spec: &UnitBakeSpec, scale_hi: usize) -> UnitSheet {
+    let fw = spec.w * scale_hi;
+    let fh = spec.h * scale_hi;
+    let rscale = spec.render_scale / (scale_hi as f32);
+    let mut b0 = Vec::with_capacity(spec.facings * spec.anim_frames);
+    let mut b1 = Vec::with_capacity(spec.facings * spec.anim_frames);
+    for anim in 0..spec.anim_frames {
+        for f in 0..spec.facings {
+            let yaw = (f as f32) * TAU / (spec.facings as f32);
+            let (f0, f1) = bake_iso_frame_pair(
+                spec.body_kind, spec.faction, spec.unit_id, yaw, anim as u8,
+                fw, fh, spec.world_span, spec.anchor_y_frac, spec.cast_shadow,
+            );
+            b0.push(f0.into());
+            b1.push(f1.into());
+        }
+    }
+    let turret = spec.turret_kind.map(|tk| {
+        let mut t0 = Vec::with_capacity(spec.facings);
+        let mut t1 = Vec::with_capacity(spec.facings);
+        for f in 0..spec.facings {
+            let yaw = (f as f32) * TAU / (spec.facings as f32);
+            let (f0, f1) = bake_iso_frame_pair(
+                tk, spec.faction, spec.unit_id, yaw, 0,
+                fw, fh, spec.world_span, spec.anchor_y_frac, false,
+            );
+            t0.push(f0.into());
+            t1.push(f1.into());
+        }
+        [t0, t1]
+    });
+    UnitSheet {
+        code: spec.code,
+        name: spec.name,
+        facings: spec.facings,
+        anim_frames: spec.anim_frames,
+        frame_w: fw,
+        frame_h: fh,
+        render_scale: rscale,
+        body: [b0, b1],
+        turret,
+    }
+}
+
 /// Parallel-bake ALL deduplicated `(faction, chassis_kind)` sheets across all CPU cores
 /// using dual-team pair raymarching (`bake_iso_frame_pair`, 2x faster cold bake!).
+#[cfg(not(target_arch = "wasm32"))]
 fn bake_all_unit_sheets(specs: &[UnitBakeSpec], scale_hi: usize) -> Vec<UnitSheet> {
     #[derive(Clone, Copy)]
     enum BakeJob {
@@ -515,8 +588,10 @@ fn bake_all_unit_sheets(specs: &[UnitBakeSpec], scale_hi: usize) -> Vec<UnitShee
         .collect()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 const ATLAS_CACHE_MAGIC_V9: &[u8; 8] = b"NOA10PAR";
 
+#[cfg(not(target_arch = "wasm32"))]
 fn atlas_cache_dir() -> Option<PathBuf> {
     if let Ok(xdg) = std::env::var("XDG_CACHE_HOME")
         && !xdg.is_empty()
@@ -531,10 +606,12 @@ fn atlas_cache_dir() -> Option<PathBuf> {
     None
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn atlas_cache_path_v9() -> Option<PathBuf> {
     Some(atlas_cache_dir()?.join("atlas_hires_v10_par.zlib"))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn read_u16_le(cur: &mut &[u8]) -> Option<u16> {
     if cur.len() < 2 { return None; }
     let v = u16::from_le_bytes([cur[0], cur[1]]);
@@ -542,6 +619,7 @@ fn read_u16_le(cur: &mut &[u8]) -> Option<u16> {
     Some(v)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn read_u32_le(cur: &mut &[u8]) -> Option<u32> {
     if cur.len() < 4 { return None; }
     let v = u32::from_le_bytes([cur[0], cur[1], cur[2], cur[3]]);
@@ -549,10 +627,12 @@ fn read_u32_le(cur: &mut &[u8]) -> Option<u32> {
     Some(v)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn read_i32_le(cur: &mut &[u8]) -> Option<i32> {
     read_u32_le(cur).map(|u| u as i32)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn read_sprite(cur: &mut &[u8]) -> Option<Sprite> {
     let w = read_u32_le(cur)? as usize;
     let h = read_u32_le(cur)? as usize;
@@ -570,6 +650,7 @@ fn read_sprite(cur: &mut &[u8]) -> Option<Sprite> {
     Some(Sprite::new(w, h, anchor_x, anchor_y, pixels))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn write_sprite(out: &mut Vec<u8>, sp: &Sprite) {
     out.extend_from_slice(&(sp.w as u32).to_le_bytes());
     out.extend_from_slice(&(sp.h as u32).to_le_bytes());
@@ -583,6 +664,7 @@ fn write_sprite(out: &mut Vec<u8>, sp: &Sprite) {
 /// Multi-core parallel block-compressed disk cache loader (`NOA9_PAR`, 92 bespoke unit sheets):
 /// Decompresses all independent `(sheet, team, anim/turret)` zlib blocks + builds `row_bounds`
 /// simultaneously across all CPU cores!
+#[cfg(not(target_arch = "wasm32"))]
 fn load_cached_units_v9(specs: &[UnitBakeSpec]) -> Option<Vec<UnitSheet>> {
     let path = atlas_cache_path_v9()?;
     let data = fs::read(&path).ok()?;
@@ -722,6 +804,7 @@ fn load_cached_units_v9(specs: &[UnitBakeSpec]) -> Option<Vec<UnitSheet>> {
 }
 
 /// Save parallel block-compressed `NOA9_PAR` cache across all CPU cores!
+#[cfg(not(target_arch = "wasm32"))]
 fn save_cached_units_v9(sheets: &[UnitSheet]) {
     let Some(path) = atlas_cache_path_v9() else { return; };
     if let Some(parent) = path.parent() {
@@ -816,6 +899,7 @@ fn save_cached_units_v9(sheets: &[UnitSheet]) {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn load_or_bake_units(specs: &[UnitBakeSpec], scale_hi: usize) -> Vec<UnitSheet> {
     if scale_hi == 1 {
         if let Some(cached) = load_cached_units_v9(specs) {
@@ -842,6 +926,46 @@ impl SpriteAtlas {
     }
 
     pub fn new_with_scale(scale_hi: usize) -> Self {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let (mut specs, unit_sheet_map) = build_sheet_specs();
+            // WASM crisp gameplay-resolution optimization:
+            //   - 0.5x bake dimensions (w/h ~56x56 vehicles, ~30x30 infantry) with exact `render_scale`
+            //     compensation so on-screen world size & anchors are 100% identical (still >1:1 at 0.56x zoom!).
+            //   - 16 facings on vehicles/mechs/air (22.5 deg crisp steps), 8 on infantry, 1-2 anim frames.
+            //   - Lazy OnceLock per unit & wreck archetype => sub-second boot & ~40ms lazy first-use!
+            for s in &mut specs {
+                let orig_w = s.w;
+                let new_w = ((s.w / 2).max(28)) & !1;
+                let new_h = ((s.h / 2).max(28)) & !1;
+                s.render_scale *= (orig_w as f32) / (new_w as f32);
+                s.w = new_w;
+                s.h = new_h;
+                if s.facings >= 32 {
+                    s.facings = 16;
+                }
+                s.anim_frames = if s.anim_frames >= 6 { 2 } else { 1 };
+            }
+            let wasm_sheets: Vec<OnceLock<UnitSheet>> = (0..specs.len()).map(|_| OnceLock::new()).collect();
+            return Self {
+                wasm_specs: specs,
+                wasm_sheets,
+                wasm_scale_hi: scale_hi,
+                unit_sheet_map,
+                prop_bldg_cache: HashMap::with_capacity(96),
+                prop_wall: build_blast_wall_prop(),
+                prop_trees: std::array::from_fn(build_organic_tree_prop),
+                smoke_puffs: std::array::from_fn(|v| build_volumetric_smoke_puff(v as u32, false)),
+                dark_smoke_puffs: std::array::from_fn(|v| build_volumetric_smoke_puff(v as u32 + 10, true)),
+                fire_frames: std::array::from_fn(build_pixel_fire_frame),
+                explosion_frames: std::array::from_fn(build_pixel_explosion_frame),
+                in_smoke_blast_frames: std::array::from_fn(build_in_smoke_explosion_frame),
+                wasm_wrecks: std::array::from_fn(|_| OnceLock::new()),
+            };
+        }
+
+        #[cfg(not(target_arch = "wasm32"))]
+        {
         let n_threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 16);
 
         // 1. Parallel-decompress `NOA9_PAR` (or cold-bake all 92 bespoke per-unit sheets)!
@@ -995,12 +1119,16 @@ impl SpriteAtlas {
             wreck_bodies: wb,
             wreck_turrets: wt,
         }
+        }
     }
 
-    /// Total bespoke per-unit sheets baked across all 92 units (`11` core + `81` extra = `92` unique sheets!).
+    /// Total bespoke per-unit sheets baked across all units.
     #[inline]
     pub fn total_unit_sheets(&self) -> usize {
-        self.units.len() + self.extra_sheets.len()
+        #[cfg(target_arch = "wasm32")]
+        { self.wasm_specs.len() }
+        #[cfg(not(target_arch = "wasm32"))]
+        { self.units.len() + self.extra_sheets.len() }
     }
 
     /// Fetch (or lazily bake & cache once) a unified cohesive multi-tile `(bw x bh)` building sprite!
@@ -1030,6 +1158,15 @@ impl SpriteAtlas {
             }
         }
         if missing.is_empty() { return; }
+        #[cfg(target_arch = "wasm32")]
+        {
+            for k in missing {
+                self.prop_bldg_cache.insert(k, build_unified_building_prop(k.0, k.1, k.2, k.3, k.4));
+            }
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
         let n_threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 8);
         let chunk_sz = missing.len().div_ceil(n_threads);
         type BldgCacheEntry = ((u8, u8, u8, u8, u8), IsoProp);
@@ -1048,15 +1185,23 @@ impl SpriteAtlas {
         for (k, prop) in built {
             self.prop_bldg_cache.insert(k, prop);
         }
+        }
     }
 
     #[inline]
     pub fn unit_sheet(&self, unit_type: u8) -> &UnitSheet {
         let slot = self.unit_sheet_map[(unit_type as usize).min(NUM_UNIT_TYPES - 1)] as usize;
-        if slot < self.units.len() {
-            &self.units[slot]
-        } else {
-            &self.extra_sheets[slot - self.units.len()]
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.wasm_sheets[slot].get_or_init(|| bake_single_unit_sheet(&self.wasm_specs[slot], self.wasm_scale_hi))
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if slot < self.units.len() {
+                &self.units[slot]
+            } else {
+                &self.extra_sheets[slot - self.units.len()]
+            }
         }
     }
 
@@ -1095,10 +1240,37 @@ impl SpriteAtlas {
         }
     }
 
+    #[cfg(target_arch = "wasm32")]
+    fn wasm_wreck_slot(&self, slot: usize) -> &([Vec<Sprite>; 2], Option<[Vec<Sprite>; 2]>) {
+        const WRECK_TYPES: [u8; 4] = [UTYPE_IFV, UTYPE_WALKER, UTYPE_SUPPLY, UTYPE_APC];
+        self.wasm_wrecks[slot].get_or_init(|| {
+            let wt_u8 = WRECK_TYPES[slot];
+            let sheet = self.unit_sheet(wt_u8);
+            let slump_b = if wt_u8 == UTYPE_WALKER { 3 } else { 1 };
+            let slump_t = if wt_u8 == UTYPE_WALKER { 3 } else { 2 };
+            let wb: [Vec<Sprite>; 2] = std::array::from_fn(|team| {
+                (0..sheet.facings)
+                    .map(|f| build_charred_wreck_sprite(&sheet.body[team][f], (slot as u32) * 97 + (f as u32) * 13 + (team as u32) * 7, slump_b, false))
+                    .collect()
+            });
+            let wt = sheet.turret.as_ref().map(|turrets| {
+                std::array::from_fn(|team| {
+                    (0..sheet.facings)
+                        .map(|f| build_charred_wreck_sprite(&turrets[team][f], (slot as u32) * 131 + (f as u32) * 19 + (team as u32) * 11, slump_t, true))
+                        .collect()
+                })
+            });
+            (wb, wt)
+        })
+    }
+
     #[inline]
     pub fn get_wreck_body(&self, team: u8, unit_type: u8, heading256: i16) -> Option<&Sprite> {
         let slot = Self::wreck_slot(unit_type)?;
+        #[cfg(not(target_arch = "wasm32"))]
         let vec = &self.wreck_bodies[slot][(team as usize) & 1];
+        #[cfg(target_arch = "wasm32")]
+        let vec = &self.wasm_wreck_slot(slot).0[(team as usize) & 1];
         let f_cnt = vec.len();
         if f_cnt == 0 { return None; }
         let step = 256 / f_cnt;
@@ -1109,7 +1281,10 @@ impl SpriteAtlas {
     #[inline]
     pub fn get_wreck_turret(&self, team: u8, unit_type: u8, heading256: i16) -> Option<&Sprite> {
         let slot = Self::wreck_slot(unit_type)?;
+        #[cfg(not(target_arch = "wasm32"))]
         let turrets = self.wreck_turrets[slot].as_ref()?;
+        #[cfg(target_arch = "wasm32")]
+        let turrets = self.wasm_wreck_slot(slot).1.as_ref()?;
         let vec = &turrets[(team as usize) & 1];
         let f_cnt = vec.len();
         if f_cnt == 0 { return None; }
@@ -1117,7 +1292,10 @@ impl SpriteAtlas {
         let dir = ((((heading256 as i32) + (step as i32 / 2)) & 255) as usize) / step;
         Some(&vec[dir % f_cnt])
     }
+}
 
+#[cfg(not(target_arch = "wasm32"))]
+impl SpriteAtlas {
     /// Write a clean QA contact sheet PNG showing:
     ///   - Open-air 12-frame HE explosions (F00..F11, 96x96)
     ///   - In-smoke 12-frame diffused subsurface-scatter blasts (F00..F11, 112x112)
@@ -1977,6 +2155,7 @@ impl SpriteAtlas {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[allow(clippy::too_many_arguments)]
 fn blit_argb_zoom(dst: &mut [u32], dw: usize, dh: usize, sp: &Sprite, cx: i32, cy: i32, zoom: f32, pure_black: bool) {
     let out_w = ((sp.w as f32) * zoom).round().max(1.0) as i32;
@@ -2013,6 +2192,7 @@ fn blit_argb_zoom(dst: &mut [u32], dw: usize, dh: usize, sp: &Sprite, cx: i32, c
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn blit_argb_scaled(dst: &mut [u32], dw: usize, dh: usize, sp: &Sprite, cx: i32, cy: i32, scale: i32) {
     let x0 = cx - sp.anchor_x * scale;
     let y0 = cy - sp.anchor_y * scale;

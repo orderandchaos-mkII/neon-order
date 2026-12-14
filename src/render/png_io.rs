@@ -4,13 +4,20 @@
 // flate2 zlib compression (RGBA8, exact pixel-art fidelity).
 // ============================================================================
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::fs::File;
+#[cfg(not(target_arch = "wasm32"))]
 use std::io::{self, BufWriter, Write};
+#[cfg(target_arch = "wasm32")]
+use std::io;
 use std::path::Path;
 
+#[cfg(not(target_arch = "wasm32"))]
 use flate2::write::ZlibEncoder;
+#[cfg(not(target_arch = "wasm32"))]
 use flate2::Compression;
 
+#[cfg(not(target_arch = "wasm32"))]
 fn crc32(data: &[u8]) -> u32 {
     let mut crc = 0xffff_ffffu32;
     for &b in data {
@@ -26,6 +33,7 @@ fn crc32(data: &[u8]) -> u32 {
     !crc
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn write_chunk<W: Write>(w: &mut W, chunk_type: &[u8; 4], payload: &[u8]) -> io::Result<()> {
     w.write_all(&(payload.len() as u32).to_be_bytes())?;
     w.write_all(chunk_type)?;
@@ -38,6 +46,12 @@ fn write_chunk<W: Write>(w: &mut W, chunk_type: &[u8; 4], payload: &[u8]) -> io:
 }
 
 /// Write an RGBA8 (`[r, g, b, a]` packed as `0xAARRGGBB` per pixel) buffer to a PNG file.
+#[cfg(target_arch = "wasm32")]
+pub fn write_argb_png<P: AsRef<Path>>(_path: P, _w: usize, _h: usize, _argb: &[u32]) -> io::Result<()> {
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub fn write_argb_png<P: AsRef<Path>>(path: P, w: usize, h: usize, argb: &[u32]) -> io::Result<()> {
     if let Some(parent) = path.as_ref().parent() {
         if !parent.as_os_str().is_empty() {

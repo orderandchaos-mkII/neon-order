@@ -4653,11 +4653,15 @@ fn calc_normal(p: V3, kind: ModelKind, faction: u8, unit_id: u8, anim: u8, pose:
 fn march_shadow(ro: V3, rd: V3, kind: ModelKind, faction: u8, unit_id: u8, anim: u8, pose: &FramePose, t_max: f32) -> f32 {
     let mut t = 0.025;
     let mut res = 1.0f32;
-    for _ in 0..22 {
+    #[cfg(target_arch = "wasm32")]
+    let (steps, min_step, max_step) = (8usize, 0.040f32, 0.26f32);
+    #[cfg(not(target_arch = "wasm32"))]
+    let (steps, min_step, max_step) = (22usize, 0.018f32, 0.16f32);
+    for _ in 0..steps {
         let d = eval_model(ro.add(rd.mul(t)), kind, faction, unit_id, anim, pose).d;
         if d < 0.004 { return 0.0; }
         res = res.min(7.5 * d / t);
-        t += d.clamp(0.018, 0.16);
+        t += d.clamp(min_step, max_step);
         if t > t_max { break; }
     }
     res.clamp(0.0, 1.0)
@@ -4666,12 +4670,22 @@ fn march_shadow(ro: V3, rd: V3, kind: ModelKind, faction: u8, unit_id: u8, anim:
 #[inline(always)]
 fn calc_ao(p: V3, n: V3, kind: ModelKind, faction: u8, unit_id: u8, anim: u8, pose: &FramePose) -> f32 {
     let mut occ = 0.0f32;
-    let mut w = 0.55f32;
-    for i in 1..=4 {
-        let h = 0.042 * (i as f32);
-        let d = eval_model(p.add(n.mul(h)), kind, faction, unit_id, anim, pose).d;
-        occ += (h - d).max(0.0) * w;
-        w *= 0.65;
+    #[cfg(target_arch = "wasm32")]
+    {
+        let d1 = eval_model(p.add(n.mul(0.055)), kind, faction, unit_id, anim, pose).d;
+        occ += (0.055 - d1).max(0.0) * 0.72;
+        let d2 = eval_model(p.add(n.mul(0.130)), kind, faction, unit_id, anim, pose).d;
+        occ += (0.130 - d2).max(0.0) * 0.45;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let mut w = 0.55f32;
+        for i in 1..=4 {
+            let h = 0.042 * (i as f32);
+            let d = eval_model(p.add(n.mul(h)), kind, faction, unit_id, anim, pose).d;
+            occ += (h - d).max(0.0) * w;
+            w *= 0.65;
+        }
     }
     (1.0 - occ * 2.3).clamp(0.32, 1.0)
 }
@@ -5121,15 +5135,19 @@ pub fn bake_iso_frame_pair(
                     let s_disc = disc.sqrt();
                     let mut t = (-b_dot - s_disc).max(0.0);
                     let t_max = (-b_dot + s_disc).min(9.0);
-                    for _ in 0..56 {
+                    #[cfg(target_arch = "wasm32")]
+                    let (max_steps, hit_eps, min_step) = (28usize, 0.0045f32, 0.0150f32);
+                    #[cfg(not(target_arch = "wasm32"))]
+                    let (max_steps, hit_eps, min_step) = (56usize, 0.0020f32, 0.0080f32);
+                    for _ in 0..max_steps {
                         if t > t_max { break; }
                         let pos = ro.add(fwd.mul(t));
                         let res = eval_model(pos, kind, faction, unit_id, anim, &pose);
-                        if res.d < 0.0020 {
+                        if res.d < hit_eps {
                             hit_mat = Some((pos, res.m, t));
                             break;
                         }
-                        t += res.d.max(0.0080);
+                        t += res.d.max(min_step);
                     }
                 }
 

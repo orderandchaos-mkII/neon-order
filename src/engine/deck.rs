@@ -12,8 +12,11 @@
 //     + compact shareable `NO1-...` Deck Codes + 3 curated Starter Armies!
 // ============================================================================
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::fs;
-use std::path::{Path, PathBuf};
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::Path;
+use std::path::PathBuf;
 
 use crate::engine::factions::{
     faction_transports, FACTION_AEGIS, FACTION_CHIMERA, FACTION_FERRUM, FACTION_META,
@@ -2199,12 +2202,18 @@ impl ArmyDeck {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn armies_dir() -> PathBuf {
     let base = std::env::var("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .or_else(|_| std::env::var("HOME").map(|h| PathBuf::from(h).join(".config")))
         .unwrap_or_else(|_| PathBuf::from("."));
     base.join("neon-order").join("armies")
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn armies_dir() -> PathBuf {
+    PathBuf::from("localStorage://neon-order/armies")
 }
 
 fn slugify(name: &str) -> String {
@@ -2220,6 +2229,7 @@ fn slugify(name: &str) -> String {
     if s.is_empty() { "army".to_string() } else { s }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn save_army_to_dir(dir: &Path, deck: &ArmyDeck) -> std::io::Result<PathBuf> {
     fs::create_dir_all(dir)?;
     let path = dir.join(format!("{}.json", slugify(&deck.name)));
@@ -2227,6 +2237,7 @@ pub fn save_army_to_dir(dir: &Path, deck: &ArmyDeck) -> std::io::Result<PathBuf>
     Ok(path)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn delete_army_in_dir(dir: &Path, name: &str) -> std::io::Result<()> {
     let path = dir.join(format!("{}.json", slugify(name)));
     if path.exists() {
@@ -2235,6 +2246,20 @@ pub fn delete_army_in_dir(dir: &Path, name: &str) -> std::io::Result<()> {
     Ok(())
 }
 
+fn combine_with_official_regiments(custom: Vec<ArmyDeck>) -> Vec<ArmyDeck> {
+    let mut combined = Vec::with_capacity(custom.len() + NUM_LAUNCH_FACTIONS * OFFICIAL_REGIMENTS_PER_FACTION);
+    for fac in 0..NUM_LAUNCH_FACTIONS as u8 {
+        for reg in ArmyDeck::faction_regiments(fac) {
+            if !custom.iter().any(|d| d.name.eq_ignore_ascii_case(&reg.name)) {
+                combined.push(reg);
+            }
+        }
+    }
+    combined.extend(custom);
+    combined
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub fn load_armies_from_dir(dir: &Path) -> Vec<ArmyDeck> {
     let mut out = Vec::new();
     if let Ok(entries) = fs::read_dir(dir) {
@@ -2252,28 +2277,71 @@ pub fn load_armies_from_dir(dir: &Path) -> Vec<ArmyDeck> {
             }
         }
     }
-    // Always include all 30 official combined-arms Regiments (10 per launch faction!) first
-    // unless overridden by a saved deck of the exact same name, followed by custom saved decks!
-    let mut combined = Vec::with_capacity(out.len() + NUM_LAUNCH_FACTIONS * OFFICIAL_REGIMENTS_PER_FACTION);
-    for fac in 0..NUM_LAUNCH_FACTIONS as u8 {
-        for reg in ArmyDeck::faction_regiments(fac) {
-            if !out.iter().any(|d| d.name.eq_ignore_ascii_case(&reg.name)) {
-                combined.push(reg);
-            }
-        }
-    }
-    combined.extend(out);
-    combined
+    combine_with_official_regiments(out)
 }
 
+#[cfg(target_arch = "wasm32")]
+const WASM_ARMY_PREFIX: &str = "neon_order_army_";
+
+#[cfg(target_arch = "wasm32")]
+fn wasm_storage() -> Option<web_sys::Storage> {
+    web_sys::window().and_then(|w| w.local_storage().ok().flatten())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub fn save_army(deck: &ArmyDeck) -> std::io::Result<PathBuf> {
     save_army_to_dir(&armies_dir(), deck)
 }
 
+#[cfg(target_arch = "wasm32")]
+pub fn save_army(deck: &ArmyDeck) -> std::io::Result<PathBuf> {
+    let key = format!("{}{}", WASM_ARMY_PREFIX, slugify(&deck.name));
+    if let Some(st) = wasm_storage() {
+        let _ = st.set_item(&key, &deck.to_json());
+    }
+    Ok(PathBuf::from(key))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub fn delete_army(name: &str) -> std::io::Result<()> {
     delete_army_in_dir(&armies_dir(), name)
 }
 
+#[cfg(target_arch = "wasm32")]
+pub fn delete_army(name: &str) -> std::io::Result<()> {
+    let key = format!("{}{}", WASM_ARMY_PREFIX, slugify(name));
+    if let Some(st) = wasm_storage() {
+        let _ = st.remove_item(&key);
+    }
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub fn load_all_armies() -> Vec<ArmyDeck> {
     load_armies_from_dir(&armies_dir())
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn load_all_armies() -> Vec<ArmyDeck> {
+    let mut custom = Vec::new();
+    if let Some(st) = wasm_storage() {
+        let len = st.length().unwrap_or(0);
+        let mut keys = Vec::new();
+        for i in 0..len {
+            if let Ok(Some(k)) = st.key(i) {
+                if k.starts_with(WASM_ARMY_PREFIX) {
+                    keys.push(k);
+                }
+            }
+        }
+        keys.sort();
+        for k in keys {
+            if let Ok(Some(txt)) = st.get_item(&k) {
+                if let Ok(deck) = ArmyDeck::from_json(&txt) {
+                    custom.push(deck);
+                }
+            }
+        }
+    }
+    combine_with_official_regiments(custom)
 }

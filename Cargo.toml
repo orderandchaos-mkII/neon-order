@@ -5,11 +5,37 @@ edition = "2024"
 default-run = "neon-order"
 description = "NEON ORDER — Native Rust low-latency cyberpunk squad-tactics RTS (WARNO x D.O.R.F.)"
 
+[lib]
+crate-type = ["cdylib", "rlib"]
+
 [dependencies]
 winit = "0.30"
 softbuffer = "0.4"
-cpal = "0.15"
 flate2 = "1"
+web-time = "1"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+cpal = "0.15"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "=0.2.130"
+js-sys = "0.3"
+console_error_panic_hook = "0.1"
+web-sys = { version = "0.3", features = [
+  "Window",
+  "Document",
+  "Element",
+  "HtmlElement",
+  "HtmlCanvasElement",
+  "Storage",
+  "AudioContext",
+  "AudioContextState",
+  "AudioDestinationNode",
+  "ScriptProcessorNode",
+  "AudioProcessingEvent",
+  "AudioBuffer",
+  "console",
+] }
 
 [profile.release]
 opt-level = 3

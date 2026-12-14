@@ -27,6 +27,7 @@
 //   - Zero per-pixel libm `floorf` / `roundf` / `sinf` calls!
 // ============================================================================
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::Mutex;
 
 use crate::engine::maps::{
@@ -289,7 +290,8 @@ pub fn render_continuous_iso_terrain(
         }
     }
 
-    // Parallelize the field blurs across threads (takes < 0.25 ms total — zones use exact crisp polygons!)
+    // Parallelize the field blurs across threads on native (sequential on wasm32)
+    #[cfg(not(target_arch = "wasm32"))]
     let (elev_smooth, water_smooth, ford_smooth, forest_smooth, urban_smooth, shadow_smooth) =
         std::thread::scope(|s| {
             let h_el = s.spawn(|| blur_field(&raw_elev, 2));
@@ -307,6 +309,15 @@ pub fn render_continuous_iso_terrain(
                 h_sh.join().unwrap(),
             )
         });
+    #[cfg(target_arch = "wasm32")]
+    let (elev_smooth, water_smooth, ford_smooth, forest_smooth, urban_smooth, shadow_smooth) = (
+        blur_field(&raw_elev, 2),
+        blur_field(&raw_water, 1),
+        blur_field(&raw_ford, 1),
+        blur_field(&raw_forest, 1),
+        blur_field(&raw_urban, 1),
+        blur_field(&raw_shadow, 1),
+    );
     let zone_sectors = &MAPS[(map_id as usize) % NUM_MAPS].sectors;
 
     // Pack `[water, ford, forest, urban]` into a single cache-friendly AoS `[f32; 4]` array!
@@ -572,11 +583,20 @@ pub fn render_continuous_iso_terrain(
         }
     }
 
-    // 3. Dynamically load-balanced multi-threaded 2x HI-RES scanline landscape shader!
-    //    64-row chunks (16 mask rows) keep all CPU cores 100% balanced across the wide isometric diamond!
+    // 3. Dynamically load-balanced multi-threaded 2x HI-RES scanline landscape shader
+    //    (or direct 1x `buf_lo` shader on wasm32 when `buf_hi` is omitted to save ~200 MB RAM!).
+    #[cfg(not(target_arch = "wasm32"))]
     let n_threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 16);
-    const CHUNK_HI_ROWS: usize = 64;
-    const CHUNK_MASK_ROWS: usize = CHUNK_HI_ROWS / 4;
+    let use_hi = buf_hi.len() == hi_w * hi_h;
+    let out_w = if use_hi { hi_w } else { iso_w };
+    let out_h = if use_hi { hi_h } else { iso_h };
+    let scale_f = if use_hi { 2.0f32 } else { 1.0f32 };
+    let inv_scale = if use_hi { 0.5f32 } else { 1.0f32 };
+    let step_w = 0.5 * inv_scale;
+    let mask_shift: usize = if use_hi { 2 } else { 1 };
+    let mask_bit: usize = (1usize << mask_shift) - 1;
+    let chunk_rows_cfg: usize = if use_hi { 64 } else { 32 };
+    let chunk_mask_rows: usize = chunk_rows_cfg >> mask_shift;
 
     let ox_f = iso_ox as f32;
     let oy_f = iso_oy as f32;
@@ -624,33 +644,22 @@ pub fn render_continuous_iso_terrain(
         (x0, y0, ux, uy, -uy, ux, len, hwt * (TILE_PX as f32))
     };
 
-    let mut work_items: Vec<(usize, &mut [u32], Option<&mut [i8]>)> = Vec::with_capacity((hi_h + CHUNK_HI_ROWS - 1) / CHUNK_HI_ROWS);
-    let mut mask_iter = zone_mask_half.chunks_mut(CHUNK_MASK_ROWS * mask_w);
-    for (ci, chunk) in buf_hi.chunks_mut(CHUNK_HI_ROWS * hi_w).enumerate() {
-        let y_start = ci * CHUNK_HI_ROWS;
+    let target_buf: &mut [u32] = if use_hi { buf_hi } else { buf_lo };
+    let mut work_items: Vec<(usize, &mut [u32], Option<&mut [i8]>)> = Vec::with_capacity((out_h + chunk_rows_cfg - 1) / chunk_rows_cfg);
+    let mut mask_iter = zone_mask_half.chunks_mut(chunk_mask_rows * mask_w);
+    for (ci, chunk) in target_buf.chunks_mut(chunk_rows_cfg * out_w).enumerate() {
+        let y_start = ci * chunk_rows_cfg;
         let m_chunk = if has_mask { mask_iter.next() } else { None };
         work_items.push((y_start, chunk, m_chunk));
     }
-    let work_q = Mutex::new(work_items.into_iter());
 
-    std::thread::scope(|scope| {
-        for _ in 0..n_threads {
-            let q_ref = &work_q;
-            scope.spawn(move || {
-                loop {
-                    let next_item = {
-                        let mut guard = q_ref.lock().unwrap();
-                        guard.next()
-                    };
-                    let Some((y_start, chunk, mut m_chunk)) = next_item else {
-                        break;
-                    };
-                    let chunk_rows = (chunk.len() / hi_w).min(hi_h - y_start);
+    let process_chunk = |y_start: usize, chunk: &mut [u32], mut m_chunk: Option<&mut [i8]>| {
+                    let chunk_rows = (chunk.len() / out_w).min(out_h - y_start);
 
                     for local_y in 0..chunk_rows {
                         let py_hi = y_start + local_y;
-                        let row = local_y * hi_w;
-                        let iy_f = (py_hi as f32) * 0.5;
+                        let row = local_y * out_w;
+                        let iy_f = (py_hi as f32) * inv_scale;
                         let dy_base = iy_f - oy_f;
                         let void_base = if (py_hi & 31) == 0 { 0x080c14 } else { 0x05080d };
 
@@ -659,35 +668,35 @@ pub fn render_continuous_iso_terrain(
                         let s_lo = dy_base - 8.0;
                         let s_hi = dy_base + 2.0;
                         if s_hi < -2.0 || s_lo > (world_wf + world_hf) * 0.5 + 2.0 {
-                            chunk[row..(row + hi_w)].fill(void_base);
+                            chunk[row..(row + out_w)].fill(void_base);
                             continue;
                         }
                         let dx0_min = (-2.0 * s_hi).max(2.0 * (s_lo - world_hf)) - 10.0;
                         let dx0_max = (2.0 * (world_wf - s_lo)).min(2.0 * s_hi) + 10.0;
-                        let px_min = (fast_floor((ox_f + dx0_min) * 2.0)).clamp(0, hi_w as i32) as usize;
-                        let px_max = (fast_floor((ox_f + dx0_max) * 2.0) + 1).clamp(0, hi_w as i32) as usize;
+                        let px_min = (fast_floor((ox_f + dx0_min) * scale_f)).clamp(0, out_w as i32) as usize;
+                        let px_max = (fast_floor((ox_f + dx0_max) * scale_f) + 1).clamp(0, out_w as i32) as usize;
 
                         if px_min > 0 {
                             chunk[row..(row + px_min)].fill(void_base);
                         }
-                        if px_max < hi_w {
-                            chunk[(row + px_max)..(row + hi_w)].fill(void_base);
+                        if px_max < out_w {
+                            chunk[(row + px_max)..(row + out_w)].fill(void_base);
                         }
-                        let write_mask_row = (py_hi & 3) == 0 && m_chunk.is_some();
-                        let mask_row_off = if write_mask_row { (local_y >> 2) * mask_w } else { 0 };
+                        let write_mask_row = (py_hi & mask_bit) == 0 && m_chunk.is_some();
+                        let mask_row_off = if write_mask_row { (local_y >> mask_shift) * mask_w } else { 0 };
                         let bayer_row = (py_hi & 3) * 4;
-                        let row_out = &mut chunk[row..(row + hi_w)];
+                        let row_out = &mut chunk[row..(row + out_w)];
 
-                        // Linear scanline stepping: as `px_hi` += 1, `dx0` += 0.5 -> `wx0` += 0.25, `wy0` -= 0.25!
-                        let dx0_start = (px_min as f32) * 0.5 - ox_f;
+                        // Linear scanline stepping: as `px_hi` += 1, `dx0` += inv_scale -> `wx0` += step_w, `wy0` -= step_w!
+                        let dx0_start = (px_min as f32) * inv_scale - ox_f;
                         let mut wx0 = dy_base + dx0_start * 0.5;
                         let mut wy0 = dy_base - dx0_start * 0.5;
 
                         for px_hi in px_min..px_max {
                             let mut wx = wx0;
                             let mut wy = wy0;
-                            wx0 += 0.25;
-                            wy0 -= 0.25;
+                            wx0 += step_w;
+                            wy0 -= step_w;
 
                             // Quick rejection outside world + max 6px sunken river border
                             if wx < 0.0 || wy < 0.0 || wx >= world_wf + 7.0 || wy >= world_hf + 7.0 {
@@ -714,8 +723,8 @@ pub fn render_continuous_iso_terrain(
                             // ULTRA-FAST BIT-EXACT PATH: Pure flat open meadow tile (skips DEM, domain warp,
                             // fields4, urban features, riverbanks, roads & shadows in ONE branch!)
                             if (tflag_fast & TFLAG_PURE_MEADOW) != 0 {
-                                if write_mask_row && (px_hi & 3) == 0 {
-                                    let mx = px_hi >> 2;
+                                if write_mask_row && (px_hi & mask_bit) == 0 {
+                                    let mx = px_hi >> mask_shift;
                                     if mx < mask_w {
                                         let zq = zquad_ref[raw_idx_fast];
                                         let best_z = if zq != ZONE_BOUNDARY {
@@ -799,8 +808,8 @@ pub fn render_continuous_iso_terrain(
                             let qfy = gy - (qy0 as f32);
 
                             // Record exact hard-edged 4-5 sided WARNO polygon zone ID at 1/2-iso resolution (O(1) on 97% of pixels!)
-                            if write_mask_row && (px_hi & 3) == 0 {
-                                let mx = px_hi >> 2;
+                            if write_mask_row && (px_hi & mask_bit) == 0 {
+                                let mx = px_hi >> mask_shift;
                                 if mx < mask_w {
                                     let z_tx = ((wx as i32) >> 4).clamp(0, MAP_W as i32 - 1) as usize;
                                     let z_ty = ((wy as i32) >> 4).clamp(0, MAP_H as i32 - 1) as usize;
@@ -1573,46 +1582,76 @@ pub fn render_continuous_iso_terrain(
                             row_out[px_hi] = (ri << 16) | (gi << 8) | bi;
                         }
                     }
-                }
-            });
-        }
-    });
+    };
 
-    // 3b. Stamp 1,000+ crisp 2x HI-RES Lived-In Environmental Micro-Props directly onto `buf_hi`
-    crate::render::doodads::stamp_world_doodads(
-        buf_hi, hi_w, hi_h, iso_ox, iso_oy, tiles, elevs, &elev_smooth, &urban_smooth, road_splines, features_raw,
-    );
-
-    // 4. Parallel SWAR 2x2 Box-Filtered Anti-Aliased 1x Mipmap Downsample (`buf_hi` -> `buf_lo`)!
-    let lo_rows_per = (iso_h + n_threads - 1) / n_threads;
-    let hi_ref: &[u32] = &*buf_hi;
-    std::thread::scope(|scope| {
-        for (strip_i, lo_chunk) in buf_lo.chunks_mut(lo_rows_per * iso_w).enumerate() {
-            let y0 = strip_i * lo_rows_per;
-            let y1 = (y0 + lo_rows_per).min(iso_h);
-            scope.spawn(move || {
-                for ly in y0..y1 {
-                    let dst_row = &mut lo_chunk[(ly - y0) * iso_w..(ly - y0 + 1) * iso_w];
-                    let src_r0 = &hi_ref[(ly * 2) * hi_w..(ly * 2 + 1) * hi_w];
-                    let src_r1 = &hi_ref[(ly * 2 + 1) * hi_w..(ly * 2 + 2) * hi_w];
-                    for ((dst, p01), p23) in dst_row
-                        .iter_mut()
-                        .zip(src_r0.chunks_exact(2))
-                        .zip(src_r1.chunks_exact(2))
-                    {
-                        let p0 = p01[0];
-                        let p1 = p01[1];
-                        let p2 = p23[0];
-                        let p3 = p23[1];
-                        // SWAR 2-channel pack (RB together, G separate) — 100% bit-identical to 3-channel!
-                        let rb = ((p0 & 0x00ff_00ff) + (p1 & 0x00ff_00ff) + (p2 & 0x00ff_00ff) + (p3 & 0x00ff_00ff)) >> 2;
-                        let g = ((p0 & 0x0000_ff00) + (p1 & 0x0000_ff00) + (p2 & 0x0000_ff00) + (p3 & 0x0000_ff00)) >> 2;
-                        *dst = (rb & 0x00ff_00ff) | (g & 0x0000_ff00);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let work_q = Mutex::new(work_items.into_iter());
+        let proc_ref = &process_chunk;
+        std::thread::scope(|scope| {
+            for _ in 0..n_threads {
+                let q_ref = &work_q;
+                scope.spawn(move || {
+                    loop {
+                        let next_item = {
+                            let mut guard = q_ref.lock().unwrap();
+                            guard.next()
+                        };
+                        let Some((y_start, chunk, m_chunk)) = next_item else {
+                            break;
+                        };
+                        proc_ref(y_start, chunk, m_chunk);
                     }
+                });
+            }
+        });
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        for (y_start, chunk, m_chunk) in work_items {
+            process_chunk(y_start, chunk, m_chunk);
+        }
+    }
+
+    if use_hi {
+        // 3b. Stamp 1,000+ crisp 2x HI-RES Lived-In Environmental Micro-Props directly onto `buf_hi`
+        crate::render::doodads::stamp_world_doodads(
+            buf_hi, hi_w, hi_h, iso_ox, iso_oy, tiles, elevs, &elev_smooth, &urban_smooth, road_splines, features_raw,
+        );
+
+        // 4. Parallel SWAR 2x2 Box-Filtered Anti-Aliased 1x Mipmap Downsample (`buf_hi` -> `buf_lo`)!
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let lo_rows_per = (iso_h + n_threads - 1) / n_threads;
+            let hi_ref: &[u32] = &*buf_hi;
+            std::thread::scope(|scope| {
+                for (strip_i, lo_chunk) in buf_lo.chunks_mut(lo_rows_per * iso_w).enumerate() {
+                    let y0 = strip_i * lo_rows_per;
+                    let y1 = (y0 + lo_rows_per).min(iso_h);
+                    scope.spawn(move || {
+                        for ly in y0..y1 {
+                            let dst_row = &mut lo_chunk[(ly - y0) * iso_w..(ly - y0 + 1) * iso_w];
+                            let src_r0 = &hi_ref[(ly * 2) * hi_w..(ly * 2 + 1) * hi_w];
+                            let src_r1 = &hi_ref[(ly * 2 + 1) * hi_w..(ly * 2 + 2) * hi_w];
+                            for ((dst, p01), p23) in dst_row
+                                .iter_mut()
+                                .zip(src_r0.chunks_exact(2))
+                                .zip(src_r1.chunks_exact(2))
+                            {
+                                let p0 = p01[0];
+                                let p1 = p01[1];
+                                let p2 = p23[0];
+                                let p3 = p23[1];
+                                let rb = ((p0 & 0x00ff_00ff) + (p1 & 0x00ff_00ff) + (p2 & 0x00ff_00ff) + (p3 & 0x00ff_00ff)) >> 2;
+                                let g = ((p0 & 0x0000_ff00) + (p1 & 0x0000_ff00) + (p2 & 0x0000_ff00) + (p3 & 0x0000_ff00)) >> 2;
+                                *dst = (rb & 0x00ff_00ff) | (g & 0x0000_ff00);
+                            }
+                        }
+                    });
                 }
             });
         }
-    });
+    }
 }
 
 /// Ultra-fast (< 0.03 ms!) localized dirty-tile rubble patch for collapsed buildings!
@@ -1631,11 +1670,54 @@ pub fn patch_rubble_tile_2x(
 ) {
     let hi_w = iso_w * 2;
     let hi_h = iso_h * 2;
+    let use_hi = buf_hi.len() == hi_w * hi_h;
     let ez = if elev == 0 { -6.0f32 } else { 0.0f32 };
     let cx_w = (tx as f32) * 16.0 + 8.0;
     let cy_w = (ty as f32) * 16.0 + 8.0;
     let ix_c = (cx_w - cy_w) + (iso_ox as f32);
     let iy_c = (cx_w + cy_w) * 0.5 + (iso_oy as f32) - ez;
+
+    let ox_f = iso_ox as f32;
+    let oy_f = iso_oy as f32;
+
+    if !use_hi {
+        let pad_x = 24i32;
+        let pad_y = 14i32;
+        let lx0 = (ix_c as i32 - pad_x).clamp(0, iso_w as i32 - 1) as usize;
+        let lx1 = (ix_c as i32 + pad_x).clamp(0, iso_w as i32 - 1) as usize;
+        let ly0 = (iy_c as i32 - pad_y).clamp(0, iso_h as i32 - 1) as usize;
+        let ly1 = (iy_c as i32 + pad_y).clamp(0, iso_h as i32 - 1) as usize;
+        let dx0_start = (lx0 as f32) - ox_f;
+        for py in ly0..=ly1 {
+            let dy_base = (py as f32) - oy_f + ez;
+            let row = &mut buf_lo[py * iso_w..(py + 1) * iso_w];
+            let mut wx = dy_base + dx0_start * 0.5;
+            let mut wy = dy_base - dx0_start * 0.5;
+            for px in lx0..=lx1 {
+                let edge_d = (wx - cx_w).abs().max((wy - cy_w).abs());
+                if edge_d <= 11.5 {
+                    let (rr, rg, rb, rbump) = tex.sample(TEX_RUBBLE, (wx * 2.0) as i32, (wy * 2.0) as i32);
+                    let lit = 0.85 + rbump * 0.30;
+                    let sr = ((rr * lit).clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
+                    let sg = ((rg * lit).clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
+                    let sb = ((rb * lit).clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
+                    if edge_d <= 8.2 {
+                        row[px] = (sr << 16) | (sg << 8) | sb;
+                    } else {
+                        let a256 = (((11.5 - edge_d) * (1.0 / 3.3)).clamp(0.0, 1.0) * 256.0 + 0.5) as u32;
+                        let inv256 = 256 - a256;
+                        let dst = row[px];
+                        let out_rb = (((dst & 0x00ff_00ff) * inv256 + ((sr << 16) | sb) * a256) >> 8) & 0x00ff_00ff;
+                        let out_g = (((dst & 0x0000_ff00) * inv256 + (sg << 8) * a256) >> 8) & 0x0000_ff00;
+                        row[px] = out_rb | out_g;
+                    }
+                }
+                wx += 0.5;
+                wy -= 0.5;
+            }
+        }
+        return;
+    }
 
     let pad_x = 46i32;
     let pad_y = 26i32;
@@ -1644,8 +1726,6 @@ pub fn patch_rubble_tile_2x(
     let hy0 = ((iy_c * 2.0) as i32 - pad_y).clamp(0, hi_h as i32 - 1) as usize;
     let hy1 = ((iy_c * 2.0) as i32 + pad_y).clamp(0, hi_h as i32 - 1) as usize;
 
-    let ox_f = iso_ox as f32;
-    let oy_f = iso_oy as f32;
     let dx0_start = (hx0 as f32) * 0.5 - ox_f;
     for py_hi in hy0..=hy1 {
         let dy_base = (py_hi as f32) * 0.5 - oy_f + ez;

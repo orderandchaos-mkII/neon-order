@@ -16,28 +16,48 @@ pub mod synth;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
+#[cfg(not(target_arch = "wasm32"))]
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+#[cfg(not(target_arch = "wasm32"))]
 use cpal::{SampleFormat, Stream, StreamConfig};
+
+#[cfg(target_arch = "wasm32")]
+use wasm_bindgen::closure::Closure;
+#[cfg(target_arch = "wasm32")]
+use wasm_bindgen::JsCast;
 
 use crate::audio::mixer::{AudioShared, PlayCmd, RealtimeMixer};
 use crate::audio::synth::{SfxId, SoundBank, SFX_POLICIES};
 use crate::engine::sim::Simulation;
 use crate::engine::types::*;
 
+#[cfg(target_arch = "wasm32")]
+struct WebAudioHandle {
+    ctx: web_sys::AudioContext,
+    _proc: web_sys::ScriptProcessorNode,
+    _cb: Closure<dyn FnMut(web_sys::AudioProcessingEvent)>,
+}
+
 pub struct SoundEngine {
     shared: Arc<AudioShared>,
+    #[cfg(not(target_arch = "wasm32"))]
     _stream: Option<Stream>,
+    #[cfg(target_arch = "wasm32")]
+    web_audio: Option<WebAudioHandle>,
+    #[cfg(target_arch = "wasm32")]
+    enable_hardware: bool,
     pub backend_label: String,
     rng: u32,
     combat_heat: f32,
 }
 
 impl SoundEngine {
-    /// Initialize real-time cpal audio stream (PipeWire/ALSA). Falls back silently if no device.
+    /// Initialize real-time audio stream (native PipeWire/ALSA via cpal, or Web Audio API on wasm32).
     pub fn new(enable_hardware: bool) -> Self {
         let bank = SoundBank::build(Some("assets/sfx"));
         let shared = AudioShared::new(bank);
 
+        #[cfg(not(target_arch = "wasm32"))]
         let (stream, label) = if enable_hardware {
             match Self::open_cpal_stream(shared.clone()) {
                 Ok((st, desc)) => (Some(st), desc),
@@ -47,15 +67,77 @@ impl SoundEngine {
             (None, "HEADLESS".to_string())
         };
 
+        #[cfg(target_arch = "wasm32")]
+        let label = if enable_hardware {
+            "WEBAUDIO (CLICK TO UNLOCK)".to_string()
+        } else {
+            "HEADLESS".to_string()
+        };
+
         Self {
             shared,
+            #[cfg(not(target_arch = "wasm32"))]
             _stream: stream,
+            #[cfg(target_arch = "wasm32")]
+            web_audio: None,
+            #[cfg(target_arch = "wasm32")]
+            enable_hardware,
             backend_label: label,
             rng: 0x51a7_c0de,
             combat_heat: 0.18,
         }
     }
 
+    /// On browsers, Web Audio API requires a user gesture before audio starts playing.
+    /// Call on any pointer/key event to initialize & resume our procedural synthwave mixer.
+    pub fn unlock_web_audio(&mut self) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            if !self.enable_hardware {
+                return;
+            }
+            if let Some(handle) = &self.web_audio {
+                if handle.ctx.state() == web_sys::AudioContextState::Suspended {
+                    let _ = handle.ctx.resume();
+                }
+                return;
+            }
+            if let Ok(ctx) = web_sys::AudioContext::new() {
+                let sr = ctx.sample_rate().max(22050.0) as u32;
+                // 2048 frames (~42ms @ 48kHz): zero underrun risk on single-threaded WASM!
+                if let Ok(proc_node) = ctx.create_script_processor_with_buffer_size_and_number_of_input_channels_and_number_of_output_channels(2048, 0, 2) {
+                    let mut mixer = RealtimeMixer::new(self.shared.clone(), sr);
+                    let mut scratch = vec![0.0f32; 2048 * 2];
+                    let mut left = vec![0.0f32; 2048];
+                    let mut right = vec![0.0f32; 2048];
+                    let cb = Closure::<dyn FnMut(web_sys::AudioProcessingEvent)>::new(move |ev: web_sys::AudioProcessingEvent| {
+                        if let Ok(out_buf) = ev.output_buffer() {
+                            let frames = out_buf.length() as usize;
+                            if scratch.len() != frames * 2 {
+                                scratch.resize(frames * 2, 0.0);
+                                left.resize(frames, 0.0);
+                                right.resize(frames, 0.0);
+                            }
+                            mixer.render_interleaved(&mut scratch, 2);
+                            for i in 0..frames {
+                                left[i] = scratch[i * 2];
+                                right[i] = scratch[i * 2 + 1];
+                            }
+                            let _ = out_buf.copy_to_channel(&left, 0);
+                            let _ = out_buf.copy_to_channel(&right, 1);
+                        }
+                    });
+                    proc_node.set_onaudioprocess(Some(cb.as_ref().unchecked_ref()));
+                    let _ = proc_node.connect_with_audio_node(&ctx.destination());
+                    let _ = ctx.resume();
+                    self.backend_label = format!("WEBAUDIO {}HZ 2CH", sr);
+                    self.web_audio = Some(WebAudioHandle { ctx, _proc: proc_node, _cb: cb });
+                }
+            }
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn open_cpal_stream(shared: Arc<AudioShared>) -> Result<(Stream, String), String> {
         let host = cpal::default_host();
         let device = host
@@ -118,6 +200,21 @@ impl SoundEngine {
 
         stream.play().map_err(|e| format!("stream play: {e}"))?;
         Ok((stream, format!("{} {}HZ {}CH", dev_name.chars().take(12).collect::<String>(), sr, ch)))
+    }
+
+    #[inline]
+    pub fn is_web_audio_unlocked(&self) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        {
+            if let Some(handle) = &self.web_audio {
+                return handle.ctx.state() == web_sys::AudioContextState::Running;
+            }
+            false
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            true
+        }
     }
 
     #[inline]

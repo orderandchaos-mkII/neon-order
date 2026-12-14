@@ -1,0 +1,869 @@
+/* ============================================================================
+   NEON ORDER // AAA Browser Command Deck (`play.html`)
+   Matches the Obsidian Steel + Dynamic Chromatic Design System of `style.css`
+   ============================================================================ */
+
+:root {
+  --bg-void: #05080d;
+  --bg-obsidian: #080d15;
+  --bg-panel: #0c131f;
+  --bg-panel-elev: #111b2b;
+  --bg-recess: #060a11;
+
+  --line-hair: rgba(148, 174, 210, 0.14);
+  --line-steel: rgba(148, 174, 210, 0.28);
+  --line-bright: rgba(210, 228, 250, 0.44);
+
+  --txt-primary: #eef4fc;
+  --txt-secondary: #b7c6da;
+  --txt-muted: #7a8da6;
+  --txt-dim: #52647c;
+
+  --accent: #38bdf8;
+  --accent-hi: #7dd3fc;
+  --accent-glow: rgba(56, 189, 248, 0.34);
+  --accent-tint: rgba(56, 189, 248, 0.10);
+
+  --ferrum: #fb923c;
+  --chimera: #e879f9;
+  --emerald: #34d399;
+  --amber: #f59e0b;
+  --crimson: #f87171;
+
+  --font-display: 'Chakra Petch', 'Barlow Condensed', system-ui, sans-serif;
+  --font-cond: 'Barlow Condensed', 'Chakra Petch', system-ui, sans-serif;
+  --font-body: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+
+  --cut-sm: polygon(0 5px, 5px 0, calc(100% - 5px) 0, 100% 5px, 100% calc(100% - 5px), calc(100% - 5px) 100%, 5px 100%, 0 calc(100% - 5px));
+  --cut-md: polygon(0 12px, 12px 0, calc(100% - 12px) 0, 100% 12px, 100% calc(100% - 12px), calc(100% - 12px) 100%, 12px 100%, 0 calc(100% - 12px));
+  --cut-btn: polygon(0 0, calc(100% - 10px) 0, 100% 10px, 100% 100%, 10px 100%, 0 calc(100% - 10px));
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+
+  --deck-bar-h: 50px;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg-void);
+  color: var(--txt-primary);
+  font-family: var(--font-body);
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+a { color: inherit; text-decoration: none; }
+button { font-family: inherit; cursor: pointer; background: none; border: none; color: inherit; }
+
+/* ---- Full-Viewport Command Deck Shell ---- */
+.deck-shell {
+  display: flex;
+  flex-direction: column;
+  width: 100vw;
+  height: 100dvh;
+  background: #04070c;
+  position: relative;
+}
+
+/* ---- Top Hairline Chromatic Strip ---- */
+.deck-accent-top {
+  height: 2px;
+  flex-shrink: 0;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(56, 189, 248, 0.25) 14%,
+    var(--accent) 50%,
+    rgba(251, 146, 60, 0.45) 86%,
+    transparent 100%
+  );
+  box-shadow: 0 0 14px var(--accent-glow);
+}
+
+/* ---- Tactical 50px Command Header ---- */
+.deck-bar {
+  height: var(--deck-bar-h);
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 14px;
+  background:
+    linear-gradient(180deg, rgba(12, 19, 31, 0.96) 0%, rgba(7, 11, 19, 0.98) 100%);
+  border-bottom: 1px solid rgba(148, 174, 210, 0.18);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.55);
+  position: relative;
+  z-index: 40;
+}
+
+.deck-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.deck-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  flex-shrink: 0;
+  padding: 4px 6px 4px 2px;
+  transition: opacity 0.2s ease;
+}
+.deck-brand:hover { opacity: 0.9; }
+
+.deck-brand-mark {
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  filter: drop-shadow(0 0 8px var(--accent-glow));
+}
+
+.deck-brand-text {
+  display: flex;
+  flex-direction: column;
+  line-height: 1;
+}
+
+.deck-brand-name {
+  font-family: var(--font-display);
+  font-size: 0.95rem;
+  font-weight: 700;
+  letter-spacing: 0.18em;
+  color: #ffffff;
+}
+
+.deck-brand-sub {
+  font-family: var(--font-mono);
+  font-size: 0.56rem;
+  letter-spacing: 0.18em;
+  color: var(--accent);
+  margin-top: 3px;
+}
+
+.deck-sep {
+  width: 1px;
+  height: 22px;
+  background: linear-gradient(180deg, transparent, rgba(148, 174, 210, 0.28), transparent);
+  flex-shrink: 0;
+}
+
+/* Live Phase Badge */
+.phase-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 10px;
+  background: rgba(56, 189, 248, 0.08);
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  clip-path: var(--cut-sm);
+  font-family: var(--font-mono);
+  font-size: 0.65rem;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  color: var(--accent-hi);
+  white-space: nowrap;
+}
+
+.phase-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 8px var(--accent);
+  animation: pulseGlow 2s ease-in-out infinite;
+}
+
+.phase-badge[data-phase="LIVE COMBAT"] {
+  background: rgba(52, 211, 153, 0.10);
+  border-color: rgba(52, 211, 153, 0.36);
+  color: #6ee7b7;
+}
+.phase-badge[data-phase="LIVE COMBAT"] .phase-dot {
+  background: var(--emerald);
+  box-shadow: 0 0 9px var(--emerald);
+}
+.phase-badge[data-phase="DEPLOY"] {
+  background: rgba(251, 146, 60, 0.12);
+  border-color: rgba(251, 146, 60, 0.38);
+  color: #fdba74;
+}
+.phase-badge[data-phase="DEPLOY"] .phase-dot {
+  background: var(--ferrum);
+  box-shadow: 0 0 9px var(--ferrum);
+}
+.phase-badge[data-phase="ARMORY"] {
+  background: rgba(232, 121, 249, 0.10);
+  border-color: rgba(232, 121, 249, 0.35);
+  color: #f5d0fe;
+}
+.phase-badge[data-phase="ARMORY"] .phase-dot {
+  background: var(--chimera);
+  box-shadow: 0 0 9px var(--chimera);
+}
+
+@keyframes pulseGlow {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.8); }
+}
+
+/* Live Hardware Telemetry Strip */
+.deck-telemetry {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--font-mono);
+  font-size: 0.66rem;
+  color: var(--txt-muted);
+}
+
+.tele-chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  padding: 3px 8px;
+  background: rgba(6, 10, 17, 0.78);
+  border: 1px solid rgba(148, 174, 210, 0.14);
+  border-radius: 2px;
+  white-space: nowrap;
+}
+.tele-chip .k {
+  color: var(--txt-dim);
+  font-size: 0.58rem;
+  letter-spacing: 0.12em;
+}
+.tele-chip .v {
+  color: var(--txt-primary);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.tele-chip.fps-good .v { color: var(--emerald); }
+.tele-chip.fps-mid .v { color: var(--amber); }
+.tele-chip.fps-low .v { color: var(--crimson); }
+
+/* Pixel Scale Segmented Control */
+.scale-group {
+  display: inline-flex;
+  align-items: center;
+  background: rgba(6, 10, 17, 0.86);
+  border: 1px solid rgba(148, 174, 210, 0.20);
+  padding: 2px;
+  gap: 2px;
+}
+
+.scale-btn {
+  font-family: var(--font-mono);
+  font-size: 0.62rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--txt-muted);
+  padding: 3px 7px;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.scale-btn:hover {
+  color: #ffffff;
+  background: rgba(56, 189, 248, 0.10);
+}
+.scale-btn.active {
+  color: #04080f;
+  background: var(--accent);
+  box-shadow: 0 0 10px var(--accent-glow);
+}
+
+/* Right Action Controls */
+.deck-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.deck-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px;
+  background: rgba(16, 26, 42, 0.78);
+  border: 1px solid rgba(148, 174, 210, 0.24);
+  clip-path: var(--cut-sm);
+  font-family: var(--font-mono);
+  font-size: 0.66rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--txt-secondary);
+  white-space: nowrap;
+  transition: border-color 0.18s ease, background 0.18s ease, color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.deck-btn svg {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+}
+
+.deck-btn:hover {
+  border-color: var(--accent);
+  color: #ffffff;
+  background: rgba(56, 189, 248, 0.14);
+}
+
+.deck-btn.is-active {
+  border-color: rgba(56, 189, 248, 0.55);
+  color: var(--accent-hi);
+  background: rgba(56, 189, 248, 0.14);
+}
+
+.deck-btn.is-warn {
+  border-color: rgba(245, 158, 11, 0.55);
+  color: #fcd34d;
+  background: rgba(245, 158, 11, 0.12);
+}
+
+.deck-btn.is-muted {
+  border-color: rgba(248, 113, 113, 0.45);
+  color: #fca5a5;
+  background: rgba(248, 113, 113, 0.10);
+}
+
+.deck-btn-primary {
+  background: linear-gradient(135deg, rgba(56, 189, 248, 0.22), rgba(56, 189, 248, 0.08));
+  border-color: rgba(56, 189, 248, 0.52);
+  color: #ffffff;
+}
+.deck-btn-primary:hover {
+  background: var(--accent);
+  color: #04080f;
+  box-shadow: 0 0 18px var(--accent-glow);
+}
+
+/* ---- Interactive Canvas Stage ---- */
+.play-stage {
+  position: relative;
+  flex: 1 1 auto;
+  width: 100%;
+  min-height: 0;
+  background: #04060a;
+  overflow: hidden;
+}
+
+#neon-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  outline: none;
+  background: #04060a;
+}
+
+/* Subtle tactical corner accents inside viewport (non-interactive) */
+.stage-corner {
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  pointer-events: none;
+  z-index: 6;
+  opacity: 0.45;
+}
+.stage-corner.tl { top: 6px; left: 6px; border-top: 1.5px solid var(--accent); border-left: 1.5px solid var(--accent); }
+.stage-corner.tr { top: 6px; right: 6px; border-top: 1.5px solid var(--accent); border-right: 1.5px solid var(--accent); }
+.stage-corner.bl { bottom: 6px; left: 6px; border-bottom: 1.5px solid var(--accent); border-left: 1.5px solid var(--accent); }
+.stage-corner.br { bottom: 6px; right: 6px; border-bottom: 1.5px solid var(--accent); border-right: 1.5px solid var(--accent); }
+
+/* Floating Audio Unlock Hint Toast (disappears automatically on first click/key!) */
+.audio-hint {
+  position: absolute;
+  left: 50%;
+  bottom: 132px;
+  transform: translateX(-50%) translateY(10px);
+  z-index: 15;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 14px;
+  background: rgba(7, 12, 20, 0.92);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  clip-path: var(--cut-sm);
+  font-family: var(--font-mono);
+  font-size: 0.65rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  color: var(--accent-hi);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.35s var(--ease-out), transform 0.35s var(--ease-out);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.65);
+  white-space: nowrap;
+}
+.audio-hint.visible {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}
+
+/* ============================================================================
+   CINEMATIC AAA BOOT SEQUENCE OVERLAY
+   ============================================================================ */
+.boot-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: #05080d;
+  transition: opacity 0.55s var(--ease-out), visibility 0.55s ease;
+}
+
+.boot-overlay::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(ellipse 75% 65% at 50% 45%, rgba(56, 189, 248, 0.14), rgba(5, 8, 13, 0.94) 70%),
+    url('../assets/art/hero_keyart.webp') center / cover no-repeat;
+  opacity: 0.36;
+  filter: saturate(0.85) contrast(1.08);
+}
+
+.boot-overlay::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(rgba(56, 189, 248, 0.04) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(56, 189, 248, 0.04) 1px, transparent 1px);
+  background-size: 40px 40px;
+  mask-image: radial-gradient(circle at 50% 50%, black 20%, transparent 78%);
+  pointer-events: none;
+}
+
+.boot-overlay.is-hidden {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.boot-card {
+  position: relative;
+  z-index: 2;
+  width: 100%;
+  max-width: 560px;
+  padding: 36px 36px 32px;
+  background: rgba(8, 13, 21, 0.90);
+  border: 1px solid rgba(56, 189, 248, 0.32);
+  clip-path: var(--cut-md);
+  box-shadow:
+    0 24px 80px rgba(0, 0, 0, 0.8),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  text-align: center;
+}
+
+.boot-reticle {
+  width: 82px;
+  height: 82px;
+  margin: 0 auto 18px;
+  position: relative;
+}
+
+.boot-reticle svg {
+  width: 100%;
+  height: 100%;
+  filter: drop-shadow(0 0 14px var(--accent-glow));
+}
+
+.boot-ring-outer {
+  transform-origin: 48px 48px;
+  animation: spinSlow 14s linear infinite;
+}
+.boot-ring-inner {
+  transform-origin: 48px 48px;
+  animation: spinRev 9s linear infinite;
+}
+
+@keyframes spinSlow { to { transform: rotate(360deg); } }
+@keyframes spinRev  { to { transform: rotate(-360deg); } }
+
+.boot-eyebrow {
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.24em;
+  color: var(--accent);
+  text-transform: uppercase;
+}
+
+.boot-title {
+  margin: 8px 0 4px;
+  font-family: var(--font-display);
+  font-size: clamp(1.9rem, 3.6vw, 2.55rem);
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  background: linear-gradient(180deg, #ffffff 15%, #c8d7ea 75%, #8ea4c2 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.boot-sub {
+  margin: 0 0 24px;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  letter-spacing: 0.12em;
+  color: var(--txt-muted);
+}
+
+/* Streaming Progress Bar */
+.boot-bar-wrap {
+  width: 100%;
+  height: 8px;
+  background: rgba(148, 174, 210, 0.10);
+  border: 1px solid rgba(148, 174, 210, 0.22);
+  overflow: hidden;
+  position: relative;
+}
+
+.boot-bar-fill {
+  height: 100%;
+  width: 6%;
+  background: linear-gradient(90deg, #0284c7, var(--accent), #7dd3fc);
+  box-shadow: 0 0 16px var(--accent-glow);
+  transition: width 0.18s ease-out;
+}
+
+.boot-progress-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-top: 8px;
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  color: var(--txt-secondary);
+}
+
+/* 3-Step Boot Log */
+.boot-steps {
+  margin: 22px 0 0;
+  padding: 14px 16px;
+  background: rgba(5, 8, 13, 0.78);
+  border: 1px solid rgba(148, 174, 210, 0.14);
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-family: var(--font-mono);
+  font-size: 0.69rem;
+}
+
+.boot-step {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--txt-dim);
+  transition: color 0.2s ease;
+}
+.boot-step.active { color: var(--accent-hi); }
+.boot-step.done { color: var(--emerald); }
+
+.boot-step-tag {
+  font-weight: 700;
+  width: 30px;
+  flex-shrink: 0;
+}
+.boot-step-state {
+  margin-left: auto;
+  font-size: 0.62rem;
+  letter-spacing: 0.1em;
+}
+
+.boot-foot {
+  margin-top: 18px;
+  font-family: var(--font-mono);
+  font-size: 0.64rem;
+  color: var(--txt-dim);
+  letter-spacing: 0.08em;
+}
+
+/* Error State inside Boot Card */
+.boot-error {
+  display: none;
+  margin-top: 20px;
+  padding: 16px;
+  background: rgba(248, 113, 113, 0.10);
+  border: 1px solid rgba(248, 113, 113, 0.42);
+  text-align: left;
+}
+.boot-error.visible { display: block; }
+.boot-error h3 {
+  margin: 0 0 6px;
+  font-family: var(--font-display);
+  font-size: 0.95rem;
+  letter-spacing: 0.12em;
+  color: #fca5a5;
+}
+.boot-error p {
+  margin: 0 0 12px;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: var(--txt-secondary);
+  word-break: break-word;
+}
+.boot-error-actions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+/* ============================================================================
+   SLIDE-OVER TACTICAL CONTROLS DRAWER
+   ============================================================================ */
+.drawer-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: rgba(3, 6, 11, 0.66);
+  backdrop-filter: blur(4px);
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.28s ease, visibility 0.28s ease;
+}
+.drawer-backdrop.open {
+  opacity: 1;
+  visibility: visible;
+}
+
+.controls-drawer {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 70;
+  width: min(440px, 94vw);
+  background: linear-gradient(180deg, #0b121e 0%, #070b13 100%);
+  border-left: 1px solid rgba(56, 189, 248, 0.34);
+  box-shadow: -20px 0 60px rgba(0, 0, 0, 0.8);
+  transform: translateX(102%);
+  transition: transform 0.34s var(--ease-out);
+  display: flex;
+  flex-direction: column;
+}
+.controls-drawer.open {
+  transform: translateX(0);
+}
+
+.drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 20px;
+  border-bottom: 1px solid rgba(148, 174, 210, 0.18);
+  background: rgba(5, 8, 13, 0.8);
+}
+
+.drawer-head-title {
+  display: flex;
+  flex-direction: column;
+}
+.drawer-head-title small {
+  font-family: var(--font-mono);
+  font-size: 0.62rem;
+  letter-spacing: 0.2em;
+  color: var(--accent);
+}
+.drawer-head-title h2 {
+  margin: 3px 0 0;
+  font-family: var(--font-display);
+  font-size: 1.15rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: #ffffff;
+}
+
+.drawer-close {
+  height: 30px;
+  padding: 0 11px;
+  border: 1px solid rgba(148, 174, 210, 0.3);
+  clip-path: var(--cut-sm);
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: var(--txt-secondary);
+}
+.drawer-close:hover {
+  border-color: var(--accent);
+  color: #ffffff;
+  background: rgba(56, 189, 248, 0.15);
+}
+
+.drawer-body {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: 18px 20px 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  user-select: text;
+  scrollbar-width: thin;
+  scrollbar-color: #243650 #060a11;
+}
+.drawer-body::-webkit-scrollbar { width: 8px; }
+.drawer-body::-webkit-scrollbar-track { background: #060a11; }
+.drawer-body::-webkit-scrollbar-thumb { background: #243650; border: 2px solid #060a11; }
+.drawer-body::-webkit-scrollbar-thumb:hover { background: var(--accent); }
+
+.drawer-sec h3 {
+  margin: 0 0 10px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid rgba(148, 174, 210, 0.15);
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.18em;
+  color: var(--accent);
+  text-transform: uppercase;
+}
+
+.key-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.key-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 9px;
+  background: rgba(14, 22, 36, 0.65);
+  border: 1px solid rgba(148, 174, 210, 0.10);
+  font-size: 0.8rem;
+}
+
+.key-row .desc {
+  color: var(--txt-secondary);
+  font-size: 0.78rem;
+  text-align: right;
+}
+
+kbd {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  background: #060a11;
+  border: 1px solid rgba(148, 174, 210, 0.34);
+  border-bottom-width: 2px;
+  border-radius: 3px;
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  font-weight: 700;
+  color: #ffffff;
+  white-space: nowrap;
+}
+
+.drawer-tip {
+  padding: 12px 14px;
+  background: rgba(56, 189, 248, 0.08);
+  border-left: 2px solid var(--accent);
+  font-size: 0.78rem;
+  line-height: 1.5;
+  color: var(--txt-secondary);
+}
+.drawer-tip strong { color: #ffffff; }
+
+/* ============================================================================
+   NARROW MOBILE DESKTOP-RECOMMENDED GATE (< 900px)
+   ============================================================================ */
+.mobile-gate {
+  display: none;
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  background: rgba(5, 8, 13, 0.96);
+  padding: 24px;
+  align-items: center;
+  justify-content: center;
+}
+
+.mobile-gate-card {
+  max-width: 440px;
+  padding: 30px 26px;
+  background: var(--bg-panel);
+  border: 1px solid rgba(251, 146, 60, 0.42);
+  clip-path: var(--cut-md);
+  text-align: center;
+}
+
+.mobile-gate-card .eyebrow {
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  letter-spacing: 0.2em;
+  color: var(--ferrum);
+}
+.mobile-gate-card h2 {
+  margin: 10px 0 10px;
+  font-family: var(--font-display);
+  font-size: 1.45rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #ffffff;
+}
+.mobile-gate-card p {
+  margin: 0 0 22px;
+  font-size: 0.88rem;
+  line-height: 1.6;
+  color: var(--txt-secondary);
+}
+.mobile-gate-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.mobile-gate-actions .deck-btn {
+  justify-content: center;
+  height: 40px;
+  font-size: 0.74rem;
+}
+
+@media (max-width: 899px) {
+  body:not(.allow-narrow) .mobile-gate {
+    display: flex;
+  }
+}
+
+/* ============================================================================
+   RESPONSIVE DECK BAR BREAKPOINTS
+   ============================================================================ */
+@media (max-width: 1260px) {
+  .tele-res, .scale-group { display: none; }
+}
+
+@media (max-width: 1060px) {
+  .deck-telemetry { display: none; }
+  .deck-btn .btn-lbl-long { display: none; }
+}
+
+@media (max-width: 820px) {
+  .deck-brand-sub, .phase-badge, .deck-sep { display: none; }
+  .deck-bar { padding: 0 8px; gap: 6px; }
+  .deck-btn { padding: 0 8px; font-size: 0.62rem; }
+}
+
+@media (max-width: 640px) {
+  .deck-brand-text, #btn-video, #btn-music { display: none; }
+  .deck-controls { gap: 4px; }
+  .deck-btn { padding: 0 7px; height: 28px; }
+  .audio-hint { display: none; }
+}

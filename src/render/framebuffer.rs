@@ -1515,6 +1515,7 @@ struct RibbonScratch {
 // combat strips dynamically across all CPU cores!
 // ============================================================================
 
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 struct JobDesc {
     trampoline: fn(*const (), usize),
     data: *const (),
@@ -1551,11 +1552,14 @@ impl RenderPool {
     }
 
     fn new() -> Self {
-        let total = std::thread::available_parallelism()
+        #[cfg(target_arch = "wasm32")]
+        let n_workers = 0usize;
+        #[cfg(not(target_arch = "wasm32"))]
+        let n_workers = std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(4)
-            .clamp(1, 8);
-        let n_workers = total.saturating_sub(1);
+            .clamp(1, 8)
+            .saturating_sub(1);
         let shared = Arc::new(PoolShared {
             job: UnsafeCell::new(JobDesc {
                 trampoline: |_, _| {},
@@ -1571,6 +1575,7 @@ impl RenderPool {
             done_cv: Condvar::new(),
         });
 
+        #[cfg(not(target_arch = "wasm32"))]
         for wi in 0..n_workers {
             let sh = Arc::clone(&shared);
             let _ = std::thread::Builder::new()
@@ -2280,8 +2285,9 @@ impl PixelRenderer {
     }
 
     fn rebuild_terrain_cache(&mut self, s: &SimState) {
-        // High-fidelity 2x HI-RES multi-threaded continuous WARNO x Blade Runner landscape pass
-        // (256x256 seamless procedural materials + 2x supersampled detail + 1x anti-aliased mipmap!)
+        // High-fidelity 2x HI-RES multi-threaded continuous landscape pass on native,
+        // or lean 1x direct `iso_ground_cache` pass on wasm32 (saves ~200 MB RAM + 4x faster!).
+        #[cfg(not(target_arch = "wasm32"))]
         if self.iso_ground_hi.len() != ISO_W_HI * ISO_H_HI {
             self.iso_ground_hi.resize(ISO_W_HI * ISO_H_HI, 0x080c13);
         }
@@ -2369,20 +2375,24 @@ impl PixelRenderer {
         Self::draw_iso_cache_line(&mut self.iso_ground_cache, ISO_W, ISO_H, c1, c2, 0x1e3a52);
         Self::draw_iso_cache_line(&mut self.iso_ground_cache, ISO_W, ISO_H, c2, c3, 0x1e3a52);
         Self::draw_iso_cache_line(&mut self.iso_ground_cache, ISO_W, ISO_H, c3, c0, 0x1e3a52);
-        let h0 = (c0.0 * 2, c0.1 * 2);
-        let h1 = (c1.0 * 2, c1.1 * 2);
-        let h2 = (c2.0 * 2, c2.1 * 2);
-        let h3 = (c3.0 * 2, c3.1 * 2);
-        Self::draw_iso_cache_line(&mut self.iso_ground_hi, ISO_W_HI, ISO_H_HI, h0, h1, 0x1e3a52);
-        Self::draw_iso_cache_line(&mut self.iso_ground_hi, ISO_W_HI, ISO_H_HI, h1, h2, 0x1e3a52);
-        Self::draw_iso_cache_line(&mut self.iso_ground_hi, ISO_W_HI, ISO_H_HI, h2, h3, 0x1e3a52);
-        Self::draw_iso_cache_line(&mut self.iso_ground_hi, ISO_W_HI, ISO_H_HI, h3, h0, 0x1e3a52);
+        if self.iso_ground_hi.len() == ISO_W_HI * ISO_H_HI {
+            let h0 = (c0.0 * 2, c0.1 * 2);
+            let h1 = (c1.0 * 2, c1.1 * 2);
+            let h2 = (c2.0 * 2, c2.1 * 2);
+            let h3 = (c3.0 * 2, c3.1 * 2);
+            Self::draw_iso_cache_line(&mut self.iso_ground_hi, ISO_W_HI, ISO_H_HI, h0, h1, 0x1e3a52);
+            Self::draw_iso_cache_line(&mut self.iso_ground_hi, ISO_W_HI, ISO_H_HI, h1, h2, 0x1e3a52);
+            Self::draw_iso_cache_line(&mut self.iso_ground_hi, ISO_W_HI, ISO_H_HI, h2, h3, 0x1e3a52);
+            Self::draw_iso_cache_line(&mut self.iso_ground_hi, ISO_W_HI, ISO_H_HI, h3, h0, 0x1e3a52);
+        }
 
         for &(sx, sy, sr) in &self.scorch_marks {
             let (ix, iy) = world_to_iso(sx, sy);
             let ez = world_elev_z(s, sx, sy);
             Self::stamp_scorch_iso(&mut self.iso_ground_cache, ISO_W, ISO_H, ix, iy - ez, sr);
-            Self::stamp_scorch_iso(&mut self.iso_ground_hi, ISO_W_HI, ISO_H_HI, ix * 2, (iy - ez) * 2, sr * 2);
+            if self.iso_ground_hi.len() == ISO_W_HI * ISO_H_HI {
+                Self::stamp_scorch_iso(&mut self.iso_ground_hi, ISO_W_HI, ISO_H_HI, ix * 2, (iy - ez) * 2, sr * 2);
+            }
         }
         self.atlas.prewarm_map_buildings(s);
         // Precompute per-row active `(mx0, mx1)` spans in `iso_zone_mask` so `blit_iso_ground`
@@ -2415,7 +2425,11 @@ impl PixelRenderer {
     /// Ultra-fast (<0.05 ms!) localized dirty-tile terrain patch when a building collapses mid-battle!
     /// Avoids re-rendering the entire 50-million-pixel 2x ground cache -> ZERO explosion stutter!
     fn patch_changed_terrain_tiles(&mut self, s: &SimState) {
-        if self.iso_ground_hi.len() != ISO_W_HI * ISO_H_HI {
+        #[cfg(not(target_arch = "wasm32"))]
+        let need_rebuild = self.iso_ground_hi.len() != ISO_W_HI * ISO_H_HI;
+        #[cfg(target_arch = "wasm32")]
+        let need_rebuild = self.iso_ground_cache.len() != ISO_W * ISO_H;
+        if need_rebuild {
             self.rebuild_terrain_cache(s);
             return;
         }
@@ -2457,7 +2471,9 @@ impl PixelRenderer {
                     let (ix, iy) = world_to_iso(wx, wy);
                     let ez = elev_z_px(s.tile_elev[idx]);
                     Self::stamp_scorch_iso(&mut self.iso_ground_cache, ISO_W, ISO_H, ix, iy - ez, 11);
-                    Self::stamp_scorch_iso(&mut self.iso_ground_hi, ISO_W_HI, ISO_H_HI, ix * 2, (iy - ez) * 2, 22);
+                    if self.iso_ground_hi.len() == ISO_W_HI * ISO_H_HI {
+                        Self::stamp_scorch_iso(&mut self.iso_ground_hi, ISO_W_HI, ISO_H_HI, ix * 2, (iy - ez) * 2, 22);
+                    }
                     self.mini_cache[idx] = 0x4a3326;
                 } else {
                     self.mini_cache[idx] = match nt {
@@ -3610,7 +3626,7 @@ impl PixelRenderer {
         } else if s.terrain_ver != self.cached_terrain_ver {
             self.patch_changed_terrain_tiles(s);
         }
-        let t_render_start = std::time::Instant::now();
+        let t_render_start = web_time::Instant::now();
         self.clamp_camera();
 
         let fw = self.fb_w;

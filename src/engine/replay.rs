@@ -4,7 +4,7 @@
 // ============================================================================
 
 use std::collections::BTreeMap;
-use std::time::Instant;
+use web_time::Instant;
 
 use crate::engine::deck::ArmyDeck;
 use crate::engine::sim::Simulation;

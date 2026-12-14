@@ -1,0 +1,623 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>NEON ORDER — Live Tactical Command Deck (WebAssembly)</title>
+  <meta name="description" content="Play NEON ORDER directly in your browser. Pure-Rust deterministic cyberpunk squad-tactics RTS running natively in WebAssembly with 137 isometric units, 54 official 50-AP regiments, procedural synthwave audio, and Brutal Fog-of-War AI.">
+  <meta property="og:title" content="NEON ORDER — Play Live in Browser (WebAssembly RTS)">
+  <meta property="og:description" content="Command AEGIS, FERRUM-9, or CHIMERA directly in your browser. 137 bespoke isometric units, 54 regiments, KE/HEAT/ERA ballistics, and procedural Web Audio.">
+  <meta property="og:image" content="assets/art/hero_keyart.webp">
+  <meta name="theme-color" content="#05080d">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' fill='%2305080d'/%3E%3Cpolygon points='32,6 56,20 56,44 32,58 8,44 8,20' fill='none' stroke='%2338bdf8' stroke-width='4'/%3E%3Cpolygon points='32,16 46,32 32,48 18,32' fill='%2338bdf8' fill-opacity='0.22' stroke='%23fb923c' stroke-width='2.5'/%3E%3Ccircle cx='32' cy='32' r='4' fill='%23eef4fc'/%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Chakra+Petch:wght@600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/play.css">
+</head>
+<body>
+  <div class="deck-shell">
+    <div class="deck-accent-top" aria-hidden="true"></div>
+
+    <!-- ======================================================================
+         TACTICAL COMMAND DECK HEADER (50PX)
+         ====================================================================== -->
+    <header class="deck-bar" aria-label="NEON ORDER Browser Command Bar">
+      <div class="deck-left">
+        <a href="index.html" class="deck-brand" title="Return to NEON ORDER Portal">
+          <svg class="deck-brand-mark" viewBox="0 0 48 48" fill="none" aria-hidden="true">
+            <polygon points="24,3 43,14 43,34 24,45 5,34 5,14" stroke="#38bdf8" stroke-width="2.2"/>
+            <polygon points="24,10 37,24 24,38 11,24" fill="#38bdf8" fill-opacity="0.16" stroke="#eef4fc" stroke-width="1.5"/>
+            <circle cx="24" cy="24" r="3.5" fill="#ffffff"/>
+          </svg>
+          <span class="deck-brand-text">
+            <span class="deck-brand-name">NEON ORDER</span>
+            <span class="deck-brand-sub">WASM KERNEL // LIVE</span>
+          </span>
+        </a>
+
+        <span class="deck-sep" aria-hidden="true"></span>
+
+        <div class="phase-badge" id="phase-badge" data-phase="BOOTING">
+          <span class="phase-dot" aria-hidden="true"></span>
+          <span id="phase-text">BOOTING</span>
+        </div>
+
+        <div class="deck-telemetry" aria-label="Engine Telemetry">
+          <div class="tele-chip" id="chip-fps" title="Frames per second">
+            <span class="k">FPS</span>
+            <span class="v" id="val-fps">--</span>
+          </div>
+          <div class="tele-chip" title="Software isometric frame render time">
+            <span class="k">RND</span>
+            <span class="v" id="val-ms">--</span>
+          </div>
+          <div class="tele-chip tele-res" title="Internal render framebuffer resolution">
+            <span class="k">FB</span>
+            <span class="v" id="val-res">--</span>
+          </div>
+        </div>
+
+        <div class="scale-group" role="group" aria-label="Render Pixel Scale" title="Internal pixel density (higher = sharper, lower = faster & bigger UI)">
+          <button type="button" class="scale-btn" data-scale="0" title="1.0x Native Sharp">1.0X</button>
+          <button type="button" class="scale-btn active" data-scale="1" title="0.75x Crisp Big UI">0.75X</button>
+          <button type="button" class="scale-btn" data-scale="2" title="0.5x Chunky Retro 2x">0.5X</button>
+        </div>
+      </div>
+
+      <div class="deck-controls">
+        <button type="button" class="deck-btn is-warn" id="btn-audio" title="Toggle Master Audio (Shift+M)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
+            <path d="M15.54 8.46a5 5 0 0 1 0 7.07"/>
+            <path d="M19.07 4.93a10 10 0 0 1 0 14.14"/>
+          </svg>
+          <span id="lbl-audio">AUDIO</span>
+        </button>
+
+        <button type="button" class="deck-btn" id="btn-music" title="Toggle Industrial Synthwave Soundtrack (M)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M9 18V5l12-2v13"/>
+            <circle cx="6" cy="18" r="3"/>
+            <circle cx="18" cy="16" r="3"/>
+          </svg>
+          <span id="lbl-music">SYNTH</span>
+        </button>
+
+        <button type="button" class="deck-btn" id="btn-video" title="In-Game Video & Display Options (V)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="2" y="3" width="20" height="14" rx="2"/>
+            <line x1="8" y1="21" x2="16" y2="21"/>
+            <line x1="12" y1="17" x2="12" y2="21"/>
+          </svg>
+          <span class="btn-lbl-long">VIDEO</span>
+        </button>
+
+        <button type="button" class="deck-btn" id="btn-controls" title="Open Tactical Controls & 15 Hotkeys Drawer">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="2" y="6" width="20" height="12" rx="2"/>
+            <path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M8 14h8"/>
+          </svg>
+          <span>KEYS</span>
+        </button>
+
+        <button type="button" class="deck-btn deck-btn-primary" id="btn-fullscreen" title="Fullscreen Battlefield (F11)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="15 3 21 3 21 9"/>
+            <polyline points="9 21 3 21 3 15"/>
+            <line x1="21" y1="3" x2="14" y2="10"/>
+            <line x1="3" y1="21" x2="10" y2="14"/>
+          </svg>
+          <span class="btn-lbl-long" id="lbl-fs">FULLSCREEN</span>
+        </button>
+
+        <span class="deck-sep" aria-hidden="true"></span>
+
+        <a href="guide.html" target="_blank" rel="noopener" class="deck-btn" title="Open Commander's Field Manual in a new tab">
+          <span class="btn-lbl-long">MANUAL</span>
+          <span aria-hidden="true">↗</span>
+        </a>
+
+        <a href="index.html" class="deck-btn" title="Return to NEON ORDER Portal">
+          <span>← <span class="btn-lbl-long">PORTAL</span></span>
+        </a>
+      </div>
+    </header>
+
+    <!-- ======================================================================
+         FULL-BLEED CANVAS BATTLEFIELD STAGE
+         ====================================================================== -->
+    <main class="play-stage" id="play-stage">
+      <div class="stage-corner tl" aria-hidden="true"></div>
+      <div class="stage-corner tr" aria-hidden="true"></div>
+      <div class="stage-corner bl" aria-hidden="true"></div>
+      <div class="stage-corner br" aria-hidden="true"></div>
+
+      <canvas id="neon-canvas" tabindex="0" aria-label="NEON ORDER Interactive Tactical Battlefield"></canvas>
+
+      <div class="audio-hint" id="audio-hint" aria-live="polite">
+        <span class="phase-dot" aria-hidden="true"></span>
+        <span>CLICK BATTLEFIELD OR PRESS ANY KEY TO ARM PROCEDURAL SYNTHWAVE AUDIO</span>
+      </div>
+
+      <!-- CINEMATIC BOOT SEQUENCE OVERLAY -->
+      <section class="boot-overlay" id="boot-overlay" aria-label="Loading NEON ORDER WebAssembly Engine">
+        <div class="boot-card">
+          <div class="boot-reticle" aria-hidden="true">
+            <svg viewBox="0 0 96 96" fill="none">
+              <circle class="boot-ring-outer" cx="48" cy="48" r="42" stroke="#38bdf8" stroke-opacity="0.35" stroke-width="1.5" stroke-dasharray="16 8 4 8"/>
+              <polygon class="boot-ring-inner" points="48,14 78,31 78,65 48,82 18,65 18,31" stroke="#38bdf8" stroke-width="2" fill="#38bdf8" fill-opacity="0.07"/>
+              <polygon points="48,26 66,48 48,70 30,48" stroke="#eef4fc" stroke-width="1.6" fill="#fb923c" fill-opacity="0.14"/>
+              <circle cx="48" cy="48" r="4.5" fill="#ffffff"/>
+            </svg>
+          </div>
+
+          <div class="boot-eyebrow">SECTOR 07 // WEBASSEMBLY COMMAND UPLINK</div>
+          <h1 class="boot-title">NEON ORDER</h1>
+          <p class="boot-sub">PURE RUST DETERMINISTIC ENGINE · 137 UNITS · 54 REGIMENTS</p>
+
+          <div class="boot-bar-wrap" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="6" id="boot-progressbar">
+            <div class="boot-bar-fill" id="boot-bar-fill"></div>
+          </div>
+          <div class="boot-progress-meta">
+            <span id="boot-status">ESTABLISHING WASM UPLINK...</span>
+            <span id="boot-pct">0%</span>
+          </div>
+
+          <div class="boot-steps" aria-live="polite">
+            <div class="boot-step active" id="step-fetch">
+              <span class="boot-step-tag">[01]</span>
+              <span>STREAMING DETERMINISTIC WASM KERNEL</span>
+              <span class="boot-step-state" id="step-fetch-st">ACTIVE</span>
+            </div>
+            <div class="boot-step" id="step-init">
+              <span class="boot-step-tag">[02]</span>
+              <span>COMPILING 2:1 ISOMETRIC RENDERER &amp; ATLAS</span>
+              <span class="boot-step-state" id="step-init-st">QUEUED</span>
+            </div>
+            <div class="boot-step" id="step-boot">
+              <span class="boot-step-tag">[03]</span>
+              <span>SYNCHRONIZING SECTOR 07 &amp; SYNTHWAVE MIXER</span>
+              <span class="boot-step-state" id="step-boot-st">QUEUED</span>
+            </div>
+          </div>
+
+          <div class="boot-error" id="boot-error" role="alert">
+            <h3>UPLINK FAULT DETECTED</h3>
+            <p id="boot-error-msg"></p>
+            <div class="boot-error-actions">
+              <button type="button" class="deck-btn deck-btn-primary" onclick="window.location.reload()">RETRY UPLINK</button>
+              <a href="index.html#deploy" class="deck-btn">BUILD NATIVE RUST</a>
+            </div>
+          </div>
+
+          <div class="boot-foot">ZERO EXTERNAL ASSETS · CUSTOM ARMORY DECKS AUTO-SAVE IN BROWSER STORAGE</div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- ========================================================================
+       SLIDE-OVER TACTICAL CONTROLS & 15-ACTION HOTKEYS DRAWER
+       ======================================================================== -->
+  <div class="drawer-backdrop" id="drawer-backdrop"></div>
+  <aside class="controls-drawer" id="controls-drawer" aria-label="Tactical Controls Reference" aria-hidden="true">
+    <div class="drawer-head">
+      <div class="drawer-head-title">
+        <small>SECTOR 07 // FIELD INPUT SPEC</small>
+        <h2>TACTICAL CONTROLS</h2>
+      </div>
+      <button type="button" class="drawer-close" id="btn-drawer-close">CLOSE [ESC]</button>
+    </div>
+
+    <div class="drawer-body">
+      <div class="drawer-tip">
+        <strong>TIP:</strong> Right-click is unlocked for <strong>RMB-Drag Oriented Formations</strong>.
+        Press <kbd>Space</kbd> in Launch Menu or Deploy Phase to immediately launch battle, and press <kbd>A</kbd> on the Launch Menu to build custom 50-AP Regiments (auto-saved in browser storage).
+      </div>
+
+      <section class="drawer-sec">
+        <h3>CORE COMMAND &amp; FORMATIONS</h3>
+        <div class="key-list">
+          <div class="key-row"><kbd>LMB / Drag</kbd><span class="desc">Select unit, double-click all of type, or box-select</span></div>
+          <div class="key-row"><kbd>RMB</kbd><span class="desc">Context Move, Attack, Garrison, or Board APC</span></div>
+          <div class="key-row"><kbd>RMB-Drag</kbd><span class="desc">Oriented Formation Place (Deploy) / Move (Live)</span></div>
+          <div class="key-row"><kbd>T</kbd><span class="desc">Cycle Formation (Preserve / Line / Wedge / Echelon)</span></div>
+          <div class="key-row"><kbd>Shift + RMB</kbd><span class="desc">Queue Waypoint or Opening Deploy Order</span></div>
+          <div class="key-row"><kbd>Z + RMB</kbd><span class="desc">Reverse Move (Keep Front Armor Toward Threat)</span></div>
+          <div class="key-row"><kbd>WASD / MMB / Wheel</kbd><span class="desc">Pan Camera &amp; Cursor-Anchored Smooth Zoom</span></div>
+        </div>
+      </section>
+
+      <section class="drawer-sec">
+        <h3>REGIMENTS, CALL-INS &amp; MATCH</h3>
+        <div class="key-list">
+          <div class="key-row"><kbd>1 – 9, 0</kbd><span class="desc">Select Platoon / Control Group (2× Centers Cam)</span></div>
+          <div class="key-row"><kbd>Ctrl + 1–0</kbd><span class="desc">Assign Selection to Control Group (Shift = Add)</span></div>
+          <div class="key-row"><kbd>F1 – F7</kbd><span class="desc">Switch 7-Tab Armory Deck (LOG/INF/REC/ARM/ART/AA/VTL)</span></div>
+          <div class="key-row"><kbd>Alt + 1–8</kbd><span class="desc">Quick-Arm Reinforcement Card from Active Tab</span></div>
+          <div class="key-row"><kbd>Space</kbd><span class="desc">Launch Battle (Deploy) / Pause-Resume (Live)</span></div>
+          <div class="key-row"><kbd>C (Hold)</kbd><span class="desc">360° Shadowcast Line-of-Sight &amp; Terrain Preview</span></div>
+          <div class="key-row"><kbd>F</kbd><span class="desc">Toggle Fog of War (Spectator Vision)</span></div>
+        </div>
+      </section>
+
+      <section class="drawer-sec">
+        <h3>15 FIRST-CLASS UNIT ACTIONS</h3>
+        <div class="key-list">
+          <div class="key-row"><kbd>Q</kbd><span class="desc">Attack-Move (Advance &amp; Engage)</span></div>
+          <div class="key-row"><kbd>X</kbd><span class="desc">Immediate Stop &amp; Hold Position</span></div>
+          <div class="key-row"><kbd>B / Shift+B</kbd><span class="desc">Artillery Fire Position (HE / Smoke Barrage)</span></div>
+          <div class="key-row"><kbd>G</kbd><span class="desc">Pop Defensive Smoke Screen</span></div>
+          <div class="key-row"><kbd>H</kbd><span class="desc">Toggle Hold-Fire Stealth Ambush Mode</span></div>
+          <div class="key-row"><kbd>R</kbd><span class="desc">Toggle Active AA Radar (Off Dodges SEAD!)</span></div>
+          <div class="key-row"><kbd>J</kbd><span class="desc">Jetpack Jump (Leap Obstacles &amp; Rivers)</span></div>
+          <div class="key-row"><kbd>P</kbd><span class="desc">Phase Blink (CHIMERA Stalker Teleport)</span></div>
+          <div class="key-row"><kbd>N</kbd><span class="desc">Subterranean Mole Burrow / Ambush</span></div>
+          <div class="key-row"><kbd>L</kbd><span class="desc">Board Transport / Garrison Building</span></div>
+          <div class="key-row"><kbd>U / Y</kbd><span class="desc">Unload Now / Unload-at-Target or Building</span></div>
+          <div class="key-row"><kbd>E</kbd><span class="desc">Evacuate Garrisoned Infantry from Building</span></div>
+        </div>
+      </section>
+
+      <section class="drawer-sec">
+        <h3>AUDIO, DISPLAY &amp; REPLAY</h3>
+        <div class="key-list">
+          <div class="key-row"><kbd>M / Shift+M</kbd><span class="desc">Toggle Industrial Synthwave Music / Mute All</span></div>
+          <div class="key-row"><kbd>V / F11</kbd><span class="desc">In-Game Video Menu / Toggle Fullscreen</span></div>
+          <div class="key-row"><kbd>K / Esc</kbd><span class="desc">In-Game Key Sheet / Cancel Order or Open Menu</span></div>
+        </div>
+      </section>
+    </div>
+  </aside>
+
+  <!-- ========================================================================
+       DESKTOP-RECOMMENDED GATE ON NARROW MOBILE SCREENS (< 900PX)
+       ======================================================================== -->
+  <div class="mobile-gate" id="mobile-gate" role="dialog" aria-modal="true" aria-label="Desktop Recommended">
+    <div class="mobile-gate-card">
+      <div class="eyebrow">TACTICAL TERMINAL NOTICE</div>
+      <h2>DESKTOP COMMAND RECOMMENDED</h2>
+      <p>
+        <strong>NEON ORDER</strong> is a full-scale mouse-and-keyboard combined-arms RTS built around
+        <strong>RMB-Drag</strong> oriented formations, box selection, and 15 tactical hotkeys.
+        For the intended experience, launch on a desktop or laptop display (&ge; 900px wide).
+      </p>
+      <div class="mobile-gate-actions">
+        <button type="button" class="deck-btn deck-btn-primary" id="btn-allow-narrow">LAUNCH ANYWAY</button>
+        <a href="guide.html" class="deck-btn">READ FIELD MANUAL</a>
+        <a href="index.html" class="deck-btn">← RETURN TO PORTAL</a>
+      </div>
+    </div>
+  </div>
+
+  <!-- ========================================================================
+       WASM BOOTSTRAPPER, STREAMING PROGRESS, TELEMETRY & INPUT GUARDS
+       ======================================================================== -->
+  <script type="module">
+    import init, {
+      launch_neon_order,
+      web_toggle_mute,
+      web_toggle_music,
+      web_toggle_video,
+      web_set_pixel_scale,
+      web_notify_resize,
+    } from './wasm/neon_order.js';
+
+    const $ = (id) => document.getElementById(id);
+    const canvas = $('neon-canvas');
+    const stage = $('play-stage');
+    const bootOverlay = $('boot-overlay');
+    const barFill = $('boot-bar-fill');
+    const progressBar = $('boot-progressbar');
+    const bootStatus = $('boot-status');
+    const bootPct = $('boot-pct');
+    const bootError = $('boot-error');
+    const bootErrorMsg = $('boot-error-msg');
+    const audioHint = $('audio-hint');
+
+    const phaseBadge = $('phase-badge');
+    const phaseText = $('phase-text');
+    const chipFps = $('chip-fps');
+    const valFps = $('val-fps');
+    const valMs = $('val-ms');
+    const valRes = $('val-res');
+
+    const btnAudio = $('btn-audio');
+    const lblAudio = $('lbl-audio');
+    const btnMusic = $('btn-music');
+    const lblMusic = $('lbl-music');
+    const btnVideo = $('btn-video');
+    const btnControls = $('btn-controls');
+    const btnFullscreen = $('btn-fullscreen');
+    const lblFs = $('lbl-fs');
+    const scaleBtns = Array.from(document.querySelectorAll('.scale-btn'));
+
+    const drawer = $('controls-drawer');
+    const drawerBackdrop = $('drawer-backdrop');
+    const btnDrawerClose = $('btn-drawer-close');
+
+    let engineReady = false;
+    let hintDismissed = false;
+    let bootStartMs = performance.now();
+
+    function setStep(stepId, state, label) {
+      const el = $(stepId);
+      const st = $(stepId + '-st');
+      if (!el || !st) return;
+      el.classList.remove('active', 'done');
+      if (state) el.classList.add(state);
+      st.textContent = label;
+    }
+
+    function setProgress(pct, statusText) {
+      const clamped = Math.max(2, Math.min(100, Math.round(pct)));
+      barFill.style.width = clamped + '%';
+      progressBar.setAttribute('aria-valuenow', String(clamped));
+      bootPct.textContent = clamped + '%';
+      if (statusText) bootStatus.textContent = statusText;
+    }
+
+    function focusCanvas() {
+      if (canvas && !drawer.classList.contains('open')) {
+        canvas.focus({ preventScroll: true });
+      }
+    }
+
+    function dismissAudioHint() {
+      hintDismissed = true;
+      audioHint.classList.remove('visible');
+    }
+
+    // ---- Rust -> JS Callbacks ----
+    window.__neonReady = (fbW, fbH, audioLabel) => {
+      engineReady = true;
+      const elapsed = Math.round(performance.now() - bootStartMs);
+      setStep('step-boot', 'done', `${elapsed}MS`);
+      setProgress(100, `SECTOR 07 ONLINE // ${fbW}x${fbH}`);
+      valRes.textContent = `${fbW}x${fbH}`;
+      phaseBadge.dataset.phase = 'BRIEFING';
+      phaseText.textContent = 'BRIEFING';
+
+      window.__neonBootInfo = { fbW, fbH, audioLabel, bootMs: elapsed };
+
+      setTimeout(() => {
+        bootOverlay.classList.add('is-hidden');
+        focusCanvas();
+        if (!hintDismissed) {
+          audioHint.classList.add('visible');
+          setTimeout(() => audioHint.classList.remove('visible'), 6500);
+        }
+      }, 220);
+    };
+
+    window.__neonTelemetry = (t) => {
+      window.__neonLastTelemetry = t;
+      const fps = Math.round(t.fps || 0);
+      valFps.textContent = String(fps);
+      chipFps.classList.remove('fps-good', 'fps-mid', 'fps-low');
+      chipFps.classList.add(fps >= 45 ? 'fps-good' : fps >= 28 ? 'fps-mid' : 'fps-low');
+
+      valMs.textContent = `${(t.renderMs || 0).toFixed(1)}MS`;
+      valRes.textContent = `${t.fbW}x${t.fbH}`;
+
+      if (t.phase) {
+        phaseBadge.dataset.phase = t.phase;
+        phaseText.textContent = t.phase;
+      }
+
+      // Sync audio & music buttons with in-game state
+      btnAudio.classList.remove('is-active', 'is-warn', 'is-muted');
+      if (t.muted) {
+        btnAudio.classList.add('is-muted');
+        lblAudio.textContent = 'MUTED';
+      } else if (t.audioUnlocked) {
+        btnAudio.classList.add('is-active');
+        lblAudio.textContent = 'SFX ON';
+        dismissAudioHint();
+      } else {
+        btnAudio.classList.add('is-warn');
+        lblAudio.textContent = 'AUDIO';
+      }
+
+      btnMusic.classList.toggle('is-active', Boolean(t.musicOn) && !t.muted);
+      lblMusic.textContent = t.musicOn ? 'SYNTH ON' : 'SYNTH OFF';
+
+      scaleBtns.forEach((b) => {
+        b.classList.toggle('active', Number(b.dataset.scale) === Number(t.pixelScale));
+      });
+    };
+
+    window.__neonToggleFullscreen = () => {
+      toggleFullscreen();
+    };
+
+    // ---- Controls Drawer ----
+    function setDrawer(open) {
+      drawer.classList.toggle('open', open);
+      drawerBackdrop.classList.toggle('open', open);
+      drawer.setAttribute('aria-hidden', String(!open));
+      btnControls.classList.toggle('is-active', open);
+      if (!open) focusCanvas();
+    }
+
+    btnControls.addEventListener('click', () => setDrawer(!drawer.classList.contains('open')));
+    btnDrawerClose.addEventListener('click', () => setDrawer(false));
+    drawerBackdrop.addEventListener('click', () => setDrawer(false));
+
+    // ---- Fullscreen Handling (Fullscreens the canvas stage cleanly!) ----
+    function toggleFullscreen() {
+      if (!document.fullscreenElement) {
+        const target = stage.requestFullscreen ? stage : document.documentElement;
+        target.requestFullscreen?.().catch(() => {});
+      } else {
+        document.exitFullscreen?.().catch(() => {});
+      }
+    }
+
+    function syncFsState() {
+      const isFs = Boolean(document.fullscreenElement);
+      btnFullscreen.classList.toggle('is-active', isFs);
+      lblFs.textContent = isFs ? 'EXIT FS' : 'FULLSCREEN';
+      if (engineReady) {
+        const rect = stage.getBoundingClientRect();
+        web_notify_resize(Math.round(rect.width), Math.round(rect.height));
+        focusCanvas();
+      }
+    }
+
+    btnFullscreen.addEventListener('click', toggleFullscreen);
+    document.addEventListener('fullscreenchange', syncFsState);
+
+    // ---- Header Control Bindings ----
+    btnAudio.addEventListener('click', () => {
+      dismissAudioHint();
+      if (engineReady) web_toggle_mute();
+      focusCanvas();
+    });
+
+    btnMusic.addEventListener('click', () => {
+      dismissAudioHint();
+      if (engineReady) web_toggle_music();
+      focusCanvas();
+    });
+
+    btnVideo.addEventListener('click', () => {
+      if (engineReady) web_toggle_video();
+      focusCanvas();
+    });
+
+    scaleBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const mode = Number(btn.dataset.scale);
+        scaleBtns.forEach((b) => b.classList.toggle('active', b === btn));
+        if (engineReady) web_set_pixel_scale(mode);
+        focusCanvas();
+      });
+    });
+
+    // Mobile narrow-screen override
+    $('btn-allow-narrow')?.addEventListener('click', () => {
+      document.body.classList.add('allow-narrow');
+      if (engineReady) {
+        const rect = stage.getBoundingClientRect();
+        web_notify_resize(Math.round(rect.width), Math.round(rect.height));
+      }
+      focusCanvas();
+    });
+
+    // ---- Browser Input Safeguards (RMB-Drag + RTS Hotkeys) ----
+    canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+    canvas.addEventListener('pointerdown', () => {
+      dismissAudioHint();
+      focusCanvas();
+    });
+
+    const GUARDED_KEYS = new Set([
+      'Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Tab',
+      'F1', 'F2', 'F3', 'F4', 'F5', 'F6', 'F7',
+    ]);
+
+    window.addEventListener('keydown', (e) => {
+      if (e.code === 'Escape' && drawer.classList.contains('open')) {
+        e.preventDefault();
+        setDrawer(false);
+        return;
+      }
+      if (!drawer.classList.contains('open') && engineReady) {
+        if (GUARDED_KEYS.has(e.code) || (e.altKey && e.code.startsWith('Digit'))) {
+          e.preventDefault();
+        }
+        dismissAudioHint();
+      }
+    }, { passive: false });
+
+    // ---- Responsive Container ResizeObserver ----
+    const ro = new ResizeObserver((entries) => {
+      if (!engineReady) return;
+      for (const entry of entries) {
+        const w = Math.round(entry.contentRect.width);
+        const h = Math.round(entry.contentRect.height);
+        if (w > 100 && h > 100) {
+          web_notify_resize(w, h);
+        }
+      }
+    });
+    ro.observe(stage);
+
+    // ---- Streaming WASM Fetch with Genuine Byte-Level Progress ----
+    async function fetchWasmWithProgress(url) {
+      const resp = await fetch(url);
+      if (!resp.ok) {
+        throw new Error(`HTTP ${resp.status} while fetching ${url}`);
+      }
+      const total = Number(resp.headers.get('Content-Length') || 0);
+      if (!resp.body || !total) {
+        setProgress(55, 'DOWNLOADING WASM KERNEL...');
+        const buf = await resp.arrayBuffer();
+        setProgress(78, `KERNEL RECEIVED (${(buf.byteLength / 1048576).toFixed(2)} MB)`);
+        return new Uint8Array(buf);
+      }
+
+      const reader = resp.body.getReader();
+      const chunks = [];
+      let received = 0;
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        chunks.push(value);
+        received += value.byteLength;
+        const ratio = Math.min(1, received / total);
+        const mbNow = (received / 1048576).toFixed(2);
+        const mbTot = (total / 1048576).toFixed(2);
+        setProgress(8 + ratio * 68, `STREAMING WASM KERNEL // ${mbNow} / ${mbTot} MB`);
+      }
+
+      const out = new Uint8Array(received);
+      let offset = 0;
+      for (const chunk of chunks) {
+        out.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      return out;
+    }
+
+    async function boot() {
+      bootStartMs = performance.now();
+      try {
+        if (typeof WebAssembly !== 'object') {
+          throw new Error('WebAssembly is not supported in this browser.');
+        }
+
+        const wasmUrl = new URL('./wasm/neon_order_bg.wasm', import.meta.url).href;
+        const wasmBytes = await fetchWasmWithProgress(wasmUrl);
+
+        setStep('step-fetch', 'done', `${(wasmBytes.byteLength / 1048576).toFixed(2)} MB`);
+        setStep('step-init', 'active', 'COMPILING');
+        setProgress(82, 'INSTANTIATING DETERMINISTIC ENGINE...');
+
+        // Yield one animation frame so the UI renders step 2 cleanly before WASM init
+        await new Promise((r) => requestAnimationFrame(r));
+
+        await init({ module_or_path: wasmBytes });
+
+        setStep('step-init', 'done', 'READY');
+        setStep('step-boot', 'active', 'MOUNTING');
+        setProgress(93, 'MOUNTING 2:1 ISOMETRIC BATTLEFIELD...');
+
+        await new Promise((r) => requestAnimationFrame(r));
+
+        launch_neon_order('neon-canvas');
+      } catch (err) {
+        console.error('[NEON ORDER WASM BOOT ERROR]', err);
+        bootStatus.textContent = 'UPLINK ABORTED';
+        bootErrorMsg.textContent = String(err && err.message ? err.message : err);
+        bootError.classList.add('visible');
+      }
+    }
+
+    boot();
+  </script>
+</body>
+</html>

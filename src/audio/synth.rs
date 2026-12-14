@@ -105,6 +105,12 @@ impl SoundBank {
 }
 
 /// Minimal standard 16-bit PCM WAV file loader (downmixes stereo -> mono, resamples if needed).
+#[cfg(target_arch = "wasm32")]
+pub fn load_wav_mono(_path: &Path) -> Option<Vec<f32>> {
+    None
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub fn load_wav_mono(path: &Path) -> Option<Vec<f32>> {
     let data = std::fs::read(path).ok()?;
     if data.len() < 44 || &data[0..4] != b"RIFF" || &data[8..12] != b"WAVE" {
