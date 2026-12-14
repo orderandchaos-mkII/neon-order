@@ -5876,8 +5876,118 @@ fn run_full_54_round_robin() {
     println!("\n=== FULL 54-ARMY ROUND ROBIN (5,832 GAMES) COMPLETE IN {:.1}s ===", t_start.elapsed().as_secs_f64());
 }
 
+fn run_ferrum_top5_bench() {
+    let t_start = Instant::now();
+    const N_PER_FAC: usize = OFFICIAL_REGIMENTS_PER_FACTION;
+    let armies: [Vec<ArmyDeck>; 3] = [
+        ArmyDeck::faction_regiments(FACTION_AEGIS),
+        ArmyDeck::faction_regiments(FACTION_FERRUM),
+        ArmyDeck::faction_regiments(FACTION_CHIMERA),
+    ];
+    let targets: [usize; 4] = [5, 15, 16, 17]; // 24TH VDV AIR-RAID, FOREMAN CAIMAN-SLAYER, FOREMAN SHARK-HUNTER, CAIMAN SKY-IRON PURGE
+    let mut specs: Vec<MatchSpec> = Vec::with_capacity(targets.len() * 2 * N_PER_FAC * 2 * NUM_MAPS);
+    let mut meta: Vec<(usize, usize, usize, usize)> = Vec::with_capacity(specs.capacity()); // (ti, opp_fac, map_id, ferrum_side)
+
+    for map_id in 0..NUM_MAPS {
+        for (ti, &fr) in targets.iter().enumerate() {
+            let fg = N_PER_FAC + fr;
+            for opp_fac in [0usize, 2usize] {
+                for or in 0..N_PER_FAC {
+                    let og = opp_fac * N_PER_FAC + or;
+                    for side in 0..2usize {
+                        let (bf, br, bg, rf, rr, rg, f_side) = if side == 0 {
+                            (1usize, fr, fg, opp_fac, or, og, 0usize)
+                        } else {
+                            (opp_fac, or, og, 1usize, fr, fg, 1usize)
+                        };
+                        specs.push(MatchSpec {
+                            seed: 0xF540_0000
+                                + (map_id as u32) * 100_000
+                                + (bg as u32) * 100
+                                + (rg as u32) * 2
+                                + side as u32,
+                            map_id,
+                            b_fac: bf as u8,
+                            r_fac: rf as u8,
+                            b_reg: br,
+                            r_reg: rr,
+                            b_strat: AI_STRAT_AUTO,
+                            r_strat: AI_STRAT_AUTO,
+                            b_axis: AI_AXIS_AUTO,
+                            r_axis: AI_AXIS_AUTO,
+                            b_deploy: AI_DEPLOY_AUTO,
+                            r_deploy: AI_DEPLOY_AUTO,
+                            b_deck: armies[bf][br].clone(),
+                            r_deck: armies[rf][rr].clone(),
+                        });
+                        meta.push((ti, opp_fac, map_id, f_side));
+                    }
+                }
+            }
+        }
+    }
+    println!("=== FERRUM-9 TOP-5 CONTENDER BENCHMARK ({} GAMES: 4 ARMIES x ALL 36 FOES x 3 MAPS x 2 SIDES) ===", specs.len());
+    let _ = std::io::Write::flush(&mut std::io::stdout());
+    let res = run_parallel_matches(&specs);
+    let mut w = [0i32; 4]; let mut l = [0i32; 4]; let mut d = [0i32; 4];
+    let mut bw = [0i32; 4]; let mut rw = [0i32; 4];
+    let mut vp = [0i64; 4]; let mut vp6 = [0i64; 4];
+    let mut mw = [[0i32; 3]; 4]; let mut md = [[0i32; 3]; 4]; let mut mn = [[0i32; 3]; 4];
+    let mut fw = [[0i32; 3]; 4]; let mut fd = [[0i32; 3]; 4]; let mut fn_ = [[0i32; 3]; 4];
+    let mut dep_c = [[0i32; NUM_AI_DEPLOYS]; 4];
+    let mut str_c = [[0i32; NUM_AI_STRATS]; 4];
+    let mut cvl = [0i64; 4];
+    for (idx, r) in res.iter().enumerate() {
+        let (ti, of, m, fs) = meta[idx];
+        let diff = if fs == 0 { (r.b_vp - r.r_vp) as i64 } else { (r.r_vp - r.b_vp) as i64 };
+        let diff6 = if fs == 0 { (r.early_vp_600[0] - r.early_vp_600[1]) as i64 } else { (r.early_vp_600[1] - r.early_vp_600[0]) as i64 };
+        vp[ti] += diff;
+        vp6[ti] += diff6;
+        cvl[ti] += r.cvs_lost[fs] as i64;
+        dep_c[ti][(if fs == 0 { r.b_deploy_eff } else { r.r_deploy_eff }) as usize] += 1;
+        str_c[ti][(if fs == 0 { r.b_strat_eff } else { r.r_strat_eff }) as usize] += 1;
+        mn[ti][m] += 1;
+        fn_[ti][of] += 1;
+        if r.winner_team == fs as i8 {
+            w[ti] += 1;
+            mw[ti][m] += 1;
+            fw[ti][of] += 1;
+            if fs == 0 { bw[ti] += 1; } else { rw[ti] += 1; }
+        } else if r.winner_team == -1 {
+            d[ti] += 1;
+            md[ti][m] += 1;
+            fd[ti][of] += 1;
+        } else {
+            l[ti] += 1;
+        }
+    }
+    println!("  ARMY                     DEPLOY       STRAT        W-  L-  D   B/ R   WR%  VP600  VP   M0/M1/M2%  vsAEG/CHM  CVL");
+    for (ti, &fr) in targets.iter().enumerate() {
+        let n = (w[ti] + l[ti] + d[ti]).max(1);
+        let wr = (w[ti] * 100 + d[ti] * 50) / n;
+        let dom_d = (1..NUM_AI_DEPLOYS).max_by_key(|&k| dep_c[ti][k]).unwrap_or(1);
+        let dom_s = (1..NUM_AI_STRATS).max_by_key(|&k| str_c[ti][k]).unwrap_or(1);
+        let m_wr = |m: usize| (mw[ti][m] * 100 + md[ti][m] * 50) / mn[ti][m].max(1);
+        let f_wr = |f: usize| (fw[ti][f] * 100 + fd[ti][f] * 50) / fn_[ti][f].max(1);
+        println!(
+            "  {:<24} {:<12} {:<12} {:>3}-{:>3}-{:>3} {:>3}/{:>2}  {:>3}%  {:>+5} {:>+4}  {:>2}/{:>2}/{:>2}%    {:>2}/{:>2}%   {:>3.1}",
+            armies[1][fr].name, AI_DEPLOY_NAMES[dom_d], AI_STRAT_NAMES[dom_s],
+            w[ti], l[ti], d[ti], bw[ti], rw[ti], wr,
+            vp6[ti] / n as i64, vp[ti] / n as i64,
+            m_wr(0), m_wr(1), m_wr(2),
+            f_wr(0), f_wr(2),
+            cvl[ti] as f64 / n as f64
+        );
+    }
+    println!("=== COMPLETE IN {:.1}s ===", t_start.elapsed().as_secs_f64());
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--bench-ferrum") {
+        run_ferrum_top5_bench();
+        return;
+    }
     if args.iter().any(|a| a == "--full-round-robin") {
         run_full_54_round_robin();
         return;

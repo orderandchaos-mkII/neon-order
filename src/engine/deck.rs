@@ -1236,7 +1236,7 @@ impl ArmyDeck {
                         (45, 0, NO_TRANSPORT, 6), (118, 1, NO_TRANSPORT, 6), (59, 1, NO_TRANSPORT, 6), (120, 1, NO_TRANSPORT, 6), (61, 1, NO_TRANSPORT, 6),
                     ],
                 ));
-                // GEN 2 #6: 24TH VDV AIR-RAID (49/50 AP | AIR-CAV 3-VTOL Strike + 2x Desant VDV + Caiman Amphib | 13 CVs)
+                // GEN 2 #6: 24TH VDV AIR-RAID (49/50 AP | AIR-CAV 3-VTOL Strike + 2x Desant VDV + Caiman Amphib + Hound GSR | 13 CVs)
                 list.push(Self::build_regiment_with_platoons(
                     "24TH VDV AIR-RAID",
                     FACTION_FERRUM,
@@ -1245,7 +1245,7 @@ impl ArmyDeck {
                         ("COMMISSAR URBAN", FORM_LINE),
                         ("DESANT VDV WOODS", FORM_SPREAD),
                         ("SHTURM RIDGE OVW", FORM_LINE),
-                        ("CAIMAN RIVER CAV", FORM_WEDGE),
+                        ("CAIMAN HOUND CAV", FORM_WEDGE),
                         ("TOS & MORTAR HQ", FORM_SPREAD),
                         ("SHARK & HORNET AIR", FORM_WEDGE),
                     ],
@@ -1258,8 +1258,8 @@ impl ArmyDeck {
                         (109, 1, NO_TRANSPORT, 2), (109, 1, NO_TRANSPORT, 2), (113, 2, NO_TRANSPORT, 2), (39, 0, NO_TRANSPORT, 2), (111, 1, NO_TRANSPORT, 2),
                         // [4] Ridge Overwatch: Viper-AT Shturm + Anvil KE-21 TD
                         (115, 1, NO_TRANSPORT, 3), (53, 1, NO_TRANSPORT, 3),
-                        // [5] River Flank Cav: Caiman Amphib Recon-Tank + Jackal Scout Car + Furnace/Mole
-                        (114, 1, NO_TRANSPORT, 4), (47, 0, NO_TRANSPORT, 4), (38, 1, 44, 4),
+                        // [5] River Flank Cav: Caiman Amphib Recon-Tank + Hound Seismic GSR + Furnace/Mole
+                        (114, 1, NO_TRANSPORT, 4), (48, 0, NO_TRANSPORT, 4), (38, 1, 44, 4),
                         // [6] Arty Firebase: Hopper Supply + Mortar + Smelter TOS
                         (33, 0, NO_TRANSPORT, 5), (54, 0, NO_TRANSPORT, 5), (57, 0, NO_TRANSPORT, 5),
                         // [7] Full 3-VTOL Air Wing: Moth UAV + Arrow-10 + Pike Radar + Scorpion-50 Shark + Hornet Rocket-VTOL + Wasp Gunship
@@ -1518,72 +1518,72 @@ impl ArmyDeck {
                         (59, 1, NO_TRANSPORT, 6), (121, 0, NO_TRANSPORT, 6), (120, 1, NO_TRANSPORT, 6),
                     ],
                 ));
-                // GEN 6 #16: FOREMAN CAIMAN-SLAYER (50/50 AP | FLANK-RAID Foreman CV + 2x Caiman [9x DEPLOY_RECON] + Kiln-AGS + 2x VDV + 2x Hornet + SEAD-Rook + Pike | 11 CVs)
+                // GEN 6 #16: FOREMAN CAIMAN-SLAYER (50/50 AP | FLANK-RAID 100% SEAD-Immune Shredder/Arrow-10/Static-Mill EW + Vet-2 Moloch/BMPT/Anvil/Kiln + TOS + 2x Caiman/Hound/Moth + Furnace/Mole + 2x Hornet + SEAD-Rook | 11 CVs)
                 list.push(Self::build_regiment_with_platoons(
                     "FOREMAN CAIMAN-SLAYER",
                     FACTION_FERRUM,
                     &[
-                        ("VET-2 MOLOCH FIST", FORM_WEDGE),
-                        ("FOREMAN EXOSUIT AGS", FORM_LINE),
+                        ("VET-2 MOLOCH BMPT", FORM_WEDGE),
+                        ("FOREMAN KILN MOLE", FORM_LINE),
                         ("2X VDV HOUND WOODS", FORM_SPREAD),
-                        ("2X CAIMAN AMPHIB", FORM_LINE),
+                        ("2X CAIMAN ANVIL", FORM_LINE),
                         ("2X HORNET SEAD WING", FORM_WEDGE),
-                        ("TOS 2X-SLEDGE HQ", FORM_SPREAD),
-                        ("PIKE OPTICAL IADS", FORM_WEDGE),
+                        ("TOS PION SLEDGE HQ", FORM_SPREAD),
+                        ("SHREDDER OPTICAL EW", FORM_WEDGE),
                     ],
                     &[
-                        (32, 1, NO_TRANSPORT, 0), (50, 2, NO_TRANSPORT, 0), (49, 2, NO_TRANSPORT, 0), (58, 1, NO_TRANSPORT, 0),
-                        (31, 2, NO_TRANSPORT, 1), (116, 2, NO_TRANSPORT, 1), (52, 2, NO_TRANSPORT, 1), (40, 2, 43, 1), (110, 1, 42, 1), (112, 2, 42, 1),
-                        (109, 2, NO_TRANSPORT, 2), (109, 2, NO_TRANSPORT, 2), (48, 1, NO_TRANSPORT, 2), (111, 2, NO_TRANSPORT, 2), (111, 2, NO_TRANSPORT, 2),
-                        (114, 0, NO_TRANSPORT, 3), (114, 1, NO_TRANSPORT, 3),
+                        (32, 1, NO_TRANSPORT, 0), (50, 2, NO_TRANSPORT, 0), (116, 2, NO_TRANSPORT, 0), (58, 1, NO_TRANSPORT, 0), (60, 0, NO_TRANSPORT, 0),
+                        (31, 2, NO_TRANSPORT, 1), (109, 2, NO_TRANSPORT, 1), (109, 2, NO_TRANSPORT, 1), (52, 2, NO_TRANSPORT, 1), (40, 2, 43, 1), (38, 2, 44, 1),
+                        (48, 0, NO_TRANSPORT, 2), (111, 2, NO_TRANSPORT, 2), (111, 2, NO_TRANSPORT, 2), (39, 1, NO_TRANSPORT, 2),
+                        (53, 2, NO_TRANSPORT, 3), (114, 0, NO_TRANSPORT, 3), (114, 1, NO_TRANSPORT, 3),
                         (121, 0, NO_TRANSPORT, 4), (121, 0, NO_TRANSPORT, 4), (120, 1, NO_TRANSPORT, 4),
-                        (107, 0, NO_TRANSPORT, 5), (117, 1, NO_TRANSPORT, 5), (57, 1, NO_TRANSPORT, 5), (54, 1, NO_TRANSPORT, 5), (54, 1, NO_TRANSPORT, 5),
-                        (45, 0, NO_TRANSPORT, 6), (118, 2, NO_TRANSPORT, 6), (59, 1, NO_TRANSPORT, 6),
+                        (107, 1, NO_TRANSPORT, 5), (57, 1, NO_TRANSPORT, 5), (117, 1, NO_TRANSPORT, 5), (54, 1, NO_TRANSPORT, 5), (54, 1, NO_TRANSPORT, 5),
+                        (45, 0, NO_TRANSPORT, 6), (118, 2, NO_TRANSPORT, 6),
                     ],
                 ));
-                // GEN 7 #17: FOREMAN SHARK-HUNTER (50/50 AP | FLANK-RAID Foreman CV + 2x Caiman + Anvil KE-21 + Hammer AT + Scorpion-50 Shark + Hornet + SEAD-Rook | 11 CVs)
+                // GEN 7 #17: FOREMAN SHARK-HUNTER (50/50 AP | FLANK-RAID Arrow-10/Pike/Static-Mill EW + Vet-2 Moloch/BMPT/Anvil/Kiln + TOS + 2x Caiman/Hound/Moth + Kiln-AGS/APC + Shark + Hornet + SEAD-Rook | 11 CVs)
                 list.push(Self::build_regiment_with_platoons(
                     "FOREMAN SHARK-HUNTER",
                     FACTION_FERRUM,
                     &[
-                        ("VET-2 MOLOCH FIST", FORM_WEDGE),
-                        ("FOREMAN EXOSUIT AGS", FORM_LINE),
-                        ("2X VDV HAMMER WOODS", FORM_SPREAD),
+                        ("VET-2 MOLOCH BMPT", FORM_WEDGE),
+                        ("FOREMAN KILN AGS", FORM_LINE),
+                        ("2X VDV HOUND WOODS", FORM_SPREAD),
                         ("2X CAIMAN ANVIL", FORM_LINE),
                         ("SHARK HORNET SEAD", FORM_WEDGE),
-                        ("TOS 2X-SLEDGE HQ", FORM_SPREAD),
-                        ("PIKE OPTICAL IADS", FORM_WEDGE),
+                        ("TOS PION SLEDGE HQ", FORM_SPREAD),
+                        ("PIKE OPTICAL EW", FORM_WEDGE),
                     ],
                     &[
-                        (32, 1, NO_TRANSPORT, 0), (50, 2, NO_TRANSPORT, 0), (49, 2, NO_TRANSPORT, 0), (58, 1, NO_TRANSPORT, 0),
-                        (31, 2, NO_TRANSPORT, 1), (116, 2, NO_TRANSPORT, 1), (40, 2, 43, 1), (110, 1, 42, 1),
-                        (109, 2, NO_TRANSPORT, 2), (109, 2, NO_TRANSPORT, 2), (48, 1, NO_TRANSPORT, 2), (39, 1, NO_TRANSPORT, 2), (111, 2, NO_TRANSPORT, 2), (111, 2, NO_TRANSPORT, 2),
+                        (32, 1, NO_TRANSPORT, 0), (50, 2, NO_TRANSPORT, 0), (116, 2, NO_TRANSPORT, 0), (118, 2, NO_TRANSPORT, 0), (60, 0, NO_TRANSPORT, 0),
+                        (31, 2, NO_TRANSPORT, 1), (109, 2, NO_TRANSPORT, 1), (109, 2, NO_TRANSPORT, 1), (52, 2, NO_TRANSPORT, 1), (40, 2, 43, 1), (110, 1, 42, 1),
+                        (48, 0, NO_TRANSPORT, 2), (39, 1, NO_TRANSPORT, 2), (111, 2, NO_TRANSPORT, 2), (111, 2, NO_TRANSPORT, 2),
                         (53, 2, NO_TRANSPORT, 3), (114, 0, NO_TRANSPORT, 3), (114, 1, NO_TRANSPORT, 3),
                         (121, 0, NO_TRANSPORT, 4), (119, 1, NO_TRANSPORT, 4), (120, 1, NO_TRANSPORT, 4),
-                        (107, 0, NO_TRANSPORT, 5), (117, 1, NO_TRANSPORT, 5), (57, 1, NO_TRANSPORT, 5), (54, 1, NO_TRANSPORT, 5), (54, 1, NO_TRANSPORT, 5),
-                        (45, 0, NO_TRANSPORT, 6), (118, 2, NO_TRANSPORT, 6), (59, 1, NO_TRANSPORT, 6),
+                        (107, 0, NO_TRANSPORT, 5), (57, 1, NO_TRANSPORT, 5), (117, 1, NO_TRANSPORT, 5), (54, 1, NO_TRANSPORT, 5), (54, 1, NO_TRANSPORT, 5),
+                        (45, 0, NO_TRANSPORT, 6), (59, 1, NO_TRANSPORT, 6),
                     ],
                 ));
-                // GEN 8 #18: CAIMAN SKY-IRON PURGE (49/50 AP | BLITZ 100% SEAD-Immune [2x Arrow-10 + Shredder + 2x Sting] + Anvil KE-21 + Shturm + 2x Caiman + Shark + Hornet | 13 CVs)
+                // GEN 8 #18: CAIMAN SKY-IRON PURGE (49/50 AP | BLITZ + URBAN-FORT 100% SEAD-Immune Shredder/Arrow-10/Static-Mill EW + Vet-2 Moloch/BMPT + TOS + Sledge Smoke + 2x Caiman/Hound/Moth + Anvil KE-21 + Shturm + Shark + Hornet | 13 CVs)
                 list.push(Self::build_regiment_with_platoons(
                     "CAIMAN SKY-IRON PURGE",
                     FACTION_FERRUM,
                     &[
-                        ("MOLOCH CRUSHER FIST", FORM_WEDGE),
-                        ("FOREMAN BMPT KILN", FORM_LINE),
-                        ("2X VDV 2X STING", FORM_SPREAD),
+                        ("VET-2 MOLOCH BMPT", FORM_WEDGE),
+                        ("FOREMAN KILN URBAN", FORM_LINE),
+                        ("2X VDV HOUND WOODS", FORM_SPREAD),
                         ("ANVIL SHTURM OVW", FORM_LINE),
                         ("2X CAIMAN MOTH CAV", FORM_WEDGE),
-                        ("PION TOS BATTERY", FORM_SPREAD),
-                        ("OPTICAL SHARK WING", FORM_WEDGE),
+                        ("TOS PION SLEDGE HQ", FORM_SPREAD),
+                        ("SHREDDER SHARK WING", FORM_WEDGE),
                     ],
                     &[
-                        (32, 1, NO_TRANSPORT, 0), (50, 1, NO_TRANSPORT, 0), (49, 0, NO_TRANSPORT, 0), (58, 0, NO_TRANSPORT, 0), (118, 1, NO_TRANSPORT, 0),
-                        (31, 1, NO_TRANSPORT, 1), (40, 1, 43, 1), (38, 1, 44, 1), (110, 1, 42, 1), (116, 1, NO_TRANSPORT, 1), (52, 1, NO_TRANSPORT, 1),
-                        (109, 1, NO_TRANSPORT, 2), (109, 1, NO_TRANSPORT, 2), (48, 0, NO_TRANSPORT, 2), (111, 1, NO_TRANSPORT, 2), (111, 1, NO_TRANSPORT, 2),
-                        (53, 0, NO_TRANSPORT, 3), (115, 1, NO_TRANSPORT, 3),
+                        (32, 1, NO_TRANSPORT, 0), (50, 2, NO_TRANSPORT, 0), (116, 2, NO_TRANSPORT, 0), (58, 1, NO_TRANSPORT, 0), (60, 0, NO_TRANSPORT, 0),
+                        (31, 1, NO_TRANSPORT, 1), (109, 2, NO_TRANSPORT, 1), (109, 2, NO_TRANSPORT, 1), (40, 1, 43, 1), (38, 1, 44, 1), (110, 1, 42, 1), (52, 1, NO_TRANSPORT, 1),
+                        (48, 0, NO_TRANSPORT, 2), (111, 1, NO_TRANSPORT, 2), (111, 1, NO_TRANSPORT, 2),
+                        (53, 1, NO_TRANSPORT, 3), (115, 1, NO_TRANSPORT, 3), (49, 0, NO_TRANSPORT, 3),
                         (114, 0, NO_TRANSPORT, 4), (114, 1, NO_TRANSPORT, 4), (45, 0, NO_TRANSPORT, 4),
-                        (107, 0, NO_TRANSPORT, 5), (54, 0, NO_TRANSPORT, 5), (117, 1, NO_TRANSPORT, 5), (57, 0, NO_TRANSPORT, 5),
+                        (107, 0, NO_TRANSPORT, 5), (57, 1, NO_TRANSPORT, 5), (117, 1, NO_TRANSPORT, 5), (54, 0, NO_TRANSPORT, 5),
                         (118, 1, NO_TRANSPORT, 6), (121, 0, NO_TRANSPORT, 6), (119, 1, NO_TRANSPORT, 6),
                     ],
                 ));
