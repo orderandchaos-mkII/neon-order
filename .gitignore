@@ -8,5 +8,6 @@
 !site/**/*.png
 *.ppm
 *.jpg
+!site/**/*.jpg
 .DS_Store
 *~
