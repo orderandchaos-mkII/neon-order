@@ -196,13 +196,13 @@
 
   // ---- 4. Surveillance Media Gallery Items ----
   const GALLERY = [
-    { src: 'assets/screenshots/battle_fulda_sprawl.webp', title: 'Fulda Sprawl — Riverbend Urban Citadel', meta: '1920×1080 LIVE ENGINE // AEGIS JUSTICAR VS FERRUM-9 CAIMAN SKY-IRON PURGE', hero: true },
-    { src: 'assets/screenshots/battle_black_forest.webp', title: 'Black Forest — Darkwood Stealth & CQB', meta: '1920×1080 LIVE ENGINE // CHIMERA GORGON REAPER-FIST VS AEGIS VANGUARD', hero: true },
-    { src: 'assets/screenshots/battle_blackout_airfield.webp', title: 'Blackout Airfield — Runway & Canyon Warfare', meta: '1920×1080 LIVE ENGINE // FERRUM-9 BLITZ VS CHIMERA HOVER-ARMOR', hero: false },
-    { src: 'assets/screenshots/tactical_controls_hud.webp', title: 'First-Class Action Bar & 8-Octant Shadowcast FOW', meta: '1920×1080 LIVE ENGINE // DYNAMIC ACTION PILLS, RETICLES & CONTEXT KEYBINDS', hero: false },
-    { src: 'assets/screenshots/armory_platoons.webp', title: '50-AP Regiment & Named Platoon Armory', meta: '1920×1080 LIVE ENGINE // 7 TERRAIN PLATOONS, VETERANCY CURVES & 32-DIR TURNTABLE', hero: false },
-    { src: 'assets/screenshots/ai_deploy_phase.webp', title: 'Paced Pre-Battle Deployment & Forward Belts', meta: '1920×1080 LIVE ENGINE // 22% MAIN · 36% RECON · 43% INFILTRATOR BELTS', hero: true },
-    { src: 'assets/screenshots/launch_menu.webp', title: 'Unified Launch Command Menu', meta: '1920×1080 LIVE ENGINE // HUMAN VS AI · AI VS AI · 54 REGIMENTS · 4 DIFFICULTIES', hero: true }
+    { src: 'assets/screenshots/battle_fulda_sprawl.webp', title: 'Fulda Sprawl — Riverbend Urban Citadel', meta: 'THEATER 01 RECON // AEGIS JUSTICAR VS FERRUM-9 CAIMAN SKY-IRON PURGE', hero: true },
+    { src: 'assets/screenshots/battle_black_forest.webp', title: 'Black Forest — Darkwood Stealth & CQB', meta: 'THEATER 02 RECON // CHIMERA GORGON REAPER-FIST VS AEGIS VANGUARD', hero: true },
+    { src: 'assets/screenshots/battle_blackout_airfield.webp', title: 'Blackout Airfield — Runway & Canyon Warfare', meta: 'THEATER 03 RECON // FERRUM-9 BLITZ VS CHIMERA HOVER-ARMOR', hero: false },
+    { src: 'assets/screenshots/tactical_controls_hud.webp', title: 'Tactical Action Bar & Line-of-Sight Fog of War', meta: 'FIELD COMMAND HUD // 15 UNIT ACTIONS, TARGET RETICLES & CONTEXT HOTKEYS', hero: false },
+    { src: 'assets/screenshots/armory_platoons.webp', title: '50-AP Regiment & Named Platoon Armory', meta: 'ARMORY DOSSIER // 10 NAMED PLATOONS, VETERANCY CURVES & UNIT INSPECTOR', hero: false },
+    { src: 'assets/screenshots/ai_deploy_phase.webp', title: 'Paced Pre-Battle Deployment & Forward Belts', meta: 'DEPLOY BRIEFING // 22% MAIN · 36% RECON · 43% INFILTRATOR BELTS', hero: true },
+    { src: 'assets/screenshots/launch_menu.webp', title: 'Skirmish Command Menu', meta: 'COMMAND DECK // HUMAN VS AI · AI VS AI · 54 REGIMENTS · 4 AI TIERS', hero: true }
   ];
 
   // ---- DOM Helpers ----

@@ -2,9 +2,9 @@
 // NEON ORDER — Deterministic 1080p60 Showcase Trailer Footage & Audio Renderer
 //
 // Captures frame-exact 1920x1080 @ 60 FPS gameplay clips directly from the
-// pure-Rust engine with smooth cubic camera pans/IrisZooms, exact 48kHz stereo
-// spatial combat SFX per clip, and a continuous 118 BPM industrial synthwave
-// soundtrack aligned to exact musical bar boundaries.
+// engine at a unified, phase-locked 0.64x tactical zoom (exact integer 16.16
+// ground DDA step = 102400, exact binary float pan step = 1.5625 iso px/frame
+// = 1.0000 screen px/frame -> zero shimmer, zero jitter, cohesive scale!).
 //
 // Usage:
 //   cargo run --release --bin render_trailer -- <output_dir>
@@ -29,18 +29,16 @@ const FPS: usize = 60;
 const SR: u32 = 48_000;
 const SAMPLES_PER_FRAME: usize = (SR as usize) / FPS; // exact 800 stereo frames per 60 FPS video frame!
 
-// 120.000 BPM exact bar grid at 60 FPS: 1 bar = 2.000s = EXACT 120 frames (zero drift with Eurorack score!)
+// 120.000 BPM exact bar grid at 60 FPS: 1 bar = 2.000s = EXACT 120 frames
 const BAR_FRAMES: usize = 120;
 
-#[inline]
-fn ease_in_out_cubic(t: f32) -> f32 {
-    let x = t.clamp(0.0, 1.0);
-    if x < 0.5 {
-        4.0 * x * x * x
-    } else {
-        1.0 - (-2.0 * x + 2.0).powi(3) * 0.5
-    }
-}
+// Unified tactical zoom across ALL gameplay shots:
+//   0.64 = 16/25 <= 0.72 -> uses 4x box-filtered 1x mipmap (zero grain/shimmer)
+//   step_fp = 65536 / 0.64 = 102400 (EXACT integer!)
+//   1.0 / 0.64 = 1.5625 = 25/16 (EXACT binary float!)
+// Advancing cam_x by +-1.5625 iso px/frame moves every ground texel, building,
+// and unit by EXACTLY +-1.0000 screen pixel per 60 FPS frame -> 100% butter smooth!
+const UNIFIED_ZOOM: f32 = 0.64;
 
 fn write_wav_stereo_16(path: &str, samples_f32: &[f32], sample_rate: u32) {
     let mut f = BufWriter::new(File::create(path).expect("create wav"));
@@ -151,14 +149,33 @@ fn find_combat_centroid(sess: &GameSession, fallback: (i32, i32)) -> ((i32, i32)
     if w_sum >= 8 {
         (
             (
-                ((cx_sum / w_sum) as i32).clamp(56 * TILE_PX, (MAP_W as i32 - 56) * TILE_PX),
-                ((cy_sum / w_sum) as i32).clamp(48 * TILE_PX, (MAP_H as i32 - 48) * TILE_PX),
+                ((cx_sum / w_sum) as i32).clamp(64 * TILE_PX, (MAP_W as i32 - 64) * TILE_PX),
+                ((cy_sum / w_sum) as i32).clamp(56 * TILE_PX, (MAP_H as i32 - 56) * TILE_PX),
             ),
             w_sum,
         )
     } else {
         (fallback, w_sum)
     }
+}
+
+/// Center camera at `focus` and offset cleanly so a constant exact-pixel glide of
+/// `screen_vx_px_per_frame` sweeps smoothly across `focus` without ever touching map clamp limits.
+fn setup_phase_locked_pan(
+    renderer: &mut PixelRenderer,
+    focus: (i32, i32),
+    total_frames: usize,
+    screen_vx_px_per_frame: f32,
+) {
+    let step_iso = screen_vx_px_per_frame / UNIFIED_ZOOM;
+    renderer.set_zoom_instant(UNIFIED_ZOOM);
+    renderer.center_camera_on_world(focus.0, focus.1);
+    let half_span = step_iso * ((total_frames.saturating_sub(1)) as f32) * 0.5;
+    renderer.cam_x -= half_span;
+    // Snap initial cam_x / cam_y onto exact pixel grid at UNIFIED_ZOOM so DDA phase stays locked!
+    renderer.cam_x = (renderer.cam_x * UNIFIED_ZOOM).round() / UNIFIED_ZOOM;
+    renderer.cam_y = (renderer.cam_y * UNIFIED_ZOOM).round() / UNIFIED_ZOOM;
+    renderer.clamp_camera();
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -174,14 +191,11 @@ fn record_battle_clip(
     warmup_min_tick: i32,
     warmup_max_tick: i32,
     total_frames: usize,
-    zoom_start: f32,
-    zoom_end: f32,
-    pan_offset_start: (f32, f32),
-    pan_offset_end: (f32, f32),
+    screen_vx_px_per_frame: f32,
     fallback_tile: (i32, i32),
     fog_on: bool,
 ) {
-    println!("==> Rendering battle clip {mp4_path} ({total_frames} frames @ 1080p60)...");
+    println!("==> Rendering smooth battle clip {mp4_path} ({total_frames} frames @ 1080p60, locked z={UNIFIED_ZOOM:.2})...");
     renderer.clear_cosmetics();
     renderer.show_launch_menu = false;
     renderer.show_armory = false;
@@ -226,14 +240,12 @@ fn record_battle_clip(
 
     let mut pipe = VideoPipe::open(mp4_path);
     let empty_sel = BTreeSet::new();
-    let mut smooth_fx = focus.0 as f32;
-    let mut smooth_fy = focus.1 as f32;
+
+    setup_phase_locked_pan(renderer, focus, total_frames, screen_vx_px_per_frame);
+    let step_iso = screen_vx_px_per_frame / UNIFIED_ZOOM;
 
     // 3 video frames per 20 Hz sim tick = exact 60 FPS!
     for f in 0..total_frames {
-        let u = (f as f32) / ((total_frames.saturating_sub(1)).max(1) as f32);
-        let eu = ease_in_out_cubic(u);
-
         let sub = f % 3;
         if sub == 0 {
             sess.step_live();
@@ -250,20 +262,13 @@ fn record_battle_clip(
                 z,
                 false,
             );
-            let (live_c, w_sum) = find_combat_centroid(&sess, (smooth_fx as i32, smooth_fy as i32));
-            if w_sum >= 10 {
-                smooth_fx += (live_c.0 as f32 - smooth_fx) * 0.035;
-                smooth_fy += (live_c.1 as f32 - smooth_fy) * 0.035;
-            }
         }
         renderer.step_fx();
         renderer.render_alpha = (sub as f32) / 3.0;
 
-        let z = zoom_start + (zoom_end - zoom_start) * eu;
-        let ox = pan_offset_start.0 + (pan_offset_end.0 - pan_offset_start.0) * eu;
-        let oy = pan_offset_start.1 + (pan_offset_end.1 - pan_offset_start.1) * eu;
-        renderer.set_zoom_instant(z);
-        renderer.center_camera_on_world((smooth_fx + ox) as i32, (smooth_fy + oy) as i32);
+        if f > 0 {
+            renderer.cam_x += step_iso;
+        }
 
         let hud = AudioHudState {
             muted: false,
@@ -290,7 +295,7 @@ fn record_deploy_to_live_clip(
     r_deck: ArmyDeck,
     total_frames: usize,
 ) {
-    println!("==> Rendering Deploy-to-Live clip {mp4_path} ({total_frames} frames @ 1080p60)...");
+    println!("==> Rendering seamless Deploy-to-Live clip {mp4_path} ({total_frames} frames @ 1080p60, locked z={UNIFIED_ZOOM:.2})...");
     renderer.clear_cosmetics();
     renderer.show_launch_menu = false;
     renderer.show_armory = false;
@@ -305,8 +310,7 @@ fn record_deploy_to_live_clip(
     sess.init_custom_match_with_diff(0x51a7_de99, 1, 0, b_deck, r_deck, AI_DIFF_BRUTAL);
     sess.enqueue_command(Command::set_deploy_pace(3));
     sess.enqueue_command(Command::set_blue_ai(true));
-    // Warm up 12 ticks so opening units & deploy belts are actively pacing in!
-    for _ in 0..12 {
+    for _ in 0..16 {
         sess.step_live();
         renderer.ingest_events(&sess.sim, &sess.state);
         renderer.step_fx();
@@ -322,16 +326,16 @@ fn record_deploy_to_live_clip(
     let mut selected = BTreeSet::new();
     let launch_frame = total_frames / 2;
 
-    for f in 0..total_frames {
-        let u = (f as f32) / ((total_frames - 1) as f32);
-        let eu = ease_in_out_cubic(u);
+    // Single unbroken shot at unified 0.64x zoom: ZERO camera jump & ZERO zoom jump on launch!
+    setup_phase_locked_pan(renderer, (1520, 1940), total_frames, 1.0);
+    let step_iso = 1.0 / UNIFIED_ZOOM;
 
+    for f in 0..total_frames {
         if f == launch_frame {
             sess.enqueue_command(Command::launch_battle());
             audio.play_ui(SfxId::UiSpawn);
-            renderer.fog_of_war = true; // Snap on 8-Octant Shadowcast Fog of War on battle launch!
+            renderer.fog_of_war = true;
             renderer.toast("BATTLE LAUNCHED! CAPTURE SECTORS W/ COMMAND CVS!", 150);
-            // Select friendly forward platoon so the First-Class Action Pill Bar lights up!
             selected.clear();
             for i in 0..MAX_UNITS {
                 if sess.state.u_active[i] != 0
@@ -367,12 +371,9 @@ fn record_deploy_to_live_clip(
         renderer.step_fx();
         renderer.render_alpha = if f < launch_frame { 1.0 } else { (sub as f32) / 3.0 };
 
-        // Smooth pan from West Depot deploy belts toward Riverbend front line!
-        let wx = 1280.0 + (1760.0 - 1280.0) * eu;
-        let wy = 1980.0 + (1920.0 - 1980.0) * eu;
-        let z = 0.50 + 0.16 * eu;
-        renderer.set_zoom_instant(z);
-        renderer.center_camera_on_world(wx as i32, wy as i32);
+        if f > 0 {
+            renderer.cam_x += step_iso;
+        }
 
         let hud = AudioHudState {
             muted: false,
@@ -446,72 +447,6 @@ fn record_armory_clip(
     write_wav_stereo_16(wav_path, &audio_out, SR);
 }
 
-fn render_soundtrack_master(wav_path: &str, total_sec: f32) {
-    println!("==> Rendering continuous 118 BPM industrial synthwave soundtrack ({total_sec:.2}s)...");
-    let mut audio = SoundEngine::new(false);
-    audio.set_music_enabled(true);
-    audio.set_music_volume(0.84);
-    let mut mixer = audio.create_offline_mixer(SR);
-
-    let total_frames = (total_sec * (FPS as f32)).round() as usize;
-    let mut out = Vec::with_capacity(total_frames * SAMPLES_PER_FRAME * 2);
-    let mut frame_buf = vec![0.0f32; SAMPLES_PER_FRAME * 2];
-
-    for f in 0..total_frames {
-        let t = (f as f32) / (FPS as f32);
-        // Sculpted trailer intensity arc aligned to exact 118 BPM bar cuts:
-        //   0.00..6.10s  (Cold Open):        0.20 -> 0.55
-        //   6.10..14.24s (Fulda Reveal):     0.82
-        //  14.24..24.41s (3 Mandates):       0.66 -> 0.78
-        //  24.41..44.75s (Full War Montage): 0.90 -> 1.00
-        //  44.75..47.80s (Rapid Climax):     1.00
-        //  47.80..54.00s (End Slate):        0.55 -> 0.16 + clean fade-out!
-        let heat = if t < 6.10 {
-            0.20 + 0.35 * (t / 6.10)
-        } else if t < 14.24 {
-            0.82
-        } else if t < 24.41 {
-            0.66 + 0.12 * ((t - 14.24) / 10.17)
-        } else if t < 44.75 {
-            0.90 + 0.10 * ((t - 24.41) / 20.34)
-        } else if t < 47.80 {
-            1.00
-        } else {
-            (0.55 - 0.39 * ((t - 47.80) / 5.70)).clamp(0.16, 0.55)
-        };
-        audio.set_combat_heat(heat);
-
-        // Subtle cinematic impact hits on exact act downbeats!
-        if f == (BAR_FRAMES * 2) {
-            // Logo reveal impact (4.07s)
-            audio.play_spatial(SfxId::ExplosionHeavy, (W / 2) as i32, (H / 2) as i32, W as i32, H as i32, 0.45);
-        } else if f == (BAR_FRAMES * 3) {
-            // Drop into live Fulda Sprawl!
-            audio.play_ui(SfxId::UiSpawn);
-        } else if f == 2867 {
-            // End-slate impact (47.8s)
-            audio.play_spatial(SfxId::ExplosionHeavy, (W / 2) as i32, (H / 2) as i32, W as i32, H as i32, 0.40);
-        }
-
-        mixer.render_interleaved(&mut frame_buf, 2);
-
-        // Smooth 0.35s fade-in at start and 2.2s cinematic fade-out at end
-        let env = if t < 0.35 {
-            t / 0.35
-        } else if t > total_sec - 2.2 {
-            ((total_sec - t) / 2.2).clamp(0.0, 1.0).powf(1.4)
-        } else {
-            1.0
-        };
-        for s in &mut frame_buf {
-            *s *= env;
-        }
-        out.extend_from_slice(&frame_buf);
-    }
-
-    write_wav_stereo_16(wav_path, &out, SR);
-}
-
 fn main() {
     let out_dir = std::env::args()
         .nth(1)
@@ -535,12 +470,7 @@ fn main() {
             .unwrap_or_else(|| regs[0].clone())
     };
 
-    // Note: The primary master score is rendered by the bespoke 51-module Eurorack patch
-    // (`neon-order-sector-07-trailer.json` @ 120.000 BPM). We still render a matching backup
-    // procedural score only if needed, while every gameplay clip exports pure 48kHz spatial SFX!
-    let _ = render_soundtrack_master;
-
-    // 1. Act 2 (8..16s): Fulda Sprawl Full-Scale IrisZoom Assault (4 bars = 480 frames = 8.00s)
+    // 1. Act 2 (8..16s): Fulda Sprawl continuous tactical glide (locked 0.64x, exact 1 px/frame)
     record_battle_clip(
         &mut renderer,
         &disp,
@@ -553,15 +483,12 @@ fn main() {
         540,
         1300,
         BAR_FRAMES * 4,
-        0.42,
-        0.80,
-        (-160.0, -70.0),
-        (50.0, 20.0),
+        1.0,
         (119, 122),
         false,
     );
 
-    // 2. Act 4 (24..30s): Paced Deploy Belts -> Live Combat w/ Shadowcast FoW & 15-Action Bar (3 bars = 360 frames = 6.00s)
+    // 2. Act 4 (24..30s): Seamless Deploy Belts -> Live Combat w/ Shadowcast FoW & Action Bar (locked 0.64x)
     record_deploy_to_live_clip(
         &mut renderer,
         &disp,
@@ -572,7 +499,7 @@ fn main() {
         BAR_FRAMES * 3,
     );
 
-    // 3. Act 5 (30..36s): Black Forest CHIMERA vs AEGIS Stealth & CQB Clash (3 bars = 360 frames = 6.00s)
+    // 3. Act 5 (30..36s): Black Forest CHIMERA vs AEGIS Stealth & CQB Clash (locked 0.64x)
     record_battle_clip(
         &mut renderer,
         &disp,
@@ -585,15 +512,12 @@ fn main() {
         560,
         1350,
         BAR_FRAMES * 3,
-        0.68,
-        0.86,
-        (-110.0, 50.0),
-        (90.0, -30.0),
+        1.0,
         (120, 120),
         false,
     );
 
-    // 4. Act 6A (36..41s): Blackout Airfield FERRUM-9 vs CHIMERA Runway/VTOL/MLRS Assault (2.5 bars = 300 frames = 5.00s)
+    // 4. Act 6A (36..41s): Blackout Airfield FERRUM-9 vs CHIMERA Runway/VTOL/MLRS Assault (locked 0.64x)
     record_battle_clip(
         &mut renderer,
         &disp,
@@ -606,10 +530,7 @@ fn main() {
         560,
         1350,
         300,
-        0.58,
-        0.80,
-        (-140.0, -40.0),
-        (110.0, 40.0),
+        1.0,
         (120, 120),
         false,
     );
@@ -623,7 +544,7 @@ fn main() {
         180,
     );
 
-    // 6. Act 7A (44..48s): Rapid Climax Cuts (4 x 60 frames = 1.00s each on every 2-beat snare!)
+    // 6. Act 7A (44..48s): Rapid Climax Cuts (4 x 1.00s at the EXACT SAME unified 0.64x scale!)
     record_battle_clip(
         &mut renderer,
         &disp,
@@ -636,10 +557,7 @@ fn main() {
         720,
         1500,
         60,
-        0.84,
-        0.92,
-        (-40.0, 0.0),
-        (40.0, 0.0),
+        1.0,
         (120, 120),
         false,
     );
@@ -655,10 +573,7 @@ fn main() {
         720,
         1500,
         60,
-        0.82,
-        0.90,
-        (30.0, -25.0),
-        (-30.0, 25.0),
+        -1.0,
         (120, 120),
         false,
     );
@@ -674,10 +589,7 @@ fn main() {
         720,
         1500,
         60,
-        0.78,
-        0.88,
-        (-45.0, 20.0),
-        (45.0, -20.0),
+        1.0,
         (120, 120),
         false,
     );
@@ -693,13 +605,10 @@ fn main() {
         760,
         1500,
         60,
-        0.72,
-        0.86,
-        (-55.0, -15.0),
-        (55.0, 15.0),
+        -1.0,
         (120, 120),
         false,
     );
 
-    println!("==> All trailer source clips & audio rendered cleanly to {out_dir}!");
+    println!("==> All smooth, zoom-unified trailer source clips & audio rendered cleanly to {out_dir}!");
 }

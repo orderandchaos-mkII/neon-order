@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>NEON ORDER — Play Live in Browser (WebAssembly Command Deck)</title>
-  <meta name="description" content="Play NEON ORDER directly in your browser with zero install. Pure-Rust deterministic cyberpunk squad-tactics RTS running natively in WebAssembly with 137 isometric units, 54 official 50-AP regiments, procedural synthwave Web Audio, and Brutal Fog-of-War AI.">
+  <title>NEON ORDER — Play Live in Browser</title>
+  <meta name="description" content="Play NEON ORDER directly in your browser with zero install. Cyberpunk combined-arms tactical RTS with 137 combat units, 54 official 50-AP regiments, and Brutal Fog-of-War AI.">
   <meta name="color-scheme" content="dark">
   <meta name="theme-color" content="#34d399">
   <link rel="canonical" href="https://orderandchaos-mkii.github.io/neon-order/play.html">
@@ -14,22 +14,22 @@
   <meta property="og:site_name" content="NEON ORDER">
   <meta property="og:locale" content="en_US">
   <meta property="og:url" content="https://orderandchaos-mkii.github.io/neon-order/play.html">
-  <meta property="og:title" content="Play NEON ORDER Live in Your Browser — Pure-Rust WebAssembly RTS">
-  <meta property="og:description" content="Zero download, 803 KB gzipped WASM. Command AEGIS, FERRUM-9, or CHIMERA across 3 isometric theaters with 137 bespoke units, 54 regiments, custom 50-AP Armory saves, and procedural synthwave audio.">
+  <meta property="og:title" content="Play NEON ORDER Live in Your Browser — Tactical Cyberpunk RTS">
+  <meta property="og:description" content="Deploy directly in your browser with zero download. Command AEGIS, FERRUM-9, or CHIMERA across 3 theaters with 137 combat units, 54 regiments, custom 50-AP Armory decks, and zero-cheat Brutal AI.">
   <meta property="og:image" content="https://orderandchaos-mkii.github.io/neon-order/assets/og/og-play.jpg">
   <meta property="og:image:secure_url" content="https://orderandchaos-mkii.github.io/neon-order/assets/og/og-play.jpg">
   <meta property="og:image:type" content="image/jpeg">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="Play NEON ORDER in your browser — live 2:1 isometric Fulda Sprawl battlefield running the full pure-Rust WebAssembly RTS engine.">
+  <meta property="og:image:alt" content="Play NEON ORDER in your browser — live Fulda Sprawl battlefield running directly in the browser.">
 
   <!-- Twitter / X Large Summary Card -->
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:url" content="https://orderandchaos-mkii.github.io/neon-order/play.html">
-  <meta name="twitter:title" content="Play NEON ORDER Live in Your Browser — Pure-Rust WebAssembly RTS">
-  <meta name="twitter:description" content="Zero install, 803 KB WASM. Full 137-unit cyberpunk combined-arms RTS with 54 regiments, procedural synthwave Web Audio, and honest Fog-of-War AI.">
+  <meta name="twitter:title" content="Play NEON ORDER Live in Your Browser — Tactical Cyberpunk RTS">
+  <meta name="twitter:description" content="Zero install browser skirmish. Command AEGIS, FERRUM-9, or CHIMERA with 137 combat units, 54 regiments, 3 theaters, custom 50-AP Armory decks, and honest Fog-of-War AI.">
   <meta name="twitter:image" content="https://orderandchaos-mkii.github.io/neon-order/assets/og/og-play.jpg">
-  <meta name="twitter:image:alt" content="Play NEON ORDER in your browser — live 2:1 isometric Fulda Sprawl battlefield running the full pure-Rust WebAssembly RTS engine.">
+  <meta name="twitter:image:alt" content="Play NEON ORDER in your browser — live Fulda Sprawl battlefield running directly in the browser.">
 
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' fill='%2305080d'/%3E%3Cpolygon points='32,6 56,20 56,44 32,58 8,44 8,20' fill='none' stroke='%2338bdf8' stroke-width='4'/%3E%3Cpolygon points='32,16 46,32 32,48 18,32' fill='%2338bdf8' fill-opacity='0.22' stroke='%23fb923c' stroke-width='2.5'/%3E%3Ccircle cx='32' cy='32' r='4' fill='%23eef4fc'/%3E%3C/svg%3E">
   <link rel="apple-touch-icon" sizes="180x180" href="https://orderandchaos-mkii.github.io/neon-order/assets/og/apple-touch-icon.png">
@@ -41,9 +41,9 @@
     "url": "https://orderandchaos-mkii.github.io/neon-order/play.html",
     "image": "https://orderandchaos-mkii.github.io/neon-order/assets/og/og-play.jpg",
     "applicationCategory": "GameApplication",
-    "operatingSystem": "Any (WebAssembly Browser)",
-    "browserRequirements": "Requires WebAssembly and HTML5 Canvas",
-    "description": "Play the full pure-Rust NEON ORDER cyberpunk squad-tactics RTS directly in your browser via WebAssembly."
+    "operatingSystem": "Web Browser",
+    "browserRequirements": "Requires a modern desktop web browser",
+    "description": "Play NEON ORDER — cyberpunk combined-arms tactical RTS directly in your browser."
   }
   </script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -68,7 +68,7 @@
           </svg>
           <span class="deck-brand-text">
             <span class="deck-brand-name">NEON ORDER</span>
-            <span class="deck-brand-sub">WASM KERNEL // LIVE</span>
+            <span class="deck-brand-sub">SECTOR 07 // COMMAND DECK</span>
           </span>
         </a>
 
@@ -84,11 +84,11 @@
             <span class="k">FPS</span>
             <span class="v" id="val-fps">--</span>
           </div>
-          <div class="tele-chip" title="Software isometric frame render time">
+          <div class="tele-chip" title="Frame render time">
             <span class="k">RND</span>
             <span class="v" id="val-ms">--</span>
           </div>
-          <div class="tele-chip tele-res" title="Internal render framebuffer resolution">
+          <div class="tele-chip tele-res" title="Display resolution">
             <span class="k">FB</span>
             <span class="v" id="val-res">--</span>
           </div>
@@ -111,13 +111,13 @@
           <span id="lbl-audio">AUDIO</span>
         </button>
 
-        <button type="button" class="deck-btn" id="btn-music" title="Toggle Industrial Synthwave Soundtrack (M)">
+        <button type="button" class="deck-btn" id="btn-music" title="Toggle Music (M)">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M9 18V5l12-2v13"/>
             <circle cx="6" cy="18" r="3"/>
             <circle cx="18" cy="16" r="3"/>
           </svg>
-          <span id="lbl-music">SYNTH</span>
+          <span id="lbl-music">MUSIC</span>
         </button>
 
         <button type="button" class="deck-btn" id="btn-video" title="In-Game Video & Display Options (V)">
@@ -173,11 +173,11 @@
 
       <div class="audio-hint" id="audio-hint" aria-live="polite">
         <span class="phase-dot" aria-hidden="true"></span>
-        <span>CLICK BATTLEFIELD OR PRESS ANY KEY TO ARM PROCEDURAL SYNTHWAVE AUDIO</span>
+        <span>CLICK BATTLEFIELD OR PRESS ANY KEY TO ENABLE SOUND</span>
       </div>
 
       <!-- CINEMATIC BOOT SEQUENCE OVERLAY -->
-      <section class="boot-overlay" id="boot-overlay" aria-label="Loading NEON ORDER WebAssembly Engine">
+      <section class="boot-overlay" id="boot-overlay" aria-label="Loading NEON ORDER">
         <div class="boot-card">
           <div class="boot-reticle" aria-hidden="true">
             <svg viewBox="0 0 96 96" fill="none">
@@ -188,32 +188,32 @@
             </svg>
           </div>
 
-          <div class="boot-eyebrow">SECTOR 07 // WEBASSEMBLY COMMAND UPLINK</div>
+          <div class="boot-eyebrow">SECTOR 07 // TACTICAL COMMAND UPLINK</div>
           <h1 class="boot-title">NEON ORDER</h1>
-          <p class="boot-sub">PURE RUST DETERMINISTIC ENGINE · 137 UNITS · 54 REGIMENTS</p>
+          <p class="boot-sub">3 ROGUE MANDATES · 137 COMBAT UNITS · 54 REGIMENTS</p>
 
           <div class="boot-bar-wrap" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="6" id="boot-progressbar">
             <div class="boot-bar-fill" id="boot-bar-fill"></div>
           </div>
           <div class="boot-progress-meta">
-            <span id="boot-status">ESTABLISHING WASM UPLINK...</span>
+            <span id="boot-status">ESTABLISHING COMMAND UPLINK...</span>
             <span id="boot-pct">0%</span>
           </div>
 
           <div class="boot-steps" aria-live="polite">
             <div class="boot-step active" id="step-fetch">
               <span class="boot-step-tag">[01]</span>
-              <span>STREAMING DETERMINISTIC WASM KERNEL</span>
+              <span>LOADING TACTICAL COMMAND SYSTEM</span>
               <span class="boot-step-state" id="step-fetch-st">ACTIVE</span>
             </div>
             <div class="boot-step" id="step-init">
               <span class="boot-step-tag">[02]</span>
-              <span>COMPILING 2:1 ISOMETRIC RENDERER &amp; ATLAS</span>
+              <span>INITIALIZING BATTLEFIELD RECON &amp; ARMORY</span>
               <span class="boot-step-state" id="step-init-st">QUEUED</span>
             </div>
             <div class="boot-step" id="step-boot">
               <span class="boot-step-tag">[03]</span>
-              <span>SYNCHRONIZING SECTOR 07 &amp; SYNTHWAVE MIXER</span>
+              <span>SYNCHRONIZING SECTOR 07 BATTLEFIELD</span>
               <span class="boot-step-state" id="step-boot-st">QUEUED</span>
             </div>
           </div>
@@ -223,11 +223,11 @@
             <p id="boot-error-msg"></p>
             <div class="boot-error-actions">
               <button type="button" class="deck-btn deck-btn-primary" onclick="window.location.reload()">RETRY UPLINK</button>
-              <a href="index.html#deploy" class="deck-btn">BUILD NATIVE RUST</a>
+              <a href="index.html#deploy" class="deck-btn">DESKTOP EDITION</a>
             </div>
           </div>
 
-          <div class="boot-foot">ZERO EXTERNAL ASSETS · CUSTOM ARMORY DECKS AUTO-SAVE IN BROWSER STORAGE</div>
+          <div class="boot-foot">CUSTOM 50-AP ARMORY DECKS AUTO-SAVE IN YOUR BROWSER</div>
         </div>
       </section>
     </main>
@@ -299,7 +299,7 @@
       <section class="drawer-sec">
         <h3>AUDIO, DISPLAY &amp; REPLAY</h3>
         <div class="key-list">
-          <div class="key-row"><kbd>M / Shift+M</kbd><span class="desc">Toggle Industrial Synthwave Music / Mute All</span></div>
+          <div class="key-row"><kbd>M / Shift+M</kbd><span class="desc">Toggle Music / Mute All</span></div>
           <div class="key-row"><kbd>V / F11</kbd><span class="desc">In-Game Video Menu / Toggle Fullscreen</span></div>
           <div class="key-row"><kbd>K / Esc</kbd><span class="desc">In-Game Key Sheet / Cancel Order or Open Menu</span></div>
         </div>
@@ -432,7 +432,7 @@
       }
     }
 
-    // ---- Rust -> JS Callbacks ----
+    // ---- Engine -> JS Callbacks ----
     window.__neonReady = (fbW, fbH, audioLabel) => {
       engineReady = true;
       syncCanvasScaling(fbW, fbH);
@@ -486,7 +486,7 @@
       }
 
       btnMusic.classList.toggle('is-active', Boolean(t.musicOn) && !t.muted);
-      lblMusic.textContent = t.musicOn ? 'SYNTH ON' : 'SYNTH OFF';
+      lblMusic.textContent = t.musicOn ? 'MUSIC ON' : 'MUSIC OFF';
 
       scaleBtns.forEach((b) => {
         b.classList.toggle('active', Number(b.dataset.scale) === Number(t.pixelScale));
@@ -612,7 +612,7 @@
       }
       const total = Number(resp.headers.get('Content-Length') || 0);
       if (!resp.body || !total) {
-        setProgress(55, 'DOWNLOADING WASM KERNEL...');
+        setProgress(55, 'DOWNLOADING COMMAND DATA...');
         const buf = await resp.arrayBuffer();
         setProgress(78, `KERNEL RECEIVED (${(buf.byteLength / 1048576).toFixed(2)} MB)`);
         return new Uint8Array(buf);
@@ -630,7 +630,7 @@
         const ratio = Math.min(1, received / total);
         const mbNow = (received / 1048576).toFixed(2);
         const mbTot = (total / 1048576).toFixed(2);
-        setProgress(8 + ratio * 68, `STREAMING WASM KERNEL // ${mbNow} / ${mbTot} MB`);
+        setProgress(8 + ratio * 68, `SYNCING COMMAND DATA // ${mbNow} / ${mbTot} MB`);
       }
 
       const out = new Uint8Array(received);
@@ -654,7 +654,7 @@
 
         setStep('step-fetch', 'done', `${(wasmBytes.byteLength / 1048576).toFixed(2)} MB`);
         setStep('step-init', 'active', 'COMPILING');
-        setProgress(82, 'INSTANTIATING DETERMINISTIC ENGINE...');
+        setProgress(82, 'PREPARING COMMAND SYSTEMS...');
 
         // Yield one animation frame so the UI renders step 2 cleanly before WASM init
         await new Promise((r) => requestAnimationFrame(r));
@@ -663,7 +663,7 @@
 
         setStep('step-init', 'done', 'READY');
         setStep('step-boot', 'active', 'MOUNTING');
-        setProgress(93, 'MOUNTING 2:1 ISOMETRIC BATTLEFIELD...');
+        setProgress(93, 'DEPLOYING TO SECTOR 07...');
 
         await new Promise((r) => requestAnimationFrame(r));
 
