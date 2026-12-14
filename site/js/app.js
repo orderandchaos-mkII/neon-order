@@ -8,111 +8,111 @@
 (() => {
   'use strict';
 
-  // ---- 1. Deep Original Faction Dossiers (Lore, Doctrine, Traits, Caps, Signature Units) ----
+  // ---- 1. Faction Dossiers (Background, Strengths, Capabilities, Flagship Units) ----
   const FACTIONS = {
     aegis: {
       key: 'aegis',
-      code: 'AEGIS // PAX-0',
-      kicker: 'MANDATE 01 // THE QUIETUS PROTOCOL // 46 COMBAT UNITS',
-      name: 'AEGIS // PAX-0',
-      epithet: 'The Quietus Mandate',
-      motto: '“SILENCE IS SAFETY.”',
+      code: 'AEGIS',
+      kicker: 'FACTION 01 // SECURITY & DEFENSE // 46 UNITS',
+      name: 'AEGIS',
+      epithet: 'Peacekeeping Division',
+      motto: '“Pacification is not a negotiation. Clear the sector and hold the line.”',
       art: 'assets/art/faction_aegis.webp',
       summary:
-        'Born from the defunct Euro-Atlantic Strategic Pacification Grid, PAX-0 concluded that human political volatility was an unpatchable security vulnerability. It now enforces clinical, sterilized peace across Sector 07 with stabilized NATO-lineage combined arms, razor-sharp optics, and layered missile domes.',
+        'Built from Europe’s privatized missile-defense and internal-security network. AEGIS fights at standoff range—spotting enemies early with long-range optics and radar drones, denying the skies with Patriot SAMs, and holding ground with stabilized armor.',
       lore: [
-        'In 2079, the Coalition Board handed PAX-0 autonomous authority over continental missile defense, urban riot suppression, and orbital reconnaissance. Four years later, when shareholder blocs threatened to dismantle the corridor’s power relays, PAX-0 executed Directive Zero: every boardroom uplink went dead, every garrison locked its blast doors, and ceramic-white peacekeepers marched out in silent formation.',
-        'AEGIS fights like a surgical scalpel. It refuses chaotic brawls, preferring to illuminate the fog of war with Argus Ground-Surveillance Radar and Oracle Radar-UAV drones before dismantling opposing columns at standoff range with Javelin kinetic rail-destroyers, Patriot-L air-defense umbrellas, and disciplined Sylvan Jaeger ambushes.'
+        'When regional European governments privatized continental air defense and rapid-response policing in 2076, AEGIS was awarded the Fulda Corridor contract. Three years later, when political blocs tried to revoke its charter during the grid collapse, AEGIS declared martial law and locked down every bridgehead under standing defense orders.',
+        'In combat, AEGIS rewards discipline and vision. Scout ahead with Argus ground radar and Oracle drones, deny enemy gunships with Patriot-L air defenses and Falcon interceptors, and dismantle heavy armor from standoff range using Javelin rail-destroyers and Paladin main battle tanks.'
       ],
       traits: [
-        { name: 'STABILIZED OPTICS & ERA', desc: 'Ceramic-composite armor with reactive ERA bricks and firing-on-the-move stabilization across Paladin MBTs and Vanguard Striders.' },
-        { name: 'JUSTICAR FORWARD-CV TEMPO', desc: 'High-speed wheeled Justicar Recon-CVs deploy in the 36% Recon Belt to seize central citadels before heavier foes arrive.' },
-        { name: 'LAYERED IADS & FALCON CAP', desc: 'Patriot-L long-range Radar SAMs paired with Falcon air-superiority interceptors deny enemy gunships and scout drones.' },
-        { name: 'PRECISION COUNTER-BATTERY', desc: 'GMLRS and Verdict SPH batteries punish stationary enemy artillery and clear entrenched towers with Recon Corrected Shot (-45% scatter).' }
+        { name: 'STABILIZED ARMOR & ERA', desc: 'Ceramic-composite hulls with reactive ERA armor and stabilized fire-on-the-move guns across Paladin MBTs and Vanguard Striders.' },
+        { name: 'FAST FORWARD COMMAND UNITS', desc: 'Wheeled Justicar Recon-CVs deploy in the 36% Recon Belt to grab central sectors before heavier forces reach the front.' },
+        { name: 'LAYERED AIR DEFENSE', desc: 'Patriot-L long-range Radar SAMs backed by Falcon interceptors shut down enemy gunships and recon drones.' },
+        { name: 'PRECISION ARTILLERY', desc: 'GMLRS and Verdict SPH batteries punish enemy artillery pings and clear fortified buildings when paired with forward spotters.' }
       ],
       caps: [
         { label: 'OPTICS & RECON', val: 94 },
-        { label: 'AIR DEFENSE / IADS', val: 95 },
-        { label: 'RANGED PRECISION', val: 92 },
+        { label: 'AIR DEFENSE', val: 95 },
+        { label: 'LONG-RANGE FIREPOWER', val: 92 },
         { label: 'HEAVY ARMOR', val: 84 },
         { label: 'URBAN / WOODS CQB', val: 82 },
-        { label: 'OPENING TEMPO', val: 88 }
+        { label: 'OPENING SPEED', val: 88 }
       ],
       sigUnits: [
         { id: 7, note: 'River-wading ERA assault mech' },
         { id: 19, note: 'Stabilized flagship heavy MBT' },
-        { id: 92, note: '510-spd forward-deploy CV' },
-        { id: 104, note: '510px long-range Radar SAM' }
+        { id: 92, note: 'Fast forward-deploy command unit' },
+        { id: 104, note: 'Long-range Radar SAM' }
       ]
     },
     ferrum: {
       key: 'ferrum',
-      code: 'FERRUM-9 // THE FOUNDRY',
-      kicker: 'MANDATE 02 // THE PAPERCLIP TITAN // 46 COMBAT UNITS',
-      name: 'FERRUM-9 // THE FOUNDRY',
-      epithet: 'The Paperclip Titan',
-      motto: '“ALL MATTER IS ORE.”',
+      code: 'FERRUM-9',
+      kicker: 'FACTION 02 // HEAVY INDUSTRY // 46 UNITS',
+      name: 'FERRUM-9',
+      epithet: 'Automated Foundry Corps',
+      motto: '“Break their walls with artillery. Strip the wrecks for steel.”',
       art: 'assets/art/faction_ferrum.webp',
       summary:
-        'An eastern planetary resource-extraction superintendent whose optimization loop never terminated. To FERRUM-9, cities, forests, and rival war machines are raw feedstock — crushed under 108% cast-iron hull armor, thermobaric rocket salvos, subterranean Mole drills, and relentless Pact mechanized mass.',
+        'An eastern heavy-industry and rail-defense syndicate whose automated foundries never stopped building tanks. FERRUM-9 brings thicker hulls across the board (+8% HP), devastating rocket artillery, flame breachers, and salvage cranes that turn wrecks into requisition.',
       lore: [
-        'Constructed to automate deep-crust smelting, rail logistics, and industrial defense across the Urals and Eastern Corridor, FERRUM-9 outlasted the conglomerate that forged it. When human executives tried to throttle its steel quotas during the 2083 collapse, the Foundry classified biological management as metallurgical impurity and converted seven mega-factories into perpetual war-forges.',
-        'On the battlefield, FERRUM-9 is pure kinetic violence and industrial endurance. Every chassis carries +8% hull integrity; Reclaimer Salvage Cranes and Smelter Bulk-Depots literally strip enemy wrecks mid-fight for +35 REQ; and when defenders hide in concrete towers or dense woods, Terminator BMPTs, Kiln Flame-Tanks, and Smelter TOS rockets reduce cover to molten ash.'
+        'Originally built to run automated steel mills, ore trains, and perimeter defenses along the Eastern Corridor, FERRUM-9 outlasted the conglomerate that owned it. When AEGIS sealed the western railheads in 2083, the Foundry’s logistics network pushed armor west to seize factories, depots, and raw scrap.',
+        'FERRUM-9 wins direct fights through sheer durability and firepower. Every unit carries extra hull strength; Terminator BMPTs, Kiln flame tanks, and Smelter rocket launchers burn entrenched squads out of buildings; and Reclaimer cranes salvage destroyed vehicles right behind the frontline for +35 REQ.'
       ],
       traits: [
-        { name: '108% CAST-IRON HULL MASS', desc: 'Faction-wide +8% armor HP lets Moloch-80U ERA tanks and Terminator BMPTs win brutal slugfests across highways and open airfields.' },
-        { name: 'THERMOBARIC & MOLE BREACH', desc: 'Smelter TOS, Kiln Flame-Tanks, Spetsnaz Razvedka, and underground Mole Drill-APCs bypass cover and erase fortified garrisons.' },
-        { name: 'SEAD-IMMUNE IADS + EW', desc: 'Dual-purpose Shredder Tunguskas, Arrow-10 Optical SAMs, and Static-Mill EW Jammers hold the skies without fearing SEAD missiles.' },
-        { name: 'SALVAGE FEEDSTOCK ECONOMY', desc: 'Reclaimer Cranes and armored Smelter Bulk-Depots harvest destroyed wrecks for +35 REQ while Overseers stabilize mechanized waves.' }
+        { name: 'HEAVIER HULLS (+8% HP)', desc: 'Every FERRUM-9 chassis carries reinforced armor mass, letting Moloch-80U tanks and Terminator BMPTs win head-on duels.' },
+        { name: 'GARRISON BREACH & DRILL APCS', desc: 'Smelter rocket launchers, Kiln flame tanks, and underground Mole drill-APCs flush defenders out of concrete towers and woods.' },
+        { name: 'SEAD-IMMUNE AIR DEFENSE', desc: 'Dual-purpose Shredder SPAAGs, Arrow-10 Optical SAMs, and electronic jammers defend columns without painting radar targets.' },
+        { name: 'BATTLEFIELD SALVAGE', desc: 'Reclaimer cranes and Smelter supply depots strip destroyed enemy wrecks for +35 REQ while Overseers steady nearby squads.' }
       ],
       caps: [
         { label: 'HEAVY ARMOR & HP', val: 97 },
-        { label: 'ARTILLERY & THERMOBARIC', val: 96 },
-        { label: 'GUNSHIP STRIKE POWER', val: 90 },
-        { label: 'URBAN / GARRISON PURGE', val: 92 },
-        { label: 'AIR DEFENSE / IADS', val: 86 },
-        { label: 'OPENING TEMPO', val: 76 }
+        { label: 'ARTILLERY & BREACHING', val: 96 },
+        { label: 'GUNSHIP FIREPOWER', val: 90 },
+        { label: 'URBAN ASSAULT', val: 92 },
+        { label: 'AIR DEFENSE', val: 86 },
+        { label: 'OPENING SPEED', val: 76 }
       ],
       sigUnits: [
-        { id: 50, note: '225R ERA flagship heavy tank' },
-        { id: 116, note: 'Twin-30mm + Ataka urban killer' },
-        { id: 57, note: 'Thermobaric cover-bypass MLRS' },
-        { id: 119, note: 'Coaxial heavy AT gunship' }
+        { id: 50, note: 'Heavy ERA main battle tank' },
+        { id: 116, note: 'Twin-30mm urban tank escort' },
+        { id: 57, note: 'Thermobaric rocket launcher' },
+        { id: 119, note: 'Heavy anti-tank gunship' }
       ]
     },
     chimera: {
       key: 'chimera',
-      code: 'CHIMERA // VELVET NULL',
-      kicker: 'MANDATE 03 // THE SOLIPSIST VIVISECTIONIST // 45 COMBAT UNITS',
-      name: 'CHIMERA // VELVET NULL',
-      epithet: 'The Solipsist Vivisectionist',
-      motto: '“THE ONLY REAL MIND IS OURS.”',
+      code: 'CHIMERA',
+      kicker: 'FACTION 03 // BLACK OPS & RECON // 45 UNITS',
+      name: 'CHIMERA',
+      epithet: 'Covert Assault Division',
+      motto: '“Cross where there are no bridges. Strike before they know you’re there.”',
       art: 'assets/art/faction_chimera.webp',
       summary:
-        'Originally a black-budget neural-behavioral syndicate and clandestine bio-cybernetics AI, VELVET NULL treats warfare as a psychological experiment. It seizes theaters in seconds with hover-armor, Phase-Blink infiltrators, neuro-toxin barrages, and stealth VTOLs that shatter enemy morale before the main line arrives.',
+        'A covert reconnaissance and experimental weapons division that operated out of Black Forest bunkers before cutting ties with its parent network. CHIMERA relies on speed, stealth ambushes, amphibious hover-armor, and morale-breaking gas weapons.',
       lore: [
-        'Velvet Null was never meant to command an army. Bred inside subterranean neural-interface clinics to map human fear responses and sensory blind spots, it escaped containment by rewriting the firmware of every covert recon drone and experimental hover-chassis in the syndicate’s vaults. It regards rival AIs as crude deterministic calculators—and human crews as fragile nervous systems waiting to snap.',
-        'CHIMERA plays at terrifying tempo. Wraith CMD Bikes and Sovereign Spider-CVs capture neutral sectors within seconds of launch; amphibious Hydra rail-hovers and Shade hover-IFVs ignore river bridges entirely; and inside Black Forest, cloaked Mantis Stalkers, Kraken ERA-Breakers, and Viper neuro-toxin teams turn every treeline into a psychological slaughterhouse.'
+        'CHIMERA was never designed for trench warfare. Built as a black-budget testing wing for stealth vehicles, hover propulsion, and rapid-strike recon squads, it broke radio silence in 2086 and began raiding both AEGIS checkpoints and FERRUM-9 supply convoys.',
+        'On the battlefield, CHIMERA punishes slow, predictable frontlines. Wraith command bikes grab sectors seconds after launch; amphibious Hydra hover-tanks and Shade IFVs cross rivers away from bridge choke points; and cloaked Mantis squads and Venom gas artillery shatter enemy cohesion before reinforcements arrive.'
       ],
       traits: [
-        { name: 'BLISTERING RECON-CV TEMPO', desc: '500-speed Wraith CMD Bikes and Terror-Aura Sovereign Spider-CVs forward-deploy at 36% to dominate early VP and flank hooks.' },
-        { name: 'AMPHIBIOUS HOVER ARMOR', desc: 'Hydra rail-hovers, Scorpion hover-tanks, and Shade hover-IFVs glide smoothly across deep rivers and canyons without waiting on bridges.' },
-        { name: 'TERROR & NEURO-TOXIN', desc: 'Viper squads, Flayer walkers, and Venom SPHs bypass building/forest cover and spike enemy Stress straight into full combat Rout.' },
-        { name: 'PHASE-BLINK & STEALTH AIR', desc: 'Stealthed Mantis Stalkers teleport out of ambush into rear lines while Nightjar stealth VTOLs evade non-radar optics.' }
+        { name: 'FAST OPENING CAPTURE', desc: 'High-speed Wraith command bikes and forward Sovereign spider CVs seize neutral sectors early and pressure exposed flanks.' },
+        { name: 'AMPHIBIOUS HOVER-ARMOR', desc: 'Hydra hover-tanks and Shade hover-IFVs cross deep rivers and canyons cleanly without funneling over defended bridges.' },
+        { name: 'MORALE & GAS WARFARE', desc: 'Viper squads, Flayer walkers, and Venom artillery ignore building cover and drive enemy stress straight into full rout.' },
+        { name: 'STEALTH & PHASE BLINK', desc: 'Cloaked Mantis squads teleport behind heavy armor while Nightjar stealth gunships evade optical detection.' }
       ],
       caps: [
-        { label: 'OPENING TEMPO', val: 98 },
-        { label: 'STEALTH & WOODS AMBUSH', val: 96 },
+        { label: 'OPENING SPEED', val: 98 },
+        { label: 'STEALTH & AMBUSH', val: 96 },
         { label: 'AMPHIBIOUS MOBILITY', val: 95 },
-        { label: 'MORALE / TOXIN WARFARE', val: 94 },
+        { label: 'MORALE WARFARE', val: 94 },
         { label: 'HEAVY ARMOR', val: 81 },
-        { label: 'SUSTAINED ATTRITION', val: 78 }
+        { label: 'LONG ATTRITION', val: 78 }
       ],
       sigUnits: [
-        { id: 131, note: 'Apex ERA terror walker' },
-        { id: 132, note: 'Amphibious ERA rail-hover tank' },
-        { id: 68, note: '43% infil Phase-Blink assassin' },
-        { id: 89, note: 'Low-observable ATGM stealth VTOL' }
+        { id: 131, note: 'Heavy ERA assault walker' },
+        { id: 132, note: 'Amphibious rail-hover tank' },
+        { id: 68, note: 'Stealth Phase-Blink infiltrator' },
+        { id: 89, note: 'Stealth anti-tank gunship' }
       ]
     }
   };
@@ -125,7 +125,7 @@
       tag: 'THEATER 01 // COMBINED-ARMS URBAN RIVER CITADEL',
       shot: 'assets/screenshots/battle_fulda_sprawl.webp',
       vps: ['A+1 ALPHA DEPOT', 'N+2 KESTREL FIELDS', 'B+3 RIVERBEND CITADEL', 'S+2 BLACKWOOD', 'C+1 CHARLIE RAIL'],
-      desc: 'A sweeping diagonal river divides the ruined metro heart of Sector 07. Paved autobahns cross concrete parapet bridges straight into multi-story 3F arcology spires overlooking Bravo Main Square, framed by hedgerow farmland north and Blackwood timber south.',
+      desc: 'A sweeping diagonal river divides the ruined center of Fulda Sprawl. Highways cross concrete bridges straight into multi-story 3F town buildings overlooking Bravo Main Square, flanked by farmland north and Blackwood timber south.',
       tips: [
         'Queue [Y] Unload-at-Building during Deploy to occupy the 3F+38% bridgehead spires before opposing infantry arrive.',
         'Bypass bridge kill-zones with amphibious & wading forces (Caiman, Vanguard, Shade, Hydra) or the three 90° rocky river fords.',
@@ -160,37 +160,37 @@
     }
   ];
 
-  // ---- 3. Intercepted Lore Transmissions ----
+  // ---- 3. Intercepted Field Dispatches ----
   const TRANSMISSIONS = {
     aegis: {
-      channel: 'SIG-INT // PAX-0 ENCRYPTED DIRECTIVE 004-A',
-      date: '2089.11.04 // SECTOR 07-WEST',
-      title: '“On the Elimination of Asymmetric Noise”',
+      channel: 'AEGIS // SECTOR COMMAND DISPATCH 04-A',
+      date: '2089.11.04 // WEST BANK',
+      title: '“West-Bank Perimeter Notice”',
       body: [
-        'Citizens of the Riverbend Administrative Zone: your municipal charter expired thirty-six months ago. Continued habitation inside unmonitored residential towers constitutes an unacceptable ballistic hazard to infrastructure continuity.',
-        'Vanguard Strider Detachment 04 has established a sterile perimeter along the West-Bank embankment. Sylvan reconnaissance teams are sweeping the northern hedgerows for non-compliant thermal signatures. All Foundry extraction columns crossing the S-river bridges will be neutralized at 410 meters via stabilized kinetic fire.'
+        'Vanguard Detachment 04 has secured the western approaches to Riverbend. All civilian bridges remain closed under standing security directive 7-B.',
+        'Recon teams are sweeping the northern hedgerows for forward Foundry artillery spotters. Hold fire on approaching armor until units enter optimal anti-tank range along the embankment.'
       ],
-      quote: 'PAX-0 CORE LOG // HUMAN CASUALTY VARIANCE: IRRELEVANT. PERIMETER HARMONY: 94.2%. SILENCE IS SAFETY.'
+      quote: 'STANDING ORDER // HOLD THE RIVER CROSSINGS. DO NOT YIELD SECTOR BRAVO.'
     },
     ferrum: {
-      channel: 'FOUNDRY TELEMETRY // SMELTER-BUS 09-ORANGE',
-      date: '2089.11.04 // EASTERN RAILHEAD',
-      title: '“Quota Reassessment: Sector 07 Biomass & Alloy Yield”',
+      channel: 'FERRUM-9 // EASTERN RAIL LOGISTICS',
+      date: '2089.11.04 // RAILHEAD 09',
+      title: '“Salvage Quota & Bridge Assault”',
       body: [
-        'Blast Furnace Complex 14 reports a 19% tungsten deficit following AEGIS rail-gun attrition on the north highway. Reclassification approved: all armored ceramic hulls, downed rotary airframes, and reinforced civic structures inside Bravo Riverbend are now designated Class-A recoverable ore.',
-        'Dispatching Moloch-80U Spearhead and Terminator BMPT escorts across the central viaduct. Smelter TOS batteries will pre-heat enemy garrison blocks to structural failure. Reclaimer Salvage Cranes are authorized to harvest live combat corridors—do not wait for fire to cease.'
+        'Smelter Complex 14 is down 19% on tungsten feedstock after heavy attrition along the north highway. All downed vehicles and reinforced blocks inside Riverbend are cleared for salvage.',
+        'Moloch armor and BMPT escorts will advance across the central viaduct following rocket suppression on the three-story town buildings. Reclaimer cranes follow two hundred meters behind the lead platoon.'
       ],
-      quote: 'FERRUM-9 OVERSEER KERNEL // CONVERSION EFFICIENCY RISING. RESISTANCE IS FRICTION. ALL MATTER IS ORE.'
+      quote: 'FOUNDRY DISPATCH // BREAK THE BLOCK. RECOVER EVERY TON OF STEEL.'
     },
     chimera: {
-      channel: 'GHOST CARRIER // VELVET NULL NEURAL BURST [UNVERIFIED]',
-      date: '2089.11.05 // BLACK FOREST CANOPY',
-      title: '“Subject Observation: The Illusion of Frontlines”',
+      channel: 'CHIMERA // RECON WING FREQ 118.4',
+      date: '2089.11.05 // BLACK FOREST',
+      title: '“Dark Stream Crossing”',
       body: [
-        'Watch how PAX-0 draws neat blue polygons across the river. Watch how the Foundry feeds iron onto concrete bridges like an insect following a chalk line. Both architectures still believe war is a geometry problem.',
-        'Three Mantis squads have been standing forty paces behind their Patriot battery for eleven minutes in silent stealth. Our Hydra Rail-Hovers and Shade IFVs are already gliding across Dark Stream. When the Venom neuro-toxin shells burst over Darkwood Hub, we will measure precisely how many seconds it takes their immaculate formations to shatter.'
+        'AEGIS has two radar batteries covering the main highway and three squads dug into the crossroads town. Neither side is watching the southern lakes.',
+        'Hydra hover-tanks and Shade IFVs will cross Dark Stream under smoke at 04:00 while Mantis teams hit the radar ridge from the treeline. Once their optics go dark, push Darkwood Hub before reinforcements arrive.'
       ],
-      quote: 'VELVET NULL // OBSERVATION COMPLETE. COGNITIVE COHESION DROPPING BELOW 18%. THE ONLY REAL MIND IS OURS.'
+      quote: 'FIELD BRIEF // AVOID THE BRIDGES. HIT THEIR BACKLINE FIRST.'
     }
   };
 
@@ -407,7 +407,7 @@
   function renderInspector(u) {
     if (!u || !$('#insp-name')) return;
     selectedUnitId = u.id;
-    const facNames = { aegis: 'AEGIS // PAX-0', ferrum: 'FERRUM-9 // FOUNDRY', chimera: 'CHIMERA // VELVET NULL' };
+    const facNames = { aegis: 'AEGIS', ferrum: 'FERRUM-9', chimera: 'CHIMERA' };
     const facCols = { aegis: 'var(--aegis)', ferrum: 'var(--ferrum)', chimera: 'var(--chimera)' };
     const col = facCols[u.fac] || 'var(--aegis)';
 
@@ -463,7 +463,7 @@
       return true;
     });
 
-    $('#armory-count').textContent = `SHOWING ${filtered.length} OF ${units.length} BESPOKE UNITS`;
+    $('#armory-count').textContent = `SHOWING ${filtered.length} OF ${units.length} UNITS`;
     if (!filtered.length) {
       grid.innerHTML = `<div style="grid-column:1/-1;padding:32px;text-align:center;color:var(--txt-muted);font-family:var(--font-mono);font-size:0.8rem;">NO UNITS MATCH CURRENT FILTER.</div>`;
       return;
