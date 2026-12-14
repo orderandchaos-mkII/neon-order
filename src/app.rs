@@ -167,8 +167,13 @@ impl App {
     fn web_target_dims(&self) -> (usize, usize, f64) {
         let dpr = self.window.as_ref().map(|w| w.scale_factor()).unwrap_or(1.0).max(1.0);
         let (css_w, css_h) = if let Some(c) = &self.web_canvas_ref {
-            let cw = c.client_width();
-            let ch = c.client_height();
+            // Measure parent stage container first so canvas backing dimensions can never skew layout!
+            let (pw, ph) = c
+                .parent_element()
+                .map(|p| (p.client_width(), p.client_height()))
+                .unwrap_or((0, 0));
+            let cw = if pw > 0 { pw } else { c.client_width() };
+            let ch = if ph > 0 { ph } else { c.client_height() };
             if cw > 0 && ch > 0 {
                 (cw as usize, ch as usize)
             } else if let Some(win) = &self.window {
@@ -1582,30 +1587,36 @@ impl App {
             music_on: self.audio.is_music_on(),
             active_voices: self.audio.active_voices(),
         };
+
+        // Sync framebuffer dimensions BEFORE rendering so drag-resizes NEVER flash black or shear!
+        #[cfg(not(target_arch = "wasm32"))]
+        let win_dims = self.window.as_ref().map(|win| {
+            let size = win.inner_size();
+            (size.width as usize, size.height as usize)
+        });
+        #[cfg(target_arch = "wasm32")]
+        let win_dims = {
+            let (w, h, _) = self.web_target_dims();
+            Some((w, h))
+        };
+        if let Some((ww, wh)) = win_dims
+            && ww > 0
+            && wh > 0
+            && (ww != self.display.win_w || wh != self.display.win_h)
+        {
+            self.display.win_w = ww;
+            self.display.win_h = wh;
+            let (fw, fh) = self.display.target_fb_size();
+            self.renderer.resize_fb(fw, fh);
+        }
+
         self.renderer.render(&self.session, &self.selected, self.paused, self.speed, hud, &self.display);
 
         // Present with EXACT square-pixel aspect preservation (ZERO stretching!)
-        #[cfg(target_arch = "wasm32")]
-        let web_dims = self.web_target_dims();
-        if let (Some(win), Some(surf)) = (&self.window, &mut self.surface) {
-            #[cfg(not(target_arch = "wasm32"))]
-            let (ww, wh) = {
-                let size = win.inner_size();
-                (size.width as usize, size.height as usize)
-            };
-            #[cfg(target_arch = "wasm32")]
-            let (ww, wh) = {
-                let _ = win;
-                (web_dims.0, web_dims.1)
-            };
+        if let (Some(_win), Some(surf)) = (&self.window, &mut self.surface) {
+            let (ww, wh) = win_dims.unwrap_or((0, 0));
 
             if ww > 0 && wh > 0 {
-                if ww != self.display.win_w || wh != self.display.win_h {
-                    self.display.win_w = ww;
-                    self.display.win_h = wh;
-                    let (fw, fh) = self.display.target_fb_size();
-                    self.renderer.resize_fb(fw, fh);
-                }
                 let fw = self.renderer.fb_w;
                 let fh = self.renderer.fb_h;
                 let (dx, dy, dw, dh) = self.display.present_rect(fw, fh);

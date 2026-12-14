@@ -351,15 +351,18 @@ button { font-family: inherit; cursor: pointer; background: none; border: none; 
   position: relative;
   flex: 1 1 auto;
   width: 100%;
+  min-width: 0;
   min-height: 0;
   background: #04060a;
   overflow: hidden;
 }
 
 #neon-canvas {
+  position: absolute;
+  inset: 0;
   display: block;
-  width: 100%;
-  height: 100%;
+  width: 100% !important;
+  height: 100% !important;
   image-rendering: pixelated;
   image-rendering: crisp-edges;
   outline: none;
@@ -837,7 +840,7 @@ kbd {
   font-size: 0.74rem;
 }
 
-@media (max-width: 899px) {
+@media (max-width: 640px), (hover: none) and (pointer: coarse) and (max-width: 899px) {
   body:not(.allow-narrow) .mobile-gate {
     display: flex;
   }

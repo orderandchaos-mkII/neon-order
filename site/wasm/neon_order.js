@@ -534,6 +534,10 @@ function __wbg_get_imports() {
             const ret = arg0.outputBuffer;
             return ret;
         }, arguments); },
+        __wbg_parentElement_300cdd39ce1d95f8: function(arg0) {
+            const ret = arg0.parentElement;
+            return isLikeNone(ret) ? 0 : addToExternrefTable0(ret);
+        },
         __wbg_performance_7e4e4494fdc9d07a: function(arg0) {
             const ret = arg0.performance;
             return ret;

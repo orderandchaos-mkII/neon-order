@@ -2020,24 +2020,42 @@ impl PixelRenderer {
         r
     }
 
-    /// Resize render framebuffer dynamically while keeping the exact center of the battlefield locked!
+    /// Resize render framebuffer dynamically while keeping the exact center & tactical FOV locked!
     pub fn resize_fb(&mut self, new_w: usize, new_h: usize) {
         let w = new_w.clamp(MIN_FB_W, MAX_FB_W);
         let h = new_h.clamp(MIN_FB_H, MAX_FB_H);
         if w == self.fb_w && h == self.fb_h {
             return;
         }
+        let old_vw = self.layout.view_w.max(1) as f32;
+        let old_vh = self.layout.view_h.max(1) as f32;
         // Preserve current viewport center in isometric coordinates across resizes!
-        let center_ix = self.cam_x + (self.layout.view_w as f32) * 0.5 / self.zoom;
-        let center_iy = self.cam_y + (self.layout.view_h as f32) * 0.5 / self.zoom;
+        let center_ix = self.cam_x + old_vw * 0.5 / self.zoom;
+        let center_iy = self.cam_y + old_vh * 0.5 / self.zoom;
 
         self.fb_w = w;
         self.fb_h = h;
         self.fb.resize(w * h, 0x070a10);
         self.layout = UiLayout::compute(w, h);
 
-        self.cam_x = center_ix - (self.layout.view_w as f32) * 0.5 / self.zoom;
-        self.cam_y = center_iy - (self.layout.view_h as f32) * 0.5 / self.zoom;
+        if self.show_launch_menu {
+            let fit = self.fit_overview_zoom();
+            self.zoom = fit;
+            self.target_zoom = fit;
+            self.center_camera_on_world(WORLD_W_PX / 2, WORLD_H_PX / 2);
+            return;
+        }
+
+        // Adapt camera zoom smoothly with viewport area so shrinking/growing the window
+        // (or switching 1.0x / 0.75x / 0.5x pixel scale) preserves the same tactical FOV!
+        let new_vw = self.layout.view_w.max(1) as f32;
+        let new_vh = self.layout.view_h.max(1) as f32;
+        let scale_ratio = ((new_vw * new_vh) / (old_vw * old_vh)).sqrt();
+        self.zoom = (self.zoom * scale_ratio).clamp(MIN_ZOOM, MAX_ZOOM);
+        self.target_zoom = (self.target_zoom * scale_ratio).clamp(MIN_ZOOM, MAX_ZOOM);
+
+        self.cam_x = center_ix - new_vw * 0.5 / self.zoom;
+        self.cam_y = center_iy - new_vh * 0.5 / self.zoom;
         self.zoom_anchor_fb = None;
         self.zoom_anchor_iso = None;
         self.clamp_camera();

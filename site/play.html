@@ -281,7 +281,7 @@
       <p>
         <strong>NEON ORDER</strong> is a full-scale mouse-and-keyboard combined-arms RTS built around
         <strong>RMB-Drag</strong> oriented formations, box selection, and 15 tactical hotkeys.
-        For the intended experience, launch on a desktop or laptop display (&ge; 900px wide).
+        For the intended experience, launch on a desktop or laptop display with mouse &amp; keyboard.
       </p>
       <div class="mobile-gate-actions">
         <button type="button" class="deck-btn deck-btn-primary" id="btn-allow-narrow">LAUNCH ANYWAY</button>
@@ -370,18 +370,30 @@
     }
 
     function syncCanvasScaling(fbW, fbH) {
-      if (!canvas || !fbW || !fbH) return;
+      if (!canvas) return;
+      const bw = canvas.width || fbW;
+      const bh = canvas.height || fbH;
+      if (!bw || !bh) return;
       const dpr = window.devicePixelRatio || 1;
-      const physW = canvas.clientWidth * dpr;
-      const physH = canvas.clientHeight * dpr;
-      const rx = physW / fbW;
-      const ry = physH / fbH;
+      const physW = stage.clientWidth * dpr;
+      const physH = stage.clientHeight * dpr;
+      const rx = physW / bw;
+      const ry = physH / bh;
       const intX = Math.abs(rx - Math.round(rx)) < 0.015 && rx >= 0.98;
       const intY = Math.abs(ry - Math.round(ry)) < 0.015 && ry >= 0.98;
       // Use crisp nearest-neighbor ONLY on exact integer ratios (1x, 2x, 3x).
-      // On fractional ratios (e.g. 0.75x Big UI or 4K 1.5x), use smooth GPU filtering
-      // so 1px bitmap font strokes never double unevenly!
+      // On fractional ratios (e.g. 0.75x Big UI, downscaled mini-tiles, or 4K 1.5x),
+      // use smooth GPU filtering so 1px bitmap font strokes never double unevenly!
       canvas.style.imageRendering = (intX && intY) ? 'pixelated' : 'auto';
+    }
+
+    function notifyStageResize() {
+      const w = Math.round(stage.clientWidth);
+      const h = Math.round(stage.clientHeight);
+      if (engineReady && w > 100 && h > 100) {
+        web_notify_resize(w, h);
+        syncCanvasScaling();
+      }
     }
 
     // ---- Rust -> JS Callbacks ----
@@ -549,18 +561,12 @@
       }
     }, { passive: false });
 
-    // ---- Responsive Container ResizeObserver ----
-    const ro = new ResizeObserver((entries) => {
-      if (!engineReady) return;
-      for (const entry of entries) {
-        const w = Math.round(entry.contentRect.width);
-        const h = Math.round(entry.contentRect.height);
-        if (w > 100 && h > 100) {
-          web_notify_resize(w, h);
-        }
-      }
+    // ---- Responsive Container ResizeObserver + Window Resize / Zoom Listener ----
+    const ro = new ResizeObserver(() => {
+      notifyStageResize();
     });
     ro.observe(stage);
+    window.addEventListener('resize', notifyStageResize);
 
     // ---- Streaming WASM Fetch with Genuine Byte-Level Progress ----
     async function fetchWasmWithProgress(url) {
