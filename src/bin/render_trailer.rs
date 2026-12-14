@@ -29,9 +29,6 @@ const FPS: usize = 60;
 const SR: u32 = 48_000;
 const SAMPLES_PER_FRAME: usize = (SR as usize) / FPS; // exact 800 stereo frames per 60 FPS video frame!
 
-// 120.000 BPM exact bar grid at 60 FPS: 1 bar = 2.000s = EXACT 120 frames
-const BAR_FRAMES: usize = 120;
-
 // Unified tactical zoom across ALL gameplay shots:
 //   0.64 = 16/25 <= 0.72 -> uses 4x box-filtered 1x mipmap (zero grain/shimmer)
 //   step_fp = 65536 / 0.64 = 102400 (EXACT integer!)
@@ -470,7 +467,7 @@ fn main() {
             .unwrap_or_else(|| regs[0].clone())
     };
 
-    // 1. Act 2 (8..16s): Fulda Sprawl continuous tactical glide (locked 0.64x, exact 1 px/frame)
+    // 1. Act 2 (10.20s = 612f): Fulda Sprawl continuous tactical glide (locked 0.64x, exact 1 px/frame)
     record_battle_clip(
         &mut renderer,
         &disp,
@@ -482,13 +479,13 @@ fn main() {
         pick_reg(&fer_regs, "CAIMAN SKY-IRON PURGE"),
         540,
         1300,
-        BAR_FRAMES * 4,
+        612,
         1.0,
         (119, 122),
         false,
     );
 
-    // 2. Act 4 (24..30s): Seamless Deploy Belts -> Live Combat w/ Shadowcast FoW & Action Bar (locked 0.64x)
+    // 2. Act 4 (10.00s = 600f): Seamless Deploy Belts (5s) -> Live Combat w/ FoW & Action Bar (5s) (locked 0.64x)
     record_deploy_to_live_clip(
         &mut renderer,
         &disp,
@@ -496,10 +493,10 @@ fn main() {
         &format!("{out_dir}/clip_deploy.wav"),
         pick_reg(&aeg_regs, "JUSTICAR PHANTOM-SLAYER"),
         pick_reg(&fer_regs, "CAIMAN SKY-IRON PURGE"),
-        BAR_FRAMES * 3,
+        600,
     );
 
-    // 3. Act 5 (30..36s): Black Forest CHIMERA vs AEGIS Stealth & CQB Clash (locked 0.64x)
+    // 3. Act 5 (8.50s = 510f): Black Forest CHIMERA vs AEGIS Stealth & CQB Clash (locked 0.64x)
     record_battle_clip(
         &mut renderer,
         &disp,
@@ -511,13 +508,13 @@ fn main() {
         pick_reg(&aeg_regs, "VANGUARD IRON-KESTREL"),
         560,
         1350,
-        BAR_FRAMES * 3,
+        510,
         1.0,
         (120, 120),
         false,
     );
 
-    // 4. Act 6A (36..41s): Blackout Airfield FERRUM-9 vs CHIMERA Runway/VTOL/MLRS Assault (locked 0.64x)
+    // 4. Act 6A (8.50s = 510f): Blackout Airfield FERRUM-9 vs CHIMERA Runway/VTOL/MLRS Assault (locked 0.64x)
     record_battle_clip(
         &mut renderer,
         &disp,
@@ -529,34 +526,34 @@ fn main() {
         pick_reg(&chm_regs, "GORGON REAPER-FIST"),
         560,
         1350,
-        300,
+        510,
         1.0,
         (120, 120),
         false,
     );
 
-    // 5. Act 6B (41..44s): 50-AP Battlegroup Armory Showcase (1.5 bars = 180 frames = 3.00s)
+    // 5. Act 6B (7.20s = 432f): 50-AP Battlegroup Armory Showcase (2.40s per faction!)
     record_armory_clip(
         &mut renderer,
         &disp,
         &format!("{out_dir}/clip_armory.mp4"),
         &format!("{out_dir}/clip_armory.wav"),
-        180,
+        432,
     );
 
-    // 6. Act 7A (44..48s): Rapid Climax Cuts (4 x 1.00s at the EXACT SAME unified 0.64x scale!)
+    // 6. Act 7A (2 x 3.20s = 192f each): Deliberate Climax Showcase Cuts (locked 0.64x)
     record_battle_clip(
         &mut renderer,
         &disp,
         &format!("{out_dir}/clip_climax1.mp4"),
         &format!("{out_dir}/clip_climax1.wav"),
-        0,
-        0xBEEF_7701,
+        1,
+        0xBEEF_7702,
+        pick_reg(&fer_regs, "CAIMAN SKY-IRON PURGE"),
         pick_reg(&aeg_regs, "JUSTICAR PHANTOM-SLAYER"),
-        pick_reg(&chm_regs, "GORGON REAPER-FIST"),
         720,
         1500,
-        60,
+        192,
         1.0,
         (120, 120),
         false,
@@ -566,45 +563,13 @@ fn main() {
         &disp,
         &format!("{out_dir}/clip_climax2.mp4"),
         &format!("{out_dir}/clip_climax2.wav"),
-        1,
-        0xBEEF_7702,
-        pick_reg(&fer_regs, "CAIMAN SKY-IRON PURGE"),
-        pick_reg(&aeg_regs, "JUSTICAR PHANTOM-SLAYER"),
-        720,
-        1500,
-        60,
-        -1.0,
-        (120, 120),
-        false,
-    );
-    record_battle_clip(
-        &mut renderer,
-        &disp,
-        &format!("{out_dir}/clip_climax3.mp4"),
-        &format!("{out_dir}/clip_climax3.wav"),
-        2,
-        0xBEEF_7703,
-        pick_reg(&chm_regs, "GORGON REAPER-FIST"),
-        pick_reg(&fer_regs, "CAIMAN SKY-IRON PURGE"),
-        720,
-        1500,
-        60,
-        1.0,
-        (120, 120),
-        false,
-    );
-    record_battle_clip(
-        &mut renderer,
-        &disp,
-        &format!("{out_dir}/clip_climax4.mp4"),
-        &format!("{out_dir}/clip_climax4.wav"),
         0,
         0xBEEF_7704,
         pick_reg(&fer_regs, "CAIMAN SKY-IRON PURGE"),
         pick_reg(&chm_regs, "GORGON REAPER-FIST"),
         760,
         1500,
-        60,
+        192,
         -1.0,
         (120, 120),
         false,
