@@ -304,13 +304,13 @@ fn strategy_profile(strat: u8) -> AiStrategyProfile {
             live_reserve_floor: 25,
             desired_cvs: 3,
             max_arty: 1,
-            max_aa: 2,
+            max_aa: 3,
             max_recon: 5,
             max_vtl: 4,
-            choke_min_defenders: 1,
+            choke_min_defenders: 2,
             flank_min_squad: 2,
             min_assault_size: 3,
-            tab_weights: [0, 24, 22, 24, 5, 7, 18],
+            tab_weights: [0, 27, 16, 28, 6, 10, 13],
             counter_armor_thresh: 2,
         },
         AI_STRAT_COUNTER_TECH => AiStrategyProfile {
@@ -1951,6 +1951,140 @@ fn find_ridge_choke_anchor(s: &SimState, team: u8, min_tx: i32, max_tx: i32, lan
     best
 }
 
+/// Occupancy-aware dispersed cover anchor for live mid-battle positioning (empty APCs, AA, TDs, GSR):
+/// - Searches a disciplined `±12` tile vertical band so North/Center/South lane dispersion is actually honored.
+/// - Strongly penalizes any tile within `min_sep_px` of another friendly ground vehicle's position OR move target,
+///   eliminating single-tile cover magnets and bridgehead parking-lot pile-ups!
+#[allow(clippy::too_many_arguments)]
+fn find_dispersed_cover_anchor(
+    s: &SimState,
+    team: u8,
+    exclude_u: usize,
+    min_tx: i32,
+    max_tx: i32,
+    lane_ty: i32,
+    nav_mc: u8,
+    prefer_ridge: bool,
+    min_sep_px: i32,
+) -> (i32, i32) {
+    let lo_tx = min_tx.clamp(5, MAP_W as i32 - 6);
+    let hi_tx = max_tx.clamp(lo_tx, MAP_W as i32 - 6);
+    let lo_ty = (lane_ty - 12).clamp(6, MAP_H as i32 - 7);
+    let hi_ty = (lane_ty + 12).clamp(lo_ty, MAP_H as i32 - 7);
+    let push_dir: i32 = if team == 0 { 1 } else { -1 };
+
+    // Collect friendly ground vehicle positions & active destinations in this broad neighborhood once!
+    let box_min_x = lo_tx * TILE_PX - min_sep_px - 32;
+    let box_max_x = hi_tx * TILE_PX + min_sep_px + 32;
+    let box_min_y = lo_ty * TILE_PX - min_sep_px - 32;
+    let box_max_y = hi_ty * TILE_PX + min_sep_px + 32;
+    let mut occupied: [(i32, i32, bool); 48] = [(0, 0, false); 48];
+    let mut occ_cnt = 0usize;
+    let self_is_apc = is_apc_carrier(&UNIT_DEFS[s.u_type[exclude_u] as usize]);
+    for o in 0..MAX_UNITS {
+        if o == exclude_u || s.u_active[o] == 0 || s.u_team[o] != team { continue; }
+        if matches!(s.u_state[o], STATE_EMBARKED | STATE_GARRISONED | STATE_ROUTED) { continue; }
+        let od = &UNIT_DEFS[s.u_type[o] as usize];
+        if od.is_air || od.move_class == MOVE_INFANTRY { continue; }
+        let same_apc = self_is_apc && is_apc_carrier(od);
+        let ox = s.u_x[o] >> FP_SHIFT;
+        let oy = s.u_y[o] >> FP_SHIFT;
+        if ox >= box_min_x && ox <= box_max_x && oy >= box_min_y && oy <= box_max_y && occ_cnt < 48 {
+            occupied[occ_cnt] = (ox, oy, same_apc);
+            occ_cnt += 1;
+        }
+        if matches!(s.u_state[o], STATE_MOVE | STATE_ATTACK_MOVE) && occ_cnt < 48 {
+            let txp = s.u_target_x[o] >> FP_SHIFT;
+            let typ = s.u_target_y[o] >> FP_SHIFT;
+            if dist_sq_px(ox, oy, txp, typ) > 40 * 40
+                && txp >= box_min_x && txp <= box_max_x && typ >= box_min_y && typ <= box_max_y
+            {
+                occupied[occ_cnt] = (txp, typ, same_apc);
+                occ_cnt += 1;
+            }
+        }
+    }
+
+    let sep_sq = (min_sep_px as i64) * (min_sep_px as i64);
+    let tight_sq = ((min_sep_px * 3 / 5).max(68) as i64).pow(2);
+
+    let mut best = (((lo_tx + hi_tx) / 2) * TILE_PX + 8, lane_ty.clamp(6, MAP_H as i32 - 7) * TILE_PX + 8);
+    let mut best_sc = i32::MIN;
+    let mut ty = lo_ty;
+    while ty <= hi_ty {
+        let mut tx = lo_tx;
+        while tx <= hi_tx {
+            let idx = (ty as usize) * MAP_W + (tx as usize);
+            let tt = s.tile_type[idx];
+            if is_tile_passable(nav_mc, tt) && tt != TERRAIN_WATER && tt != TERRAIN_FORD {
+                let px = tx * TILE_PX + 8;
+                let py = ty * TILE_PX + 8;
+                let mut sc = if prefer_ridge {
+                    let elev = (s.tile_elev[idx] as i32) * 900;
+                    let cov = match tt {
+                        TERRAIN_DENSE_COVER => 520,
+                        TERRAIN_LIGHT_COVER | TERRAIN_RUIN => 420,
+                        TERRAIN_ROAD => -220,
+                        _ => 110,
+                    };
+                    elev + cov
+                } else {
+                    let cov = match tt {
+                        TERRAIN_DENSE_COVER => 780,
+                        TERRAIN_LIGHT_COVER => 560,
+                        TERRAIN_RUIN => 380,
+                        TERRAIN_ROAD => -240,
+                        _ => 60,
+                    };
+                    let ahead_tx = (tx + push_dir * 3).clamp(2, MAP_W as i32 - 3) as usize;
+                    let ahead_tt = s.tile_type[(ty as usize) * MAP_W + ahead_tx];
+                    let edge_sight = if cov > 200 && matches!(ahead_tt, TERRAIN_OPEN | TERRAIN_ROAD | TERRAIN_HYDRO_FARM | TERRAIN_PLAZA) {
+                        340
+                    } else {
+                        0
+                    };
+                    cov + edge_sight + (s.tile_elev[idx] as i32) * 240
+                };
+                // Avoid hugging deep riverbanks/bridges when parking idle support/APC vehicles!
+                let mut near_water = false;
+                for &(dx, dy) in &[(2i32, 0i32), (-2, 0), (0, 2), (0, -2)] {
+                    let nx = (tx + dx).clamp(0, MAP_W as i32 - 1) as usize;
+                    let ny = (ty + dy).clamp(0, MAP_H as i32 - 1) as usize;
+                    if s.tile_type[ny * MAP_W + nx] == TERRAIN_WATER {
+                        near_water = true;
+                        break;
+                    }
+                }
+                if near_water {
+                    sc -= 380;
+                }
+                // Deterministic per-unit tie-breaker so siblings never tie on the exact same pixel
+                let unit_jitter = ((((exclude_u as i32).wrapping_mul(37) ^ (tx * 13 + ty * 29)) & 31) - 16) * 4;
+                sc += unit_jitter - (ty - lane_ty).abs() * 24 - (tx - (lo_tx + hi_tx) / 2).abs() * 14;
+
+                // Strong anti-clump occupancy penalty against all friendly ground vehicles & active targets!
+                for k in 0..occ_cnt {
+                    let (ox, oy, same_apc) = occupied[k];
+                    let d2 = dist_sq_px(px, py, ox, oy);
+                    if d2 < tight_sq {
+                        sc -= if same_apc { 3800 } else { 2200 };
+                    } else if d2 < sep_sq {
+                        sc -= if same_apc { 1850 } else { 950 };
+                    }
+                }
+
+                if sc > best_sc {
+                    best_sc = sc;
+                    best = (px, py);
+                }
+            }
+            tx += 2;
+        }
+        ty += 2;
+    }
+    best
+}
+
 /// Find a wide, unobstructed highway/open-ground armor staging anchor (avoids dense forest bottlenecks!).
 fn find_highway_open_anchor(s: &SimState, team: u8, min_tx: i32, max_tx: i32, lane_ty: i32, nav_mc: u8) -> (i32, i32) {
     let lo_tx = min_tx.clamp(4, MAP_W as i32 - 5);
@@ -2114,8 +2248,17 @@ pub fn step_deploy_phase_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
     }
     all_cmds.sort_by_key(|&u| {
         let d = &UNIT_DEFS[s.u_type[u] as usize];
-        let foot_home_prio = if d.can_garrison { 0 } else { 1 };
-        (foot_home_prio, d.front_armor, d.speed_fp, u)
+        // NEVER pull Platoon 0's near-flank CV to guard rear home_sec!
+        // Prefer Platoon 4 (flank cav CV, e.g. Justicar) or Platoon 1 (Foreman/Praetor/Veil) to cap home_sec
+        // at t=0 and roll straight into Bravo at t=120, while Platoon 0 ALWAYS captures near_lane!
+        let plt = eff_unit_platoon(s, u);
+        let plt_home_prio = match plt {
+            4 => 0,
+            1 => 1,
+            0 => 3,
+            _ => 2,
+        };
+        (plt_home_prio, d.front_armor, d.speed_fp, u)
     });
     let home_cv_opt = all_cmds.first().copied();
 
@@ -3107,8 +3250,7 @@ pub fn team_left_right_flanks(team: u8) -> (usize, usize) {
 fn base_map_axis(s: &SimState, _team: u8, strat_id: u8) -> u8 {
     match (s.map_id, strat_id) {
         (_, AI_STRAT_ATTRITION) => AI_AXIS_DEF_DEPTH,
-        // Map 0 (Fulda Sprawl): ALL factions contest Bravo & near-flank cleanly (zero Chimera Bravo-abandonment!)
-        (0, AI_STRAT_FLANK_RAID) => AI_AXIS_FLANK_DENY,
+        // Map 0 (Fulda Sprawl): Urban Citadel — all doctrines anchor near-flank + Bravo cleanly!
         (0, _) => AI_AXIS_DEF_DEPTH,
         // Map 1 (Black Forest): Dense woodland CQB — BLITZ pushes Center Darkwood Hub, others hold DEF-DEPTH!
         (1, AI_STRAT_BLITZ) => AI_AXIS_CENTER,
@@ -3186,12 +3328,9 @@ fn update_dynamic_doctrine(
         // Urgent reactive counter-tech pivot against air wings, mass heavy armor, or home assault!
         AI_STRAT_COUNTER_TECH
     } else if vp_diff <= -100 || (s.tick >= 320 && owned_cnt <= 1 && enemy_owned >= 3) {
-        // Trailing badly -> break out of passive posture with decisive offensive counter-punch!
-        if fac == FACTION_CHIMERA && base_s == AI_STRAT_FLANK_RAID {
-            AI_STRAT_FLANK_RAID
-        } else {
-            AI_STRAT_BLITZ
-        }
+        // Trailing badly -> break out of passive/raiding posture with decisive offensive counter-punch!
+        let _ = fac;
+        AI_STRAT_BLITZ
     } else if vp_diff >= 260 && owned_cnt >= 3 {
         // Commanding lead -> consolidate & trade efficiently instead of over-extending!
         if base_s == AI_STRAT_ATTRITION {
@@ -3605,9 +3744,9 @@ pub fn run_team_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
         [1usize, 2, 3][bb.pinning_lane.min(2)]
     };
     let stage_raw_x = if team == 0 {
-        (front_cx - 220).clamp(hm_x + 48, (WORLD_W_PX / 2) - 96)
+        (front_cx - 240).clamp(hm_x + 48, (WORLD_W_PX / 2) - 168)
     } else {
-        (front_cx + 220).clamp((WORLD_W_PX / 2) + 96, hm_x - 48)
+        (front_cx + 240).clamp((WORLD_W_PX / 2) + 168, hm_x - 48)
     };
     let stage_raw_y = ((sectors[stage_lane_sec].y_tiles * TILE_PX + 8) + front_cy) / 2;
     let (stage_tx, stage_ty) = {
@@ -3729,7 +3868,7 @@ pub fn run_team_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
                 let pref_plts: [u8; 5] = match strat_id {
                     AI_STRAT_BLITZ => [0, 1, 2, 3, 6],
                     AI_STRAT_ATTRITION => [3, 5, 1, 0, 6],
-                    AI_STRAT_FLANK_RAID => [0, 2, 4, 1, 6],
+                    AI_STRAT_FLANK_RAID => [0, 1, 2, 4, 6],
                     AI_STRAT_COUNTER_TECH => [3, 1, 0, 6, 2],
                     _ => [0, 1, 2, 3, 6],
                 };
@@ -3759,6 +3898,9 @@ pub fn run_team_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
                             rem_r -= cost;
                             cnt += 1;
                             combat_val += cost;
+                            if empty_apc_cnt >= 3 && trn != NO_TRANSPORT && (trn as usize) < NUM_UNIT_TYPES && is_apc_carrier(&UNIT_DEFS[trn as usize]) {
+                                combat_val -= 85; // Already have >=3 idle APC shuttles — favor foot troops, armor & fire support!
+                            }
                             if heavy_enemy_aa && is_attack_vtol(d) {
                                 combat_val -= 110; // Don't feed attack VTOLs into an active enemy IADS wall!
                             }
@@ -4069,12 +4211,17 @@ pub fn run_team_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
                         let (tx_t, ty_t) = pick_frontline_spread_target(s, home_sec, (s.tick as usize).wrapping_add(lead_ut as usize), lead_ut, team, push_dir);
                         (tx_t * TILE_PX + 8, ty_t * TILE_PX + 8)
                     } else if !is_urgent && !def.is_air && def.tab != TAB_REC && profile.allow_squad_form {
-                        let jitter_y = (((buy_pass as i32) * 48) - 24).clamp(-48, 48);
-                        (stage_x, (stage_y + jitter_y).clamp(6 * TILE_PX, WORLD_H_PX - 6 * TILE_PX))
+                        let salt_y = ((s.tick as i32 / 15) + (buy_pass as i32) * 2 + (slot as i32)) % 5 - 2;
+                        let jitter_y = (salt_y * 64).clamp(-128, 128);
+                        let jitter_x = if def.tab == TAB_ARM { push_dir * 42 } else { -push_dir * 32 };
+                        (
+                            (stage_x + jitter_x).clamp(6 * TILE_PX, WORLD_W_PX - 6 * TILE_PX),
+                            (stage_y + jitter_y).clamp(6 * TILE_PX, WORLD_H_PX - 6 * TILE_PX),
+                        )
                     } else {
                         let sec_idx = if mid_all_owned && s.sec_owner[enemy_home] != team_i {
                             enemy_home
-                        } else if is_recon_inf(def) || def.special == SpecialKind::Jetpack || strat_id == AI_STRAT_FLANK_RAID {
+                        } else if is_recon_inf(def) || def.special == SpecialKind::Jetpack || (strat_id == AI_STRAT_FLANK_RAID && def.speed_fp >= 440) {
                             let flank_sec = if bb.flank_lane == 0 { 1 } else { 3 };
                             if s.sec_owner[flank_sec] != team_i { flank_sec }
                             else if s.sec_owner[near_f] != team_i { near_f }
@@ -4152,6 +4299,7 @@ pub fn run_team_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
         0
     };
     let mut handled = [false; MAX_UNITS];
+    let mut claimed_shuttle_inf = [false; MAX_UNITS];
 
     if human_fair && !budget.exhausted() {
         // Pass 3P1: Urgent survival (crumbling buildings, Radar AA vs SEAD, CVs, loaded carriers, low-HP armor)
@@ -4411,7 +4559,7 @@ pub fn run_team_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
                 }
             } else if is_apc_carrier(def) && (s.u_passenger_cnt[i] > 0 || s.u_passenger[i] >= 0) {
                 let prev = budget.issued;
-                ai_step_apc(sim, s, &idx, &mut budget, i, team, push_dir, home_sec, enemy_home, home_under_threat, front_cx, front_cy, front_cnt);
+                ai_step_apc(sim, s, &idx, &mut budget, i, team, push_dir, home_sec, enemy_home, home_under_threat, front_cx, front_cy, front_cnt, &mut claimed_shuttle_inf);
                 if budget.issued > prev {
                     handled[i] = true;
                 }
@@ -5061,7 +5209,7 @@ pub fn run_team_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
             continue;
         }
         if is_apc_carrier(def) {
-            ai_step_apc(sim, s, &idx, &mut budget, i, team, push_dir, home_sec, enemy_home, home_under_threat, front_cx, front_cy, front_cnt);
+            ai_step_apc(sim, s, &idx, &mut budget, i, team, push_dir, home_sec, enemy_home, home_under_threat, front_cx, front_cy, front_cnt, &mut claimed_shuttle_inf);
             continue;
         }
         if is_combat_ifv(def) && ai_step_ifv(sim, s, &idx, &mut budget, i, team, push_dir) {
@@ -5520,7 +5668,7 @@ fn ai_step_aa(
             let stx = (sx / TILE_PX).clamp(6, MAP_W as i32 - 7);
             let sty = (sy / TILE_PX).clamp(6, MAP_H as i32 - 7);
             let nav_mc = unit_nav_move_class(s.u_type[i]);
-            let (cx, cy) = find_woods_edge_anchor(s, team, stx - 5, stx + 5, sty, nav_mc);
+            let (cx, cy) = find_dispersed_cover_anchor(s, team, i, stx - 6, stx + 6, sty, nav_mc, false, 96);
             let cmd = Command::move_units(team, vec![i as u16], cx << FP_SHIFT, cy << FP_SHIFT, 1);
             budget.try_issue(sim, s, &cmd, ux, uy, false);
         }
@@ -5584,11 +5732,8 @@ fn ai_step_standoff_at(
             let nav_mc = unit_nav_move_class(s.u_type[i]);
             let otx = (ovw_x / TILE_PX).clamp(6, MAP_W as i32 - 7);
             let oty = (ovw_y / TILE_PX).clamp(6, MAP_H as i32 - 7);
-            let (wx, wy) = if def.terrain_affinity == AFFINITY_WOODS || def.can_garrison {
-                find_woods_edge_anchor(s, team, otx - 5, otx + 5, oty, nav_mc)
-            } else {
-                find_ridge_choke_anchor(s, team, otx - 5, otx + 5, oty, nav_mc)
-            };
+            let prefer_ridge = !(def.terrain_affinity == AFFINITY_WOODS || def.can_garrison);
+            let (wx, wy) = find_dispersed_cover_anchor(s, team, i, otx - 6, otx + 6, oty, nav_mc, prefer_ridge, 96);
             let cmd = Command::move_units(team, vec![i as u16], wx << FP_SHIFT, wy << FP_SHIFT, 1);
             if budget.try_issue(sim, s, &cmd, ux, uy, false) {
                 return true;
@@ -5642,7 +5787,7 @@ fn ai_step_recon_veh(
         let sy = (front_cy + ((i as i32 % 3) - 1) * 110).clamp(8 * TILE_PX, WORLD_H_PX - 8 * TILE_PX);
         if dist_sq_px(ux, uy, sx, sy) > 105 * 105 {
             let nav_mc = unit_nav_move_class(s.u_type[i]);
-            let (wx, wy) = find_woods_edge_anchor(s, team, (sx / TILE_PX) - 5, (sx / TILE_PX) + 5, sy / TILE_PX, nav_mc);
+            let (wx, wy) = find_dispersed_cover_anchor(s, team, i, (sx / TILE_PX) - 6, (sx / TILE_PX) + 6, sy / TILE_PX, nav_mc, false, 96);
             let cmd = Command::move_units(team, vec![i as u16], wx << FP_SHIFT, wy << FP_SHIFT, 0);
             budget.try_issue(sim, s, &cmd, ux, uy, false);
         }
@@ -6102,6 +6247,7 @@ fn ai_step_apc(
     front_cx: i32,
     front_cy: i32,
     front_cnt: i64,
+    claimed_shuttle_inf: &mut [bool; MAX_UNITS],
 ) {
     let ux = s.u_x[i] >> FP_SHIFT;
     let uy = s.u_y[i] >> FP_SHIFT;
@@ -6143,9 +6289,11 @@ fn ai_step_apc(
                 enemy_home
             };
             let sec = &sectors[sec_idx];
+            // Fan drop queries laterally so multiple loaded APCs drop at distinct buildings/flanks instead of piling on one bridgehead!
+            let drop_off_y = (((i as i32) % 3) - 1) * 96;
             let sx = ((sec.x_tiles - push_dir * 6).clamp(8, MAP_W as i32 - 9)) * TILE_PX + 8;
-            let sy = sec.y_tiles * TILE_PX + 8;
-            if let Some(b) = find_best_tactical_building(s, &idx.open_bldgs, sx, sy, 280, false) {
+            let sy = (sec.y_tiles * TILE_PX + 8 + drop_off_y).clamp(8 * TILE_PX, WORLD_H_PX - 8 * TILE_PX);
+            if let Some(b) = find_best_tactical_building(s, &idx.open_bldgs, sx, sy, 320, false) {
                 let (bcx, bcy) = s.building_center_px(b as usize);
                 let cmd = Command::unload_at(team, vec![i as u16], bcx << FP_SHIFT, bcy << FP_SHIFT, b);
                 budget.try_issue(sim, s, &cmd, ux, uy, false);
@@ -6198,14 +6346,53 @@ fn ai_step_apc(
         return;
     }
 
-    if s.u_state[i] == STATE_IDLE && budget.can_issue(ux, uy, false) {
-        // 1. Real Mechanized Taxi Shuttle: intercept & ferry arriving rear foot infantry (up to 1,250px back
-        //    toward the spawn edge — including slow foot ATGM/MANPADS when far behind the frontline!)
+    // Compute deterministic empty-APC ordinal (`0, 1, 2, ...`) AND detect any APC-to-APC crowding!
+    // Checking BOTH current positions AND move destinations catches mid-flight pile-ups before they form!
+    let mut apc_ord = 0usize;
+    let mut crowded_here = false;
+    let mut crowded_tgt = false;
+    let mut peer_apcs: [(usize, i32, i32, i32, i32); 16] = [(0, 0, 0, 0, 0); 16];
+    let mut peer_cnt = 0usize;
+    let my_tx = s.u_target_x[i] >> FP_SHIFT;
+    let my_ty = s.u_target_y[i] >> FP_SHIFT;
+    for o in 0..MAX_UNITS {
+        if o == i || s.u_active[o] == 0 || s.u_team[o] != team { continue; }
+        if matches!(s.u_state[o], STATE_EMBARKED | STATE_ROUTED) { continue; }
+        let od = &UNIT_DEFS[s.u_type[o] as usize];
+        if !is_apc_carrier(od) { continue; }
+        let o_empty = s.u_passenger_cnt[o] == 0 && s.u_passenger[o] < 0;
+        if o_empty && o < i {
+            apc_ord += 1;
+        }
+        let ox = s.u_x[o] >> FP_SHIFT;
+        let oy = s.u_y[o] >> FP_SHIFT;
+        let otx = if matches!(s.u_state[o], STATE_MOVE | STATE_ATTACK_MOVE) { s.u_target_x[o] >> FP_SHIFT } else { ox };
+        let oty = if matches!(s.u_state[o], STATE_MOVE | STATE_ATTACK_MOVE) { s.u_target_y[o] >> FP_SHIFT } else { oy };
+        if o_empty && peer_cnt < 16 {
+            peer_apcs[peer_cnt] = (o, ox, oy, otx, oty);
+            peer_cnt += 1;
+        }
+        if dist_sq_px(ux, uy, ox, oy) < 104 * 104 {
+            crowded_here = true;
+        }
+        if o_empty && o < i && (dist_sq_px(my_tx, my_ty, otx, oty) < 92 * 92 || dist_sq_px(my_tx, my_ty, ox, oy) < 92 * 92) {
+            crowded_tgt = true;
+        }
+    }
+
+    // Break up mid-flight pile-ups too: if moving toward the exact same spot as an older empty APC, re-task!
+    let needs_reposition = s.u_state[i] == STATE_IDLE
+        || (matches!(s.u_state[i], STATE_MOVE | STATE_ATTACK_MOVE) && crowded_tgt);
+
+    if needs_reposition && budget.can_issue(ux, uy, false) {
+        // 1. Real Mechanized Taxi Shuttle (STRICT 1-APC-per-squad reservation — ZERO clown-car taxi swarms!):
+        //    Only dispatch ONE empty APC per waiting rear foot infantry squad!
         let cap = def.transport_cap;
         if s.u_passenger_cnt[i] < cap && nearest_from_list(s, &idx.spotted_enemies, ux, uy, 240).is_none() {
+            let max_fetch_r = if apc_ord < 2 { 1150 } else { 640 };
             let mut best_inf: Option<(usize, i64)> = None;
             for j in 0..MAX_UNITS {
-                if s.u_active[j] == 0 || s.u_team[j] != team { continue; }
+                if claimed_shuttle_inf[j] || s.u_active[j] == 0 || s.u_team[j] != team { continue; }
                 let jdef = &UNIT_DEFS[s.u_type[j] as usize];
                 if jdef.tab != TAB_INF || !jdef.can_garrison {
                     continue;
@@ -6221,11 +6408,25 @@ fn ai_step_apc(
                 if dist_behind < min_behind { continue; }
                 if nearest_from_list(s, &idx.spotted_enemies, jx, jy, 260).is_some() { continue; }
                 let d2 = dist_sq_px(ux, uy, jx, jy);
-                if d2 <= 1250 * 1250 && best_inf.is_none_or(|(_, bd)| d2 < bd) {
+                if d2 > (max_fetch_r as i64) * (max_fetch_r as i64) { continue; }
+                // Skip if ANY other friendly empty APC is already en route to or much closer to this foot squad!
+                let mut already_served = false;
+                for p in 0..peer_cnt {
+                    let (po, pox, poy, potx, poty) = peer_apcs[p];
+                    let pd_cur = dist_sq_px(pox, poy, jx, jy);
+                    let pd_tgt = dist_sq_px(potx, poty, jx, jy);
+                    if pd_tgt <= 155 * 155 || (pd_cur < d2 && (s.u_state[po] == STATE_IDLE || pd_cur <= 220 * 220)) {
+                        already_served = true;
+                        break;
+                    }
+                }
+                if already_served { continue; }
+                if best_inf.is_none_or(|(_, bd)| d2 < bd) {
                     best_inf = Some((j, d2));
                 }
             }
             if let Some((inf, d2)) = best_inf {
+                claimed_shuttle_inf[inf] = true;
                 if d2 <= 185 * 185 {
                     let cmd = Command::load(team, vec![inf as u16], i as i16);
                     budget.try_issue(sim, s, &cmd, ux, uy, false);
@@ -6237,7 +6438,7 @@ fn ai_step_apc(
             }
         }
 
-        // 2. HMG Fire Support vs Exposed Infantry / Enemy Garrisons (when clear of enemy heavy armor!)
+        // 2. Dispersed HMG Fire Support vs Exposed Infantry / Enemy Garrisons (max 2 APCs per target, NEVER clumped!):
         if def.range_px >= 170
             && s.u_ammo[i] > 6
             && s.u_hp[i] * 100 >= s.u_max_hp[i].max(1) * 70
@@ -6250,72 +6451,105 @@ fn ai_step_apc(
                 let ex = s.u_x[eu] >> FP_SHIFT;
                 let ey = s.u_y[eu] >> FP_SHIFT;
                 let d2 = dist_sq_px(ux, uy, ex, ey);
-                if d2 > 460 * 460 { continue; }
+                if d2 > 440 * 440 { continue; }
                 if nearest_from_list(s, &idx.spotted_heavy_armor, ex, ey, 285).is_some() { continue; }
+                // Cap at 2 empty APCs supporting the same soft enemy cluster — excess APCs disperse to flanks/shuttles!
+                let mut peers_on_tgt = 0usize;
+                for p in 0..peer_cnt {
+                    let (po, pox, poy, potx, poty) = peer_apcs[p];
+                    if po < i && (dist_sq_px(pox, poy, ex, ey) <= 270 * 270 || dist_sq_px(potx, poty, ex, ey) <= 250 * 250) {
+                        peers_on_tgt += 1;
+                    }
+                }
+                if peers_on_tgt >= 2 { continue; }
                 if soft_tgt.is_none_or(|(_, _, bd)| d2 < bd) {
                     soft_tgt = Some((ex, ey, d2));
                 }
             }
             if let Some((ex, ey, d2)) = soft_tgt {
                 let stand = (def.range_px - 22).max(145);
-                if d2 > (stand as i64) * (stand as i64) {
-                    let lat_off = (((i as i32) % 5) - 2) * 44;
-                    let fx = (ex - push_dir * stand).clamp(6 * TILE_PX, WORLD_W_PX - 6 * TILE_PX);
-                    let fy = (ey + lat_off).clamp(6 * TILE_PX, WORLD_H_PX - 6 * TILE_PX);
-                    let cmd = Command::move_units(team, vec![i as u16], fx << FP_SHIFT, fy << FP_SHIFT, 1);
-                    budget.try_issue(sim, s, &cmd, ux, uy, false);
+                // If already in standoff firing range AND NOT crowded with another APC -> hold & suppress!
+                if d2 <= (stand as i64) * (stand as i64) && !crowded_here && !crowded_tgt {
                     return;
                 }
-                // Already in standoff HMG firing range of enemy infantry — hold & suppress!
+                let lat_off = if (apc_ord & 1) == 0 { -115 } else { 115 };
+                let fx = (ex - push_dir * stand).clamp(6 * TILE_PX, WORLD_W_PX - 6 * TILE_PX);
+                let fy = (ey + lat_off).clamp(6 * TILE_PX, WORLD_H_PX - 6 * TILE_PX);
+                let nav_mc = unit_nav_move_class(s.u_type[i]);
+                let ftx = (fx / TILE_PX).clamp(6, MAP_W as i32 - 7);
+                let fty = (fy / TILE_PX).clamp(6, MAP_H as i32 - 7);
+                let (wx, wy) = find_dispersed_cover_anchor(s, team, i, ftx - 5, ftx + 5, fty, nav_mc, false, 136);
+                let cmd = Command::move_units(team, vec![i as u16], wx << FP_SHIFT, wy << FP_SHIFT, 1);
+                budget.try_issue(sim, s, &cmd, ux, uy, false);
                 return;
             }
         }
 
-        // 3. Anti-Clump Dispersed Flank Overwatch & Rear Shuttle Staging:
-        //    - Every 3rd empty APC stages along the rear reinforcement shuttle corridor so newly called
-        //      foot troops get an immediate ride straight to the frontline!
-        //    - Remaining empty APCs disperse across separate North / Center / South cover flanks (>= 76px apart).
+        // 3. Round-Robin Anti-Clump Dispersed Flank Overwatch & Rear Shuttle Staging:
+        //    Uses `apc_ord` (guaranteed 0, 1, 2, 3, ...) + occupancy-aware `find_dispersed_cover_anchor`
+        //    so even 6-8 empty APCs spread cleanly across distinct flanks/corridors (>= 140px apart)!
         let sectors = s.map_spec().sectors;
-        let is_rear_shuttle = front_cnt > 0 && (i % 4) == 0;
-        let (raw_sx, raw_sy) = if is_rear_shuttle {
-            (
-                (front_cx - push_dir * 380).clamp(12 * TILE_PX, WORLD_W_PX - 12 * TILE_PX),
-                (front_cy + (((i / 4) % 3) as i32 - 1) * 95).clamp(10 * TILE_PX, WORLD_H_PX - 10 * TILE_PX),
-            )
-        } else {
-            let sec_idx = if front_cnt > 0 { 1 + (i % 3) } else { home_sec };
-            let sec = &sectors[sec_idx];
-            let lane_off_y = (((i / 3) % 3) as i32 - 1) * 110;
-            let depth_off_x = 125 + ((i % 3) as i32) * 42;
-            let sx = if front_cnt > 0 {
-                ((front_cx + sec.x_tiles * TILE_PX) / 2 - push_dir * depth_off_x)
-                    .clamp(6 * TILE_PX, WORLD_W_PX - 6 * TILE_PX)
-            } else {
-                (sec.x_tiles * TILE_PX - push_dir * 70).clamp(6 * TILE_PX, WORLD_W_PX - 6 * TILE_PX)
-            };
-            let sy = (sec.y_tiles * TILE_PX + lane_off_y).clamp(8 * TILE_PX, WORLD_H_PX - 8 * TILE_PX);
-            (sx, sy)
+        let (raw_sx, raw_sy) = match apc_ord % 6 {
+            0 if front_cnt > 0 => (
+                // Primary Center Rear Shuttle waiting along friendly supply corridor for new foot troops!
+                (front_cx - push_dir * 420).clamp(12 * TILE_PX, WORLD_W_PX - 12 * TILE_PX),
+                (front_cy).clamp(12 * TILE_PX, WORLD_H_PX - 12 * TILE_PX),
+            ),
+            1 => {
+                // North Sector Flank Overwatch / Shuttle
+                let sec = &sectors[1];
+                let sx = if front_cnt > 0 {
+                    ((front_cx + sec.x_tiles * TILE_PX) / 2 - push_dir * 160).clamp(8 * TILE_PX, WORLD_W_PX - 8 * TILE_PX)
+                } else {
+                    (sec.x_tiles * TILE_PX - push_dir * 90).clamp(8 * TILE_PX, WORLD_W_PX - 8 * TILE_PX)
+                };
+                let sy = (sec.y_tiles * TILE_PX - 90).clamp(8 * TILE_PX, WORLD_H_PX - 8 * TILE_PX);
+                (sx, sy)
+            }
+            2 => {
+                // South Sector Flank Overwatch / Shuttle
+                let sec = &sectors[3];
+                let sx = if front_cnt > 0 {
+                    ((front_cx + sec.x_tiles * TILE_PX) / 2 - push_dir * 160).clamp(8 * TILE_PX, WORLD_W_PX - 8 * TILE_PX)
+                } else {
+                    (sec.x_tiles * TILE_PX - push_dir * 90).clamp(8 * TILE_PX, WORLD_W_PX - 8 * TILE_PX)
+                };
+                let sy = (sec.y_tiles * TILE_PX + 90).clamp(8 * TILE_PX, WORLD_H_PX - 8 * TILE_PX);
+                (sx, sy)
+            }
+            3 => {
+                // Home-North Rear Flank Anti-Infiltration & Shuttle
+                let hm = &sectors[home_sec];
+                let sx = (hm.x_tiles * TILE_PX + push_dir * 220).clamp(8 * TILE_PX, WORLD_W_PX - 8 * TILE_PX);
+                let sy = (hm.y_tiles * TILE_PX - 260).clamp(10 * TILE_PX, WORLD_H_PX - 10 * TILE_PX);
+                (sx, sy)
+            }
+            4 => {
+                // Home-South Rear Flank Anti-Infiltration & Shuttle
+                let hm = &sectors[home_sec];
+                let sx = (hm.x_tiles * TILE_PX + push_dir * 220).clamp(8 * TILE_PX, WORLD_W_PX - 8 * TILE_PX);
+                let sy = (hm.y_tiles * TILE_PX + 260).clamp(10 * TILE_PX, WORLD_H_PX - 10 * TILE_PX);
+                (sx, sy)
+            }
+            _ => {
+                // Mid-Rear Deep Reserve Shuttle (staggered well back from bridge/river chokes!)
+                let sec = &sectors[2];
+                let lane_sign = if (apc_ord / 6) % 2 == 0 { -1 } else { 1 };
+                let sx = (sec.x_tiles * TILE_PX - push_dir * 320).clamp(8 * TILE_PX, WORLD_W_PX - 8 * TILE_PX);
+                let sy = (sec.y_tiles * TILE_PX + lane_sign * 210).clamp(10 * TILE_PX, WORLD_H_PX - 10 * TILE_PX);
+                (sx, sy)
+            }
         };
 
-        // Also check if another friendly empty APC is parked right on top of us (< 72px) -> disperse immediately!
-        let mut crowded_by_apc = false;
-        for o in 0..MAX_UNITS {
-            if o == i || s.u_active[o] == 0 || s.u_team[o] != team { continue; }
-            if matches!(s.u_state[o], STATE_EMBARKED | STATE_ROUTED) { continue; }
-            if is_apc_carrier(&UNIT_DEFS[s.u_type[o] as usize])
-                && dist_sq_px(ux, uy, s.u_x[o] >> FP_SHIFT, s.u_y[o] >> FP_SHIFT) < 76 * 76
-            {
-                crowded_by_apc = true;
-                break;
-            }
-        }
-        if crowded_by_apc || dist_sq_px(ux, uy, raw_sx, raw_sy) > 135 * 135 {
+        if crowded_here || crowded_tgt || dist_sq_px(ux, uy, raw_sx, raw_sy) > 160 * 160 {
             let nav_mc = unit_nav_move_class(s.u_type[i]);
-            let stx = (raw_sx / TILE_PX).clamp(6, MAP_W as i32 - 7);
-            let sty = (raw_sy / TILE_PX).clamp(6, MAP_H as i32 - 7);
-            let (wx, wy) = find_woods_edge_anchor(s, team, stx - 6, stx + 6, sty, nav_mc);
-            let cmd = Command::move_units(team, vec![i as u16], wx << FP_SHIFT, wy << FP_SHIFT, 1);
-            budget.try_issue(sim, s, &cmd, ux, uy, false);
+            let stx = (raw_sx / TILE_PX).clamp(7, MAP_W as i32 - 8);
+            let sty = (raw_sy / TILE_PX).clamp(7, MAP_H as i32 - 8);
+            let (wx, wy) = find_dispersed_cover_anchor(s, team, i, stx - 8, stx + 8, sty, nav_mc, false, 148);
+            if dist_sq_px(ux, uy, wx, wy) > 42 * 42 {
+                let cmd = Command::move_units(team, vec![i as u16], wx << FP_SHIFT, wy << FP_SHIFT, 1);
+                budget.try_issue(sim, s, &cmd, ux, uy, false);
+            }
         }
     }
 }
@@ -6612,10 +6846,11 @@ fn ai_step_command(
     };
     if cur_z >= 0 {
         let k = cur_z as usize;
-        // A garrisoned foot CV inside ANY capture zone holds its building safely (never walk a fragile
-        // 0-armor Veil/Praetor CV across open fire once it has secured a zone; only evacuate if stuck OUTSIDE all zones!).
-        if is_garrisoned { return; }
+        // A garrisoned foot CV inside any frontline capture zone (North/Bravo/South) holds its building safely.
+        // Only evacuate a garrisoned CV if stuck outside all zones (`cur_z < 0`) OR once rear `home_sec` is already secured!
+        if is_garrisoned && k != home_sec { return; }
         if sector_needs_cv(s, k, team) {
+            if is_garrisoned { return; }
             if def.can_garrison
                 && let Some(b) = pick_friendly_bldg_in_zone(cur_z)
             {

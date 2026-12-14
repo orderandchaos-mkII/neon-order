@@ -1290,7 +1290,9 @@ impl SimState {
         let id = self.spawn_unit(team, cmd1_ut, home_sec.x_tiles * t, home_sec.y_tiles * t, cmd1_vet);
         stamp_platoon(self, id, cmd1_slot);
 
-        let cmd2_slot = find_slot(self, Some(cmd1_ut), &|d, _| d.is_command).or(cmd1_slot);
+        let cmd2_slot = find_slot(self, Some(cmd1_ut), &|d, _| d.is_command && !d.can_garrison && d.speed_fp >= 390)
+            .or_else(|| find_slot(self, Some(cmd1_ut), &|d, _| d.is_command))
+            .or(cmd1_slot);
         let cmd2_ut = cmd2_slot.map(|s| self.deck_unit[t_idx][s]).unwrap_or(cmd1_ut);
         let cmd2_vet = cmd2_slot.map(|s| self.deck_vet[t_idx][s]).unwrap_or(1);
         let id = self.spawn_unit(team, cmd2_ut, (home_sec.x_tiles + dir * 6) * t, (home_sec.y_tiles - 4) * t, cmd2_vet);

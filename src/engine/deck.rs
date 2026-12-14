@@ -659,12 +659,12 @@ impl ArmyDeck {
                         (11, 1, NO_TRANSPORT, 0), (19, 1, NO_TRANSPORT, 0), (101, 1, NO_TRANSPORT, 0), (7, 1, NO_TRANSPORT, 0), (27, 1, NO_TRANSPORT, 0), (17, 1, NO_TRANSPORT, 0), (9, 0, NO_TRANSPORT, 0),
                         // [2] Urban Anchor: Praetor CV + Breachers/Striker + Grenadiers/Razorback + Pacifiers/Razorback
                         (8, 1, NO_TRANSPORT, 1), (0, 1, 98, 1), (95, 1, 6, 1), (16, 1, 6, 1),
-                        // [3] Woodland Ambush: Jaegers/APC + Eidolon Sniper + Lance MANPADS + Crawler-Mech [WDS]
-                        (94, 1, 10, 2), (3, 1, NO_TRANSPORT, 2), (96, 1, NO_TRANSPORT, 2), (102, 1, NO_TRANSPORT, 2),
+                        // [3] Woodland Ambush: 2x FWD Sylvan Jaegers + Specter Commandos + Lance MANPADS + Crawler-Mech [WDS]
+                        (94, 1, NO_TRANSPORT, 2), (94, 1, NO_TRANSPORT, 2), (18, 2, NO_TRANSPORT, 2), (96, 1, NO_TRANSPORT, 2), (102, 1, NO_TRANSPORT, 2),
                         // [4] Ridge Overwatch: Javelin KE-22 TD + Sentinel ATGM + Siren EW
                         (22, 1, NO_TRANSPORT, 3), (14, 1, NO_TRANSPORT, 3), (5, 1, NO_TRANSPORT, 3),
                         // [5] River Cavalry: Justicar Recon-CV + Lancer Hover-Tank + Dragoon Recon-Tank
-                        (92, 1, NO_TRANSPORT, 4), (20, 1, NO_TRANSPORT, 4), (99, 1, NO_TRANSPORT, 4),
+                        (92, 0, NO_TRANSPORT, 4), (20, 1, NO_TRANSPORT, 4), (99, 1, NO_TRANSPORT, 4),
                         // [6] Arty Firebase: Heavy Hauler + Mortar + Smoke + GMLRS
                         (12, 0, NO_TRANSPORT, 5), (23, 0, NO_TRANSPORT, 5), (25, 0, NO_TRANSPORT, 5), (103, 0, NO_TRANSPORT, 5),
                         // [7] Air & SAM: Oracle UAV + Patriot-L + Optical SAM + Valkyrie + SEAD
@@ -720,10 +720,10 @@ impl ArmyDeck {
                         (11, 1, NO_TRANSPORT, 0), (19, 1, NO_TRANSPORT, 0), (101, 1, NO_TRANSPORT, 0), (101, 1, NO_TRANSPORT, 0), (27, 1, NO_TRANSPORT, 0), (9, 0, NO_TRANSPORT, 0),
                         // [2] Urban Anchor: Breachers/Striker + Grenadiers/Razorback
                         (0, 1, 98, 1), (95, 1, 6, 1),
-                        // [3] Woods Ambush: Jaegers/APC + Null-Sec Phase EMP + Eidolon Sniper + Lance MANPADS
-                        (94, 1, 10, 2), (2, 2, NO_TRANSPORT, 2), (3, 1, NO_TRANSPORT, 2), (96, 1, NO_TRANSPORT, 2),
-                        // [4] Ridge KE-22 Killbox: 2x Javelin KE-22 TD + Sentinel ATGM/APC + Argus GSR + Optical SAM
-                        (22, 1, NO_TRANSPORT, 3), (22, 1, NO_TRANSPORT, 3), (14, 1, 10, 3), (17, 1, NO_TRANSPORT, 3), (28, 1, NO_TRANSPORT, 3),
+                        // [3] Woods Ambush: FWD Sylvan Jaegers + Null-Sec Phase EMP + Specter Commandos + Lance MANPADS
+                        (94, 1, NO_TRANSPORT, 2), (2, 2, NO_TRANSPORT, 2), (18, 2, NO_TRANSPORT, 2), (96, 1, NO_TRANSPORT, 2),
+                        // [4] Ridge KE-22 Killbox: 2x Javelin KE-22 TD + Sentinel ATGM + Argus GSR + Optical SAM
+                        (22, 1, NO_TRANSPORT, 3), (22, 1, NO_TRANSPORT, 3), (14, 1, NO_TRANSPORT, 3), (17, 1, NO_TRANSPORT, 3), (28, 1, NO_TRANSPORT, 3),
                         // [5] River Cav: Justicar Recon-CV + Lancer Hover-Tank + Dragoon Recon-Tank
                         (92, 0, NO_TRANSPORT, 4), (20, 1, NO_TRANSPORT, 4), (99, 1, NO_TRANSPORT, 4),
                         // [6] Arty Firebase: Heavy Hauler + Mortar + Smoke + GMLRS
@@ -780,10 +780,10 @@ impl ArmyDeck {
                         (11, 1, NO_TRANSPORT, 0), (19, 1, NO_TRANSPORT, 0), (101, 1, NO_TRANSPORT, 0), (27, 1, NO_TRANSPORT, 0), (9, 0, NO_TRANSPORT, 0),
                         // [2] Urban Breachers: Breachers/Striker + Solaris Plasma/Striker + Pacifiers/IFV + Bastion Siege-Mech + Crawler-Mech
                         (0, 1, 98, 1), (97, 1, 98, 1), (16, 1, 6, 1), (21, 1, NO_TRANSPORT, 1), (102, 1, NO_TRANSPORT, 1),
-                        // [3] Woodland Screen: Jaegers/APC + Eidolon Sniper + Specter Commandos + Lance MANPADS
-                        (94, 1, 10, 2), (3, 1, NO_TRANSPORT, 2), (18, 2, NO_TRANSPORT, 2), (96, 1, NO_TRANSPORT, 2),
-                        // [4] Ridge Overwatch: Javelin KE-22 TD + Sentinel ATGM/APC + Siren EW + Optical SAM
-                        (22, 1, NO_TRANSPORT, 3), (14, 1, 10, 3), (5, 1, NO_TRANSPORT, 3), (28, 1, NO_TRANSPORT, 3),
+                        // [3] Woodland Screen: FWD Sylvan Jaegers + Eidolon Sniper + Specter Commandos + Lance MANPADS
+                        (94, 1, NO_TRANSPORT, 2), (3, 1, NO_TRANSPORT, 2), (18, 2, NO_TRANSPORT, 2), (96, 1, NO_TRANSPORT, 2),
+                        // [4] Ridge Overwatch: Javelin KE-22 TD + Sentinel ATGM + Siren EW + Optical SAM
+                        (22, 1, NO_TRANSPORT, 3), (14, 1, NO_TRANSPORT, 3), (5, 1, NO_TRANSPORT, 3), (28, 1, NO_TRANSPORT, 3),
                         // [5] Flank Cav: Justicar Recon-CV + Dragoon Recon-Tank
                         (92, 0, NO_TRANSPORT, 4), (99, 1, NO_TRANSPORT, 4),
                         // [6] 4-Arty Siege & CB Firebase: Heavy Hauler + Verdict 155 + Lance CB + GMLRS + Smoke + Oracle UAV
@@ -811,10 +811,10 @@ impl ArmyDeck {
                         (11, 1, NO_TRANSPORT, 0), (19, 1, NO_TRANSPORT, 0), (101, 1, NO_TRANSPORT, 0), (101, 1, NO_TRANSPORT, 0), (27, 1, NO_TRANSPORT, 0), (9, 0, NO_TRANSPORT, 0),
                         // [2] Urban Guard: Breachers/Striker + Grenadiers/Razorback + Crawler-Mech
                         (0, 1, 98, 1), (95, 1, 6, 1), (102, 1, NO_TRANSPORT, 1),
-                        // [3] Woodland AA Ambush: Jaegers/APC + 2x Lance MANPADS + Eidolon Sniper + Argus GSR
-                        (94, 1, 10, 2), (96, 1, NO_TRANSPORT, 2), (96, 1, NO_TRANSPORT, 2), (3, 1, NO_TRANSPORT, 2), (17, 1, NO_TRANSPORT, 2),
-                        // [4] Ridge Overwatch: Javelin KE-22 TD + Sentinel ATGM/APC + Optical SAM + Siren EW
-                        (22, 1, NO_TRANSPORT, 3), (14, 1, 10, 3), (28, 1, NO_TRANSPORT, 3), (5, 1, NO_TRANSPORT, 3),
+                        // [3] Woodland AA Ambush: FWD Sylvan Jaegers + 2x Lance MANPADS + Specter Commandos + Argus GSR
+                        (94, 1, NO_TRANSPORT, 2), (96, 1, NO_TRANSPORT, 2), (96, 1, NO_TRANSPORT, 2), (18, 2, NO_TRANSPORT, 2), (17, 1, NO_TRANSPORT, 2),
+                        // [4] Ridge Overwatch: Javelin KE-22 TD + Sentinel ATGM + Optical SAM + Siren EW
+                        (22, 1, NO_TRANSPORT, 3), (14, 1, NO_TRANSPORT, 3), (28, 1, NO_TRANSPORT, 3), (5, 1, NO_TRANSPORT, 3),
                         // [5] Flank Cav: Justicar Recon-CV + Dragoon Recon-Tank
                         (92, 0, NO_TRANSPORT, 4), (99, 1, NO_TRANSPORT, 4),
                         // [6] Arty Firebase: Heavy Hauler + Whisper Mortar + Arrowhead GMLRS
@@ -839,12 +839,12 @@ impl ArmyDeck {
                     &[
                         // [1] Canopy Armor: Warden CV + Paladin + Centurion-II + Crawler-Mech + Halcyon Flak + Mule Supply
                         (11, 1, NO_TRANSPORT, 0), (19, 1, NO_TRANSPORT, 0), (101, 1, NO_TRANSPORT, 0), (102, 1, NO_TRANSPORT, 0), (27, 1, NO_TRANSPORT, 0), (9, 0, NO_TRANSPORT, 0),
-                        // [2] Urban Anchor: Grenadiers/Razorback + Solaris Plasma/Striker + Crawler-Mech
-                        (95, 1, 6, 1), (97, 1, 98, 1), (102, 1, NO_TRANSPORT, 1),
-                        // [3] Woodland Killbox: 2x Sylvan Jaegers/APC + Eidolon Sniper + Specter Commandos + Lance MANPADS
-                        (94, 1, 10, 2), (94, 1, 10, 2), (3, 1, NO_TRANSPORT, 2), (18, 2, NO_TRANSPORT, 2), (96, 1, NO_TRANSPORT, 2),
-                        // [4] Ridge Crossfire: Javelin KE-22 TD + Sentinel ATGM + Arbiter HMG/APC + Optical SAM
-                        (22, 1, NO_TRANSPORT, 3), (14, 1, NO_TRANSPORT, 3), (15, 1, 10, 3), (28, 1, NO_TRANSPORT, 3),
+                        // [2] Urban Anchor: Praetor FWD CV + Grenadiers/Razorback + Solaris Plasma/Striker + Crawler-Mech
+                        (8, 1, NO_TRANSPORT, 1), (95, 1, 6, 1), (97, 1, 98, 1), (102, 1, NO_TRANSPORT, 1),
+                        // [3] Woodland Killbox: 2x FWD Sylvan Jaegers + Argus GSR + Specter Commandos + Lance MANPADS
+                        (94, 1, NO_TRANSPORT, 2), (94, 1, NO_TRANSPORT, 2), (17, 0, NO_TRANSPORT, 2), (18, 2, NO_TRANSPORT, 2), (96, 1, NO_TRANSPORT, 2),
+                        // [4] Ridge Crossfire: Javelin KE-22 TD + Sentinel ATGM + Optical SAM
+                        (22, 1, NO_TRANSPORT, 3), (14, 1, NO_TRANSPORT, 3), (28, 1, NO_TRANSPORT, 3),
                         // [5] Flank Cav: Justicar Recon-CV + Dragoon Recon-Tank
                         (92, 0, NO_TRANSPORT, 4), (99, 1, NO_TRANSPORT, 4),
                         // [6] Arty Firebase: Pelican Air-Sup + Whisper Mortar + Verdict 155 + Shroud Smoke + Oracle UAV
@@ -867,12 +867,12 @@ impl ArmyDeck {
                         ("VALKYRIE AIR WING", FORM_WEDGE),
                     ],
                     &[
-                        // [1] Armor Fist: Warden CV + Paladin + Centurion-II + Halcyon Flak + Mule Supply
-                        (11, 1, NO_TRANSPORT, 0), (19, 1, NO_TRANSPORT, 0), (101, 1, NO_TRANSPORT, 0), (27, 1, NO_TRANSPORT, 0), (9, 0, NO_TRANSPORT, 0),
-                        // [2] Urban Anchor: Breachers/Striker + Grenadiers/Razorback
-                        (0, 1, 98, 1), (95, 1, 6, 1),
-                        // [3] Woods Ambush: Jaegers/APC + Eidolon Sniper + Lance MANPADS + Argus GSR
-                        (94, 1, 10, 2), (3, 1, NO_TRANSPORT, 2), (96, 1, NO_TRANSPORT, 2), (17, 1, NO_TRANSPORT, 2),
+                        // [1] Armor Fist: Warden CV + Paladin + Centurion-II + Halcyon Flak
+                        (11, 1, NO_TRANSPORT, 0), (19, 1, NO_TRANSPORT, 0), (101, 1, NO_TRANSPORT, 0), (27, 1, NO_TRANSPORT, 0),
+                        // [2] Urban Anchor: Praetor FWD CV + Breachers/Striker + Grenadiers/Razorback
+                        (8, 1, NO_TRANSPORT, 1), (0, 1, 98, 1), (95, 1, 6, 1),
+                        // [3] Woods Ambush: FWD Sylvan Jaegers + Specter Commandos + Lance MANPADS + Argus GSR
+                        (94, 1, NO_TRANSPORT, 2), (18, 2, NO_TRANSPORT, 2), (96, 1, NO_TRANSPORT, 2), (17, 1, NO_TRANSPORT, 2),
                         // [4] Ridge Overwatch: Javelin KE-22 TD + Sentinel ATGM + Siren EW + Optical SAM
                         (22, 1, NO_TRANSPORT, 3), (14, 1, NO_TRANSPORT, 3), (5, 1, NO_TRANSPORT, 3), (28, 1, NO_TRANSPORT, 3),
                         // [5] High-Speed Amphib Flank Raid: Justicar Recon-CV + 2x Lancer Hover-Tank + Dragoon Recon-Tank + Seraph Jumpers + Null-Sec Phase
@@ -898,18 +898,18 @@ impl ArmyDeck {
                         ("SEAD & CAP UMBRELLA", FORM_WEDGE),
                     ],
                     &[
-                        // [1] Heavy Steel Fist: Warden CV + Paladin + 2x Centurion-II + Vanguard Strider + Halcyon Flak + Mule Supply
-                        (11, 1, NO_TRANSPORT, 0), (19, 1, NO_TRANSPORT, 0), (101, 1, NO_TRANSPORT, 0), (101, 1, NO_TRANSPORT, 0), (7, 1, NO_TRANSPORT, 0), (27, 1, NO_TRANSPORT, 0), (9, 0, NO_TRANSPORT, 0),
+                        // [1] Heavy Steel Fist: Warden CV + Paladin + Centurion-II + Vanguard Strider + Halcyon Flak + Mule Supply
+                        (11, 1, NO_TRANSPORT, 0), (19, 1, NO_TRANSPORT, 0), (101, 1, NO_TRANSPORT, 0), (7, 1, NO_TRANSPORT, 0), (27, 1, NO_TRANSPORT, 0), (9, 0, NO_TRANSPORT, 0),
                         // [2] Urban Breach: Praetor CV + Breachers/Striker + Solaris Plasma/Striker + Grenadiers/Razorback
                         (8, 1, NO_TRANSPORT, 1), (0, 1, 98, 1), (97, 1, 98, 1), (95, 1, 6, 1),
-                        // [3] Woodland Ambush: Jaegers/APC + Eidolon Sniper + Lance MANPADS + Argus GSR
-                        (94, 1, 10, 2), (3, 1, NO_TRANSPORT, 2), (96, 1, NO_TRANSPORT, 2), (17, 1, NO_TRANSPORT, 2),
+                        // [3] Woodland Ambush: FWD Sylvan Jaegers + Crawler-Mech + Specter Commandos + Lance MANPADS + Argus GSR
+                        (94, 1, NO_TRANSPORT, 2), (102, 1, NO_TRANSPORT, 2), (18, 2, NO_TRANSPORT, 2), (96, 1, NO_TRANSPORT, 2), (17, 1, NO_TRANSPORT, 2),
                         // [4] Ridge KE-22 Killbox: 2x Javelin KE-22 TD + Sentinel ATGM + Optical SAM
                         (22, 1, NO_TRANSPORT, 3), (22, 1, NO_TRANSPORT, 3), (14, 1, NO_TRANSPORT, 3), (28, 1, NO_TRANSPORT, 3),
-                        // [5] Flank Cav: Dragoon Recon-Tank + Null-Sec Phase EMP
-                        (99, 1, NO_TRANSPORT, 4), (2, 2, NO_TRANSPORT, 4),
-                        // [6] Counter-Battery Firebase: Heavy Hauler + Lance CB + Verdict 155 + Whisper Mortar + Oracle UAV
-                        (12, 0, NO_TRANSPORT, 5), (26, 0, NO_TRANSPORT, 5), (24, 0, NO_TRANSPORT, 5), (23, 0, NO_TRANSPORT, 5), (100, 1, NO_TRANSPORT, 5),
+                        // [5] Flank Cav: Justicar Recon-CV + Dragoon Recon-Tank + Null-Sec Phase EMP
+                        (92, 0, NO_TRANSPORT, 4), (99, 1, NO_TRANSPORT, 4), (2, 2, NO_TRANSPORT, 4),
+                        // [6] Counter-Battery Firebase: Heavy Hauler + Lance CB + Whisper Mortar + Oracle UAV
+                        (12, 0, NO_TRANSPORT, 5), (26, 0, NO_TRANSPORT, 5), (23, 0, NO_TRANSPORT, 5), (100, 1, NO_TRANSPORT, 5),
                         // [7] Zero-Feed Air Umbrella: Patriot-L + Peregrine SEAD (snipes Pike!) + Falcon CAP
                         (104, 1, NO_TRANSPORT, 6), (30, 1, NO_TRANSPORT, 6), (106, 1, NO_TRANSPORT, 6),
                     ],
@@ -1343,10 +1343,10 @@ impl ArmyDeck {
                     &[
                         // [1] Heavy Walker/MBT Fist: Foundry CMD Tank + Goliath Quad-Mech + Moloch-80U + Crusher-72 + Shredder Flak + Salvage
                         (32, 1, NO_TRANSPORT, 0), (51, 1, NO_TRANSPORT, 0), (50, 1, NO_TRANSPORT, 0), (49, 1, NO_TRANSPORT, 0), (58, 0, NO_TRANSPORT, 0), (34, 0, NO_TRANSPORT, 0),
-                        // [2] Armored Urban Line: Foreman CV + Piston Exosuits/Boar + Slag-Cutters/Boar + Iron-Guard/APC + Kiln Flame-Tank
-                        (31, 1, NO_TRANSPORT, 1), (40, 1, 43, 1), (37, 1, 43, 1), (112, 1, 42, 1), (52, 1, NO_TRANSPORT, 1),
-                        // [3] Woodland Killbox: Hound GSR + Desant VDV + Hammer AT + Sting MANPADS
-                        (48, 0, NO_TRANSPORT, 2), (109, 1, NO_TRANSPORT, 2), (39, 0, NO_TRANSPORT, 2), (111, 1, NO_TRANSPORT, 2),
+                        // [2] Armored Urban Line: Foreman CV + Piston Exosuits/Boar + Slag-Cutters/Boar + Kiln Flame-Tank
+                        (31, 1, NO_TRANSPORT, 1), (40, 1, 43, 1), (37, 1, 43, 1), (52, 1, NO_TRANSPORT, 1),
+                        // [3] Woodland Killbox: Hound GSR + 2x Desant VDV + Hammer AT + Sting MANPADS
+                        (48, 0, NO_TRANSPORT, 2), (109, 1, NO_TRANSPORT, 2), (109, 1, NO_TRANSPORT, 2), (39, 0, NO_TRANSPORT, 2), (111, 1, NO_TRANSPORT, 2),
                         // [4] Ridge KE-21 Wall: 2x Anvil KE-21 TD + Viper-AT Shturm + Static-Mill EW
                         (53, 1, NO_TRANSPORT, 3), (53, 1, NO_TRANSPORT, 3), (115, 1, NO_TRANSPORT, 3), (60, 0, NO_TRANSPORT, 3),
                         // [5] Flank Cav: Caiman Amphib Recon-Tank + Furnace/Mole
@@ -1698,16 +1698,16 @@ impl ArmyDeck {
                         (63, 1, NO_TRANSPORT, 0), (131, 1, NO_TRANSPORT, 0), (87, 1, NO_TRANSPORT, 0),
                         // [2] Urban Guard: Veil Garrison-CV/Fang + 2x Chitin-Guard/Carapace + Banshee/Fang
                         (122, 1, 73, 1), (124, 1, 128, 1), (124, 1, 128, 1), (67, 1, 73, 1),
-                        // [3] Woodland Ambush: Replicants/Fang + Widow Assassin + Kraken KE-20 + Vespa MANPADS + Needle SAM
-                        (66, 1, 73, 2), (76, 2, NO_TRANSPORT, 2), (126, 1, 73, 2), (127, 1, NO_TRANSPORT, 2), (86, 1, NO_TRANSPORT, 2),
+                        // [3] Woodland Ambush: Replicants/Fang + Widow Assassin + Spider-Eye GSR + Kraken KE-20 + Vespa MANPADS + Needle SAM
+                        (66, 1, 73, 2), (76, 2, NO_TRANSPORT, 2), (77, 1, NO_TRANSPORT, 2), (126, 1, 73, 2), (127, 1, NO_TRANSPORT, 2), (86, 1, NO_TRANSPORT, 2),
                         // [4] Ridge Overwatch: Stalker KE-23 TD + Razor ATGM/Fang + Phantom Saboteurs
                         (79, 1, NO_TRANSPORT, 3), (70, 1, 73, 3), (78, 2, NO_TRANSPORT, 3),
                         // [5] Flank Cav: Hydra Hover-MBT + Lynx Stealth-Cav + Mantis Phase + Harpy Jumpers
                         (132, 1, NO_TRANSPORT, 4), (129, 1, NO_TRANSPORT, 4), (68, 2, NO_TRANSPORT, 4), (71, 1, NO_TRANSPORT, 4),
                         // [6] Arty Firebase: Siphon Supply + Stinger Mortar + Reaper 155 SPH
                         (64, 0, NO_TRANSPORT, 5), (83, 0, NO_TRANSPORT, 5), (133, 0, NO_TRANSPORT, 5),
-                        // [7] Full 5/5 Stealth Air Wing: Parasite Air-Sup + Owl + Echo UAV + Medusa SAM + 2x Nightjar + Serpent Toxin + Raven CAP + Harbinger SEAD
-                        (65, 0, NO_TRANSPORT, 6), (75, 1, NO_TRANSPORT, 6), (130, 1, NO_TRANSPORT, 6), (134, 1, NO_TRANSPORT, 6), (89, 1, NO_TRANSPORT, 6), (89, 1, NO_TRANSPORT, 6), (136, 1, NO_TRANSPORT, 6), (135, 1, NO_TRANSPORT, 6), (91, 1, NO_TRANSPORT, 6),
+                        // [7] Full 5/5 Stealth Air Wing: Parasite Air-Sup + Owl UAV + Medusa SAM + 2x Nightjar + Serpent Toxin + Raven CAP + Harbinger SEAD
+                        (65, 0, NO_TRANSPORT, 6), (75, 1, NO_TRANSPORT, 6), (134, 1, NO_TRANSPORT, 6), (89, 1, NO_TRANSPORT, 6), (89, 1, NO_TRANSPORT, 6), (136, 1, NO_TRANSPORT, 6), (135, 1, NO_TRANSPORT, 6), (91, 1, NO_TRANSPORT, 6),
                     ],
                 ));
                 // GEN 2 #6: VIPER TOXIN-SIEGE (50/50 AP | SIEGE-PREP 4-Arty Reaper/Toxin/Panic + Flayer Sonic & Serpent | 13 CVs)
@@ -1757,12 +1757,12 @@ impl ArmyDeck {
                     &[
                         // [1] Armor Fist: Sovereign Spider CV + Gorgon Heavy-Mech + Basilisk Laser AA
                         (63, 1, NO_TRANSPORT, 0), (131, 1, NO_TRANSPORT, 0), (87, 1, NO_TRANSPORT, 0),
-                        // [2] Urban Line: Wraith CV + 2x Chitin-Guard/Carapace + Replicants/Shade
-                        (62, 1, NO_TRANSPORT, 1), (124, 1, 128, 1), (124, 1, 128, 1), (66, 1, 74, 1),
+                        // [2] Urban Line: Veil Garrison-CV/Fang + 2x Chitin-Guard/Carapace + Replicants/Shade
+                        (122, 1, 73, 1), (124, 1, 128, 1), (124, 1, 128, 1), (66, 1, 74, 1),
                         // [3] Woodland AA Ambush: 2x Vespa MANPADS + Kraken KE-20/Fang + Widow + Spider-Eye GSR + Needle SAM
                         (127, 1, NO_TRANSPORT, 2), (127, 1, NO_TRANSPORT, 2), (126, 1, 73, 2), (76, 2, NO_TRANSPORT, 2), (77, 1, NO_TRANSPORT, 2), (86, 1, NO_TRANSPORT, 2),
-                        // [4] Ridge Overwatch: Stalker KE-23 TD + Nightmare Cyber-EW
-                        (79, 1, NO_TRANSPORT, 3), (88, 1, NO_TRANSPORT, 3),
+                        // [4] Ridge Overwatch: Stalker KE-23 TD + Razor Stealth ATGM/Fang + Nightmare Cyber-EW
+                        (79, 1, NO_TRANSPORT, 3), (70, 1, 73, 3), (88, 1, NO_TRANSPORT, 3),
                         // [5] Flank Cav: Hydra Hover-MBT + Lynx Stealth-Cav + Mantis Phase + Harpy Jumpers
                         (132, 1, NO_TRANSPORT, 4), (129, 1, NO_TRANSPORT, 4), (68, 2, NO_TRANSPORT, 4), (71, 1, NO_TRANSPORT, 4),
                         // [6] Arty Firebase: Siphon Supply + Stinger Mortar + Reaper 155 SPH

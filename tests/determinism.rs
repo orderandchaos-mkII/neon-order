@@ -4773,7 +4773,61 @@ fn test_34_all_137_units_ai_competency() {
         "Empty APCs must disperse across separate flank lanes instead of parking on 1 spot (spread_y={spread_y}px, ys={ys:?})!"
     );
 
-    println!("[PASS] Test 34: All-Faction AI Competency (DEPLOY_RECON forward deploy, Stealthed Phase-Blink ambush, Optical SAM & Standoff TD kiting, Toxin Arty soft-target selection, Range-aware SAM evasion for VTOLs & Air-Supply, Empty APC dispersion/support) verified!");
+    // 6B. Verify 6 Empty APCs + 1 Rear Foot Squad + 1 Spotted Enemy Infantry NEVER Taxi-Swarm or HMG Pile-Up!
+    let mut ap6 = GameSession::new_on_map(0x34F6, 1, 0);
+    ap6.sim.emit_visual_events = false;
+    ap6.sim.enable_red_ai = false;
+    ap6.state.blue_ai = 1;
+    ap6.state.ai_difficulty = AI_DIFF_BRUTAL as i32;
+    ap6.enqueue_command(Command::launch_battle());
+    ap6.step_live();
+    for i in 0..MAX_UNITS { ap6.state.u_active[i] = 0; }
+    ap6.state.unit_alive = 0;
+    ap6.state.spawn_unit(0, 19, (112 * TILE_PX) << FP_SHIFT, (120 * TILE_PX) << FP_SHIFT, 1); // Frontline anchor
+    ap6.state.spawn_unit(0, 75, (112 * TILE_PX) << FP_SHIFT, (118 * TILE_PX) << FP_SHIFT, 1); // Recon spots enemy
+    let rear_inf = ap6.state.spawn_unit(0, 0, (66 * TILE_PX) << FP_SHIFT, (122 * TILE_PX) << FP_SHIFT, 1) as usize; // Rear foot squad
+    ap6.state.spawn_unit(1, 0, (126 * TILE_PX) << FP_SHIFT, (120 * TILE_PX) << FP_SHIFT, 1); // Enemy soft infantry
+    let mut apc_ids = [0usize; 6];
+    for (k, slot) in apc_ids.iter_mut().enumerate() {
+        *slot = ap6.state.spawn_unit(0, 10, ((94 + (k as i32 % 2)) * TILE_PX) << FP_SHIFT, ((118 + k as i32) * TILE_PX) << FP_SHIFT, 1) as usize;
+    }
+    for _ in 0..160 { ap6.step_live(); }
+    let rx = ap6.state.u_x[rear_inf] >> FP_SHIFT;
+    let ry = ap6.state.u_y[rear_inf] >> FP_SHIFT;
+    let mut chasing_inf = 0usize;
+    let mut max_clump = 0usize;
+    for &u in &apc_ids {
+        if ap6.state.u_active[u] == 0 { continue; }
+        let tx = ap6.state.u_target_x[u] >> FP_SHIFT;
+        let ty = ap6.state.u_target_y[u] >> FP_SHIFT;
+        let dx_i = (tx - rx) as i64;
+        let dy_i = (ty - ry) as i64;
+        if dx_i * dx_i + dy_i * dy_i <= 140 * 140 {
+            chasing_inf += 1;
+        }
+        let mut near = 0usize;
+        for &o in &apc_ids {
+            if ap6.state.u_active[o] == 0 { continue; }
+            let otx = ap6.state.u_target_x[o] >> FP_SHIFT;
+            let oty = ap6.state.u_target_y[o] >> FP_SHIFT;
+            let dx = (tx - otx) as i64;
+            let dy = (ty - oty) as i64;
+            if dx * dx + dy * dy <= 95 * 95 {
+                near += 1;
+            }
+        }
+        max_clump = max_clump.max(near);
+    }
+    assert!(
+        chasing_inf <= 2,
+        "Empty APCs must NOT taxi-swarm a single rear foot squad (chasing_inf={chasing_inf}/6)!"
+    );
+    assert!(
+        max_clump <= 2,
+        "6 empty APCs must disperse instead of piling onto 1 spot/bridgehead (max_clump={max_clump}/6 within 95px)!"
+    );
+
+    println!("[PASS] Test 34: All-Faction AI Competency (DEPLOY_RECON forward deploy, Stealthed Phase-Blink ambush, Optical SAM & Standoff TD kiting, Toxin Arty soft-target selection, Range-aware SAM evasion for VTOLs & Air-Supply, Empty APC anti-swarm dispersion/support) verified!");
 }
 
 #[test]
