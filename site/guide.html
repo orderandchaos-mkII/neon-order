@@ -16,6 +16,7 @@
 
   <!-- Sticky Command Bar -->
   <nav class="site-nav" aria-label="Primary Navigation">
+    <div class="nav-accent-top" aria-hidden="true"></div>
     <div class="container nav-inner">
       <a href="index.html" class="brand-lockup">
         <svg class="brand-mark" viewBox="0 0 48 48" fill="none" aria-hidden="true">
@@ -31,25 +32,24 @@
 
       <div class="nav-links" id="nav-links">
         <a href="index.html#factions">Mandates</a>
-        <a href="index.html#arsenal">137-Unit Armory</a>
+        <a href="index.html#arsenal">Armory</a>
         <a href="index.html#doctrine">7 Laws</a>
         <a href="index.html#theaters">Theaters</a>
+        <a href="index.html#lore">Lore</a>
         <a href="index.html#regiments">Meta</a>
-        <a href="guide.html" class="active">Field Manual</a>
+        <a href="guide.html" class="active">Manual</a>
+        <a href="index.html" class="nav-drawer-only">← Command Portal</a>
       </div>
 
       <div class="nav-actions">
-        <a href="index.html" class="btn btn-ghost btn-sm">← COMMAND PORTAL</a>
+        <a href="index.html" class="btn btn-ghost btn-sm nav-manual-btn">← PORTAL</a>
         <a href="index.html#deploy" class="btn btn-primary btn-sm">DEPLOY</a>
-        <button type="button" class="nav-toggle" aria-label="Toggle Menu">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <line x1="3" y1="6" x2="21" y2="6"/>
-            <line x1="3" y1="12" x2="21" y2="12"/>
-            <line x1="3" y1="18" x2="21" y2="18"/>
-          </svg>
+        <button type="button" class="nav-toggle" aria-label="Toggle Menu" aria-expanded="false" aria-controls="nav-links">
+          <span class="nav-toggle-bars" aria-hidden="true"><span></span><span></span><span></span></span>
         </button>
       </div>
     </div>
+    <div class="nav-progress" id="nav-progress" aria-hidden="true"></div>
   </nav>
 
   <!-- Guide Hero -->
@@ -68,15 +68,17 @@
   <main class="container guide-shell">
     <aside class="guide-toc" aria-label="Manual Contents">
       <h4>FIELD MANUAL INDEX</h4>
-      <a href="#quick-start">01. Quick Start &amp; Match Flow</a>
-      <a href="#conquest">02. Conquest, CVs &amp; Economy</a>
-      <a href="#seven-laws">03. The 7 WARNO Combat Laws</a>
-      <a href="#stealth">04. Recon, Stealth &amp; Garrisons</a>
-      <a href="#controls">05. Controls &amp; 15 Action Hotkeys</a>
-      <a href="#factions">06. Faction Guide (137 Units)</a>
-      <a href="#theaters">07. Theater &amp; Map Mastery</a>
-      <a href="#armory">08. 50-AP Armory &amp; Platoons</a>
-      <a href="#ai-tips">09. AI Tiers &amp; Winning Tips</a>
+      <div class="guide-toc-list">
+        <a href="#quick-start">01. Quick Start &amp; Match Flow</a>
+        <a href="#conquest">02. Conquest, CVs &amp; Economy</a>
+        <a href="#seven-laws">03. The 7 WARNO Combat Laws</a>
+        <a href="#stealth">04. Recon, Stealth &amp; Garrisons</a>
+        <a href="#controls">05. Controls &amp; 15 Action Hotkeys</a>
+        <a href="#factions">06. Faction Guide (137 Units)</a>
+        <a href="#theaters">07. Theater &amp; Map Mastery</a>
+        <a href="#armory">08. 50-AP Armory &amp; Platoons</a>
+        <a href="#ai-tips">09. AI Tiers &amp; Winning Tips</a>
+      </div>
     </aside>
 
     <article class="guide-article">

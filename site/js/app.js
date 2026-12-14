@@ -209,19 +209,59 @@
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
-  // ---- Sticky Nav & Mobile Drawer ----
+  // ---- Sticky Nav, Scroll Progress, Live ScrollSpy & Accessible Drawer ----
   const nav = $('.site-nav');
   const navLinks = $('.nav-links');
   const navToggle = $('.nav-toggle');
-  if (nav) {
-    window.addEventListener('scroll', () => {
-      nav.classList.toggle('scrolled', window.scrollY > 36);
-    }, { passive: true });
-  }
+  const navProgress = $('#nav-progress');
+  const spyLinks = $$('.nav-links a[data-spy]');
+  const spySections = spyLinks
+    .map(a => ({ link: a, el: document.getElementById(a.dataset.spy) }))
+    .filter(s => s.el);
+
+  const setMenuOpen = open => {
+    if (!navLinks || !navToggle) return;
+    navLinks.classList.toggle('open', open);
+    navToggle.classList.toggle('open', open);
+    navToggle.setAttribute('aria-expanded', String(open));
+  };
+
   if (navToggle && navLinks) {
-    navToggle.addEventListener('click', () => navLinks.classList.toggle('open'));
-    $$('a', navLinks).forEach(a => a.addEventListener('click', () => navLinks.classList.remove('open')));
+    navToggle.addEventListener('click', e => {
+      e.stopPropagation();
+      setMenuOpen(!navLinks.classList.contains('open'));
+    });
+    $$('a', navLinks).forEach(a => a.addEventListener('click', () => setMenuOpen(false)));
+    document.addEventListener('click', e => {
+      if (navLinks.classList.contains('open') && !nav.contains(e.target)) setMenuOpen(false);
+    });
+    window.addEventListener('keydown', e => {
+      if (e.key === 'Escape' && navLinks.classList.contains('open')) setMenuOpen(false);
+    });
   }
+
+  const updateScrollUI = () => {
+    const sy = window.scrollY;
+    if (nav) nav.classList.toggle('scrolled', sy > 32);
+    if (navProgress) {
+      const maxScroll = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
+      navProgress.style.transform = `scaleX(${Math.min(1, Math.max(0, sy / maxScroll))})`;
+    }
+    if (spySections.length) {
+      let activeId = null;
+      const probe = sy + 140;
+      for (const s of spySections) {
+        if (s.el.offsetTop <= probe) activeId = s.link.dataset.spy;
+      }
+      if (sy < 260) activeId = null;
+      for (const s of spySections) {
+        s.link.classList.toggle('active', s.link.dataset.spy === activeId);
+      }
+    }
+  };
+  window.addEventListener('scroll', updateScrollUI, { passive: true });
+  window.addEventListener('resize', updateScrollUI, { passive: true });
+  updateScrollUI();
 
   // ---- Hero 60fps Atmospheric Canvas (Rain + Furnace Embers + Subtle Parallax) ----
   const fxCanvas = $('#hero-fx');
@@ -606,7 +646,10 @@
   if (galGrid) {
     galGrid.innerHTML = GALLERY.map((g, i) => `
       <figure class="gal-item ${g.hero ? 'gal-hero' : ''}" data-gal-idx="${i}">
-        <img src="${g.src}" alt="${g.title}" loading="lazy">
+        <div class="gal-thumb">
+          <img src="${g.src}" alt="${g.title}" loading="lazy">
+          <span class="gal-zoom-badge">1080P ⤢</span>
+        </div>
         <figcaption class="gal-cap">
           <strong>${g.title}</strong>
           <span>${g.meta}</span>

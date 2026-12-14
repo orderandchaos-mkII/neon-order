@@ -22,6 +22,7 @@
        STICKY COMMAND BAR NAVIGATION
        ======================================================================== -->
   <nav class="site-nav" aria-label="Primary Navigation">
+    <div class="nav-accent-top" aria-hidden="true"></div>
     <div class="container nav-inner">
       <a href="#top" class="brand-lockup" aria-label="NEON ORDER Home">
         <svg class="brand-mark" viewBox="0 0 48 48" fill="none" aria-hidden="true">
@@ -38,28 +39,25 @@
       </a>
 
       <div class="nav-links" id="nav-links">
-        <a href="#factions">Mandates</a>
-        <a href="#arsenal">Armory</a>
-        <a href="#doctrine">7 Laws</a>
-        <a href="#theaters">Theaters</a>
-        <a href="#lore">Chronicles</a>
-        <a href="#regiments">Meta</a>
-        <a href="#media">Intel</a>
-        <a href="guide.html">Field Manual</a>
+        <a href="#factions" data-spy="factions">Mandates</a>
+        <a href="#arsenal" data-spy="arsenal">Armory</a>
+        <a href="#doctrine" data-spy="doctrine">7 Laws</a>
+        <a href="#theaters" data-spy="theaters">Theaters</a>
+        <a href="#lore" data-spy="lore">Lore</a>
+        <a href="#regiments" data-spy="regiments">Meta</a>
+        <a href="#media" data-spy="media">Media</a>
+        <a href="guide.html" class="nav-drawer-only">Field Manual</a>
       </div>
 
       <div class="nav-actions">
-        <a href="guide.html" class="btn btn-ghost btn-sm">FIELD MANUAL</a>
+        <a href="guide.html" class="btn btn-ghost btn-sm nav-manual-btn">MANUAL</a>
         <a href="#deploy" class="btn btn-primary btn-sm">DEPLOY</a>
-        <button type="button" class="nav-toggle" aria-label="Toggle Menu">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <line x1="3" y1="6" x2="21" y2="6"/>
-            <line x1="3" y1="12" x2="21" y2="12"/>
-            <line x1="3" y1="18" x2="21" y2="18"/>
-          </svg>
+        <button type="button" class="nav-toggle" aria-label="Toggle Menu" aria-expanded="false" aria-controls="nav-links">
+          <span class="nav-toggle-bars" aria-hidden="true"><span></span><span></span><span></span></span>
         </button>
       </div>
     </div>
+    <div class="nav-progress" id="nav-progress" aria-hidden="true"></div>
   </nav>
 
   <!-- ========================================================================
