@@ -27,6 +27,7 @@ use wasm_bindgen::closure::Closure;
 use wasm_bindgen::JsCast;
 
 use crate::audio::mixer::{AudioShared, PlayCmd, RealtimeMixer};
+use crate::audio::music::{MusicBank, MusicTrack};
 use crate::audio::synth::{SfxId, SoundBank, SFX_POLICIES};
 use crate::engine::sim::Simulation;
 use crate::engine::types::*;
@@ -55,7 +56,12 @@ impl SoundEngine {
     /// Initialize real-time audio stream (native PipeWire/ALSA via cpal, or Web Audio API on wasm32).
     pub fn new(enable_hardware: bool) -> Self {
         let bank = SoundBank::build(Some("assets/sfx"));
-        let shared = AudioShared::new(bank);
+        let music_bank = if enable_hardware {
+            MusicBank::load(Some("assets/music"))
+        } else {
+            MusicBank::empty()
+        };
+        let shared = AudioShared::with_music(bank, music_bank);
 
         #[cfg(not(target_arch = "wasm32"))]
         let (stream, label) = if enable_hardware {
@@ -316,6 +322,18 @@ impl SoundEngine {
 
     pub fn set_music_enabled(&self, enabled: bool) {
         self.shared.music_enabled.store(enabled, Ordering::Relaxed);
+    }
+
+    pub fn set_music_track(&self, track: MusicTrack) {
+        self.shared.target_track.store(track as u8, Ordering::Relaxed);
+    }
+
+    pub fn active_music_track(&self) -> MusicTrack {
+        MusicTrack::from_u8(self.shared.target_track.load(Ordering::Relaxed))
+    }
+
+    pub fn loaded_music_tracks(&self) -> usize {
+        self.shared.music_bank.loaded_count()
     }
 
     pub fn set_music_volume(&self, vol: f32) {

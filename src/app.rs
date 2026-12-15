@@ -22,6 +22,7 @@ use winit::platform::web::WindowAttributesExtWebSys;
 use winit::window::Fullscreen;
 use winit::window::{Window, WindowId};
 
+use crate::audio::music::MusicTrack;
 use crate::audio::synth::SfxId;
 use crate::audio::SoundEngine;
 use crate::engine::actions::{action_def, unit_supports_action, ActionId};
@@ -1286,7 +1287,11 @@ impl App {
         }
         if lay.btn_music.contains(fx, fy) {
             let on = self.audio.toggle_music();
-            self.renderer.toast(if on { "INDUSTRIAL SYNTHWAVE MUSIC: ON" } else { "MUSIC: OFF" }, 100);
+            let title = self.audio.active_music_track().display_title();
+            self.renderer.toast(
+                if on { format!("MUSIC ON // {title}") } else { "MUSIC: OFF".to_string() },
+                110,
+            );
             return true;
         }
         if lay.btn_mute.contains(fx, fy) {
@@ -1430,9 +1435,10 @@ impl App {
             if crate::wasm::take_music_req() {
                 self.audio.unlock_web_audio();
                 let on = self.audio.toggle_music();
+                let title = self.audio.active_music_track().display_title();
                 self.renderer.toast(
-                    if on { "INDUSTRIAL SYNTHWAVE MUSIC: ON" } else { "MUSIC: OFF" },
-                    100,
+                    if on { format!("MUSIC ON // {title}") } else { "MUSIC: OFF".to_string() },
+                    110,
                 );
             }
             if crate::wasm::take_video_req() {
@@ -1582,6 +1588,13 @@ impl App {
         } else {
             (self.accum_sec / tick_dt).clamp(0.0, 1.0) as f32
         };
+        let desired_track = if self.renderer.show_launch_menu || self.renderer.show_armory {
+            MusicTrack::Menu
+        } else {
+            MusicTrack::for_map(self.session.state.map_id)
+        };
+        self.audio.set_music_track(desired_track);
+
         let hud = AudioHudState {
             muted: self.audio.is_muted(),
             music_on: self.audio.is_music_on(),
@@ -2083,6 +2096,19 @@ impl ApplicationHandler for App {
                                     let ai_vs_ai = self.renderer.launch_ai_vs_ai;
                                     self.start_skirmish(ai_vs_ai);
                                 }
+                                KeyCode::KeyM => {
+                                    if self.is_shift_held() {
+                                        let muted = self.audio.toggle_mute();
+                                        self.renderer.toast(if muted { "AUDIO MUTED" } else { "AUDIO ACTIVE" }, 100);
+                                    } else {
+                                        let on = self.audio.toggle_music();
+                                        let title = self.audio.active_music_track().display_title();
+                                        self.renderer.toast(
+                                            if on { format!("MUSIC ON // {title}") } else { "MUSIC: OFF".to_string() },
+                                            110,
+                                        );
+                                    }
+                                }
                                 KeyCode::Escape => {
                                     #[cfg(not(target_arch = "wasm32"))]
                                     event_loop.exit();
@@ -2186,7 +2212,11 @@ impl ApplicationHandler for App {
                                     self.renderer.toast(if muted { "AUDIO MUTED" } else { "AUDIO ACTIVE" }, 100);
                                 } else {
                                     let on = self.audio.toggle_music();
-                                    self.renderer.toast(if on { "INDUSTRIAL SYNTHWAVE MUSIC: ON" } else { "MUSIC: OFF" }, 100);
+                                    let title = self.audio.active_music_track().display_title();
+                                    self.renderer.toast(
+                                        if on { format!("MUSIC ON // {title}") } else { "MUSIC: OFF".to_string() },
+                                        110,
+                                    );
                                 }
                             }
                             KeyCode::KeyT => self.cycle_formation(),

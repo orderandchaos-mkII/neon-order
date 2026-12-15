@@ -10,10 +10,10 @@
 // ============================================================================
 
 use std::cell::UnsafeCell;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use crate::audio::music::IndustrialMusic;
+use crate::audio::music::{MusicBank, MusicTrack, SoundtrackPlayer};
 use crate::audio::synth::{SfxId, SoundBank, SFX_COUNT, SFX_POLICIES};
 
 pub const MAX_VOICES: usize = 64;
@@ -81,8 +81,10 @@ impl SpscQueue {
 pub struct AudioShared {
     pub queue: SpscQueue,
     pub bank: SoundBank,
+    pub music_bank: MusicBank,
     pub master_muted: AtomicBool,
     pub music_enabled: AtomicBool,
+    pub target_track: AtomicU8,     // MusicTrack discriminant (0..4)
     pub master_vol_bits: AtomicU32, // f32 bits
     pub music_vol_bits: AtomicU32,  // f32 bits
     pub combat_heat_bits: AtomicU32,// f32 bits (0.0..1.0)
@@ -91,13 +93,20 @@ pub struct AudioShared {
 
 impl AudioShared {
     pub fn new(bank: SoundBank) -> Arc<Self> {
+        Self::with_music(bank, MusicBank::empty())
+    }
+
+    pub fn with_music(bank: SoundBank, music_bank: MusicBank) -> Arc<Self> {
+        let default_music_vol = if music_bank.loaded_count() > 0 { 0.56f32 } else { 0.32f32 };
         Arc::new(Self {
             queue: SpscQueue::new(),
             bank,
+            music_bank,
             master_muted: AtomicBool::new(false),
             music_enabled: AtomicBool::new(true),
+            target_track: AtomicU8::new(MusicTrack::Menu as u8),
             master_vol_bits: AtomicU32::new(0.82f32.to_bits()),
-            music_vol_bits: AtomicU32::new(0.32f32.to_bits()),
+            music_vol_bits: AtomicU32::new(default_music_vol.to_bits()),
             combat_heat_bits: AtomicU32::new(0.20f32.to_bits()),
             active_voices: AtomicU32::new(0),
         })
@@ -137,7 +146,7 @@ impl Default for Voice {
 pub struct RealtimeMixer {
     shared: Arc<AudioShared>,
     voices: [Voice; MAX_VOICES],
-    music: IndustrialMusic,
+    music: SoundtrackPlayer,
     out_rate: f32,
     duck_env: f32,
     sample_clock: u64,
@@ -149,7 +158,7 @@ impl RealtimeMixer {
         Self {
             shared,
             voices: [Voice::default(); MAX_VOICES],
-            music: IndustrialMusic::new(out_sample_rate),
+            music: SoundtrackPlayer::new(out_sample_rate),
             out_rate: out_sample_rate.max(8000) as f32,
             duck_env: 0.0,
             sample_clock: 1_000_000,
@@ -235,6 +244,7 @@ impl RealtimeMixer {
         let music_on = self.shared.music_enabled.load(Ordering::Relaxed);
         let music_vol = f32::from_bits(self.shared.music_vol_bits.load(Ordering::Relaxed));
         let target_heat = f32::from_bits(self.shared.combat_heat_bits.load(Ordering::Relaxed));
+        let target_track = MusicTrack::from_u8(self.shared.target_track.load(Ordering::Relaxed));
 
         let ch = channels.max(1);
         let frames = output.len() / ch;
@@ -267,12 +277,13 @@ impl RealtimeMixer {
             self.duck_env += (sfx_energy - self.duck_env) * duck_coeff;
             let music_duck = (1.0 - self.duck_env * 0.28).clamp(0.55, 1.0);
 
-            let (mus_l, mus_r) = if music_on {
-                let (ml, mr) = self.music.next_frame(target_heat);
-                (ml * music_vol * music_duck, mr * music_vol * music_duck)
-            } else {
-                (0.0, 0.0)
-            };
+            let (ml, mr) = self.music.next_frame(
+                &self.shared.music_bank,
+                target_track,
+                music_on,
+                target_heat,
+            );
+            let (mus_l, mus_r) = (ml * music_vol * music_duck, mr * music_vol * music_duck);
 
             // Warm analog tanh soft-clipping master bus limiter (NEVER digitally clips!)
             let out_l = ((sfx_l + mus_l) * master_vol).tanh();
