@@ -215,40 +215,6 @@ button { font-family: inherit; cursor: pointer; background: none; border: none; 
   50% { opacity: 0.45; transform: scale(0.8); }
 }
 
-/* Live Hardware Telemetry Strip */
-.deck-telemetry {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-family: var(--font-mono);
-  font-size: 0.66rem;
-  color: var(--txt-muted);
-}
-
-.tele-chip {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 5px;
-  padding: 3px 8px;
-  background: rgba(6, 10, 17, 0.78);
-  border: 1px solid rgba(148, 174, 210, 0.14);
-  border-radius: 2px;
-  white-space: nowrap;
-}
-.tele-chip .k {
-  color: var(--txt-dim);
-  font-size: 0.58rem;
-  letter-spacing: 0.12em;
-}
-.tele-chip .v {
-  color: var(--txt-primary);
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-}
-.tele-chip.fps-good .v { color: var(--emerald); }
-.tele-chip.fps-mid .v { color: var(--amber); }
-.tele-chip.fps-low .v { color: var(--crimson); }
-
 /* Pixel Scale Segmented Control */
 .scale-group {
   display: inline-flex;
@@ -850,11 +816,10 @@ kbd {
    RESPONSIVE DECK BAR BREAKPOINTS
    ============================================================================ */
 @media (max-width: 1260px) {
-  .tele-res, .scale-group { display: none; }
+  .scale-group { display: none; }
 }
 
 @media (max-width: 1060px) {
-  .deck-telemetry { display: none; }
   .deck-btn .btn-lbl-long { display: none; }
 }
 

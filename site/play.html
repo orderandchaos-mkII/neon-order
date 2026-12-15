@@ -79,21 +79,6 @@
           <span id="phase-text">BOOTING</span>
         </div>
 
-        <div class="deck-telemetry" aria-label="Engine Telemetry">
-          <div class="tele-chip" id="chip-fps" title="Frames per second">
-            <span class="k">FPS</span>
-            <span class="v" id="val-fps">--</span>
-          </div>
-          <div class="tele-chip" title="Frame render time">
-            <span class="k">RND</span>
-            <span class="v" id="val-ms">--</span>
-          </div>
-          <div class="tele-chip tele-res" title="Display resolution">
-            <span class="k">FB</span>
-            <span class="v" id="val-res">--</span>
-          </div>
-        </div>
-
         <div class="scale-group" role="group" aria-label="Render Pixel Scale" title="Internal pixel density (1.0X = exact 1:1 crisp fonts, 0.75X = scaled Big UI, 0.5X = exact 2x Retro)">
           <button type="button" class="scale-btn active" data-scale="0" title="1.0x Exact Native Pixel Sharpness">1.0X</button>
           <button type="button" class="scale-btn" data-scale="1" title="0.75x Smooth Scaled Big UI">0.75X</button>
@@ -354,10 +339,6 @@
 
     const phaseBadge = $('phase-badge');
     const phaseText = $('phase-text');
-    const chipFps = $('chip-fps');
-    const valFps = $('val-fps');
-    const valMs = $('val-ms');
-    const valRes = $('val-res');
 
     const btnAudio = $('btn-audio');
     const lblAudio = $('lbl-audio');
@@ -439,7 +420,6 @@
       const elapsed = Math.round(performance.now() - bootStartMs);
       setStep('step-boot', 'done', `${elapsed}MS`);
       setProgress(100, `SECTOR 07 ONLINE // ${fbW}x${fbH}`);
-      valRes.textContent = `${fbW}x${fbH}`;
       phaseBadge.dataset.phase = 'BRIEFING';
       phaseText.textContent = 'BRIEFING';
 
@@ -457,13 +437,6 @@
 
     window.__neonTelemetry = (t) => {
       window.__neonLastTelemetry = t;
-      const fps = Math.round(t.fps || 0);
-      valFps.textContent = String(fps);
-      chipFps.classList.remove('fps-good', 'fps-mid', 'fps-low');
-      chipFps.classList.add(fps >= 45 ? 'fps-good' : fps >= 28 ? 'fps-mid' : 'fps-low');
-
-      valMs.textContent = `${(t.renderMs || 0).toFixed(1)}MS`;
-      valRes.textContent = `${t.fbW}x${t.fbH}`;
       syncCanvasScaling(t.fbW, t.fbH);
 
       if (t.phase) {
