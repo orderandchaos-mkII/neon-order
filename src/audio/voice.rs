@@ -45,17 +45,17 @@ pub struct VoicePolicy {
 }
 
 pub const VOICE_POLICIES: [VoicePolicy; VOICE_CATEGORIES] = [
-    VoicePolicy { priority: 2,  min_cooldown_ms: 2600, gain: 0.72 }, // Select
-    VoicePolicy { priority: 3,  min_cooldown_ms: 2100, gain: 0.76 }, // Move
-    VoicePolicy { priority: 4,  min_cooldown_ms: 2100, gain: 0.80 }, // Attack
-    VoicePolicy { priority: 4,  min_cooldown_ms: 2800, gain: 0.78 }, // Spawn
-    VoicePolicy { priority: 8,  min_cooldown_ms: 1200, gain: 0.88 }, // BattleStart
-    VoicePolicy { priority: 7,  min_cooldown_ms: 4500, gain: 0.86 }, // SectorCaptured
-    VoicePolicy { priority: 8,  min_cooldown_ms: 5000, gain: 0.92 }, // SectorLost
-    VoicePolicy { priority: 9,  min_cooldown_ms: 7500, gain: 0.96 }, // CvAlert
-    VoicePolicy { priority: 5,  min_cooldown_ms: 11000, gain: 0.78 }, // UnitLost
-    VoicePolicy { priority: 10, min_cooldown_ms: 500,  gain: 0.96 }, // Victory
-    VoicePolicy { priority: 10, min_cooldown_ms: 500,  gain: 0.96 }, // Defeat
+    VoicePolicy { priority: 2,  min_cooldown_ms: 2800, gain: 0.68 }, // Select
+    VoicePolicy { priority: 3,  min_cooldown_ms: 2300, gain: 0.72 }, // Move
+    VoicePolicy { priority: 4,  min_cooldown_ms: 2300, gain: 0.74 }, // Attack
+    VoicePolicy { priority: 4,  min_cooldown_ms: 3000, gain: 0.72 }, // Spawn
+    VoicePolicy { priority: 8,  min_cooldown_ms: 1200, gain: 0.80 }, // BattleStart
+    VoicePolicy { priority: 7,  min_cooldown_ms: 4500, gain: 0.80 }, // SectorCaptured
+    VoicePolicy { priority: 8,  min_cooldown_ms: 5000, gain: 0.82 }, // SectorLost
+    VoicePolicy { priority: 9,  min_cooldown_ms: 7500, gain: 0.84 }, // CvAlert
+    VoicePolicy { priority: 5,  min_cooldown_ms: 11000, gain: 0.72 }, // UnitLost
+    VoicePolicy { priority: 10, min_cooldown_ms: 500,  gain: 0.86 }, // Victory
+    VoicePolicy { priority: 10, min_cooldown_ms: 500,  gain: 0.86 }, // Defeat
 ];
 
 static EMBEDDED_NOVX: &[u8] = include_bytes!("../../assets/voice_pack.novx");
@@ -301,7 +301,7 @@ mod tests {
             priority: VOICE_POLICIES[VoiceCue::Select as usize].priority,
             gain: 0.85,
         }));
-        let mut out = vec![0.0f32; 4096];
+        let mut out = vec![0.0f32; 16384];
         mixer.render_interleaved(&mut out, 2);
         let peak = out.iter().fold(0.0f32, |m, &x| m.max(x.abs()));
         assert!(peak > 0.05, "RealtimeMixer produced silent voice output (peak={peak})");

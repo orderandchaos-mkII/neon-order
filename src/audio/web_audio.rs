@@ -579,12 +579,12 @@ impl WebAudioEngine {
             // Smoothly dip music & low-priority chatter during AI speech so every word stays crisp!
             let p_mus = self.music_duck_gain.gain();
             let _ = p_mus.cancel_scheduled_values(now);
-            let _ = p_mus.set_target_at_time(0.66, now, 0.035);
+            let _ = p_mus.set_target_at_time(0.74, now, 0.035);
             let _ = p_mus.set_target_at_time(1.0, now + dur, 0.18);
 
             let p_low = self.low_prio_sfx_gain.gain();
             let _ = p_low.cancel_scheduled_values(now);
-            let _ = p_low.set_target_at_time(0.70, now, 0.025);
+            let _ = p_low.set_target_at_time(0.76, now, 0.025);
             let _ = p_low.set_target_at_time(1.0, now + dur, 0.14);
 
             self.active_voice = Some((src, gain, cmd.priority, now + dur));

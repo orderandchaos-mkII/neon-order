@@ -185,7 +185,7 @@ impl AudioShared {
             master_vol_bits: AtomicU32::new(0.82f32.to_bits()),
             music_vol_bits: AtomicU32::new(default_music_vol.to_bits()),
             sfx_vol_bits: AtomicU32::new(1.0f32.to_bits()),
-            voice_vol_bits: AtomicU32::new(0.95f32.to_bits()),
+            voice_vol_bits: AtomicU32::new(0.74f32.to_bits()),
             rain_vol_bits: AtomicU32::new(0.85f32.to_bits()),
             combat_heat_bits: AtomicU32::new(0.20f32.to_bits()),
             rain_level_bits: AtomicU32::new(0.0f32.to_bits()),
@@ -430,7 +430,7 @@ impl RealtimeMixer {
             let v_target = if self.voice_line.active { 1.0f32 } else { 0.0f32 };
             let v_coeff = if v_target > self.voice_duck_env { 0.004 } else { 0.00025 };
             self.voice_duck_env += (v_target - self.voice_duck_env) * v_coeff;
-            let voice_bg_duck = 1.0 - self.voice_duck_env * 0.34; // ~ -3.6 dB bed dip under AI speech!
+            let voice_bg_duck = 1.0 - self.voice_duck_env * 0.28; // smooth ~ -2.9 dB bed dip under AI speech
 
             // Battlefield HDR priority bus: heavy cannons, railguns, howitzers & explosions
             // smoothly duck background small-arms & impact chatter 4..7 dB for crystal punch!

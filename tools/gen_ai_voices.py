@@ -18,13 +18,17 @@ import json
 import os
 import struct
 import subprocess
+import sys
 import tempfile
 import urllib.request
 from pathlib import Path
 
 import numpy as np
 from scipy.io import wavfile
-from scipy.signal import butter, sosfilt
+from scipy.signal import butter, lfilter, sosfilt
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from voice_synth import apply_synth_engine
 
 REPO = Path("/home/orderandchaos/Work/neon-order-rs")
 ENV_PATH = REPO / ".env"
@@ -56,10 +60,13 @@ FACTION_CFG = [
     {
         "id": 0,
         "slug": "aegis",
-        "voice_id": "Xb7hH8MSUJpSbSDYk0k2",  # Alice — crisp clinical British female
-        "stability": 0.78,
-        "similarity_boost": 0.86,
-        "style": 0.08,
+        "cache_prefix": "v5_synth",
+        "voice_id": "IbiqUQtieFCC5zMcPeck",  # NEON_ORDER_AEGIS_V5 (NEBULA #2)
+        "stability": 0.62,
+        "similarity_boost": 0.85,
+        "style": 0.12,
+        "synth": "neural_ssb",
+        "fx": {"drive": 2.6, "crush": 40.0, "metal": 34.0, "static": 24.0},
         "lines": {
             "select": [
                 "Node online.",
@@ -111,10 +118,13 @@ FACTION_CFG = [
     {
         "id": 1,
         "slug": "ferrum",
-        "voice_id": "nPczCjzI2devNBz1zQrb",  # Brian — deep resonant industrial mainframe baritone
-        "stability": 0.80,
-        "similarity_boost": 0.84,
+        "cache_prefix": "v5_synth",
+        "voice_id": "ueXWYwTUNX5HaPgF7cCf",  # NEON_ORDER_FERRUM9_V5 (NEBULA #2)
+        "stability": 0.62,
+        "similarity_boost": 0.85,
         "style": 0.12,
+        "synth": "cabal",
+        "fx": {"drive": 2.6, "crush": 28.0, "metal": 24.0, "static": 14.0},
         "lines": {
             "select": [
                 "Chassis synced.",
@@ -166,10 +176,13 @@ FACTION_CFG = [
     {
         "id": 2,
         "slug": "chimera",
-        "voice_id": "SAz9YHcvj6GT2YYXdXww",  # River — cool detached neutral black-ops telemetry
-        "stability": 0.72,
-        "similarity_boost": 0.82,
-        "style": 0.06,
+        "cache_prefix": "v5_synth",
+        "voice_id": "04qJGR6pzFTP4XocwtOb",  # NEON_ORDER_CHIMERA_V5 (DARK #2)
+        "stability": 0.60,
+        "similarity_boost": 0.85,
+        "style": 0.10,
+        "synth": "codec_ghost",
+        "fx": {"drive": 2.1, "crush": 26.0, "metal": 22.0, "static": 12.0},
         "lines": {
             "select": [
                 "Signal dark.",
@@ -385,93 +398,169 @@ def make_tail_click(slug: str, sr: int = 44100, rng: np.random.Generator = None)
     return sig
 
 
-def process_ai_voice(dry: np.ndarray, slug: str, seed: int) -> np.ndarray:
+def metallic_comb_stack(x: np.ndarray, delays_ms, fb: float, sr: int = 44100) -> np.ndarray:
+    """Fast C-accelerated parallel tight metallic comb resonator (cold hollow machine housing!)."""
+    acc = np.zeros_like(x)
+    for dms in delays_ms:
+        d = max(1, int(round(dms * 0.001 * sr)))
+        a = np.zeros(d + 1, dtype=np.float64)
+        a[0] = 1.0
+        a[d] = -fb
+        acc += lfilter([1.0], a, x)
+    return acc / max(1, len(delays_ms))
+
+
+def channel_vocode_robot(x: np.ndarray, carrier_freqs, noise_mix: float = 0.24, sr: int = 44100) -> np.ndarray:
     """
-    Full-bodied, futuristic cyberpunk AI voice DSP — NOT thin walkie-talkie radio!
-    Combines crisp speech clarity with subtle digital bit-crushing, sample-rate
-    shimmer, keyed static texture, and cold metallic neural-bus doubling.
+    12-band synthetic saw/pulse robotic vocoder: strips ALL human pitch warmth and
+    resynthesizes every syllable onto a cold, rigid, multi-oscillator machine carrier
+    while keeping consonants razor-sharp and intelligible!
+    """
+    n = len(x)
+    t = np.arange(n, dtype=np.float64) / sr
+    car = np.zeros(n, dtype=np.float64)
+    for idx_f, f0 in enumerate(carrier_freqs):
+        ph = (t * f0) % 1.0
+        saw = 2.0 * ph - 1.0
+        # Narrow harmonic pulse on every other oscillator for razor synthetic bite
+        wave = saw if (idx_f % 2 == 0) else np.where(ph < 0.28, 1.0, -0.45)
+        car += wave / len(carrier_freqs)
+    rng_c = np.random.default_rng(0x5A17)
+    car = car * (1.0 - noise_mix) + rng_c.standard_normal(n) * noise_mix
+
+    # 12 logarithmically spaced speech formant bands (140 Hz .. 8800 Hz)
+    edges = [140, 230, 360, 540, 800, 1180, 1700, 2400, 3400, 4700, 6500, 8800]
+    win = max(1, int(0.006 * sr))
+    kernel = np.ones(win) / win
+    out = np.zeros(n, dtype=np.float64)
+    for lo, hi in zip(edges[:-1], edges[1:]):
+        sos = butter(2, [lo, hi], btype="bandpass", fs=sr, output="sos")
+        mod_band = sosfilt(sos, x)
+        env = np.sqrt(np.convolve(mod_band * mod_band, kernel, mode="same") + 1e-12)
+        car_band = sosfilt(sos, car)
+        out += car_band * env * 3.2
+    return out
+
+
+def asymmetric_grit_distort(x: np.ndarray, drive: float, bias: float) -> np.ndarray:
+    """Asymmetric diode/tube cybernetic overdrive — rich dark even+odd harmonic grit without cheesy robot buzz."""
+    y = np.tanh(x * drive + bias) - np.tanh(bias)
+    return y / max(1.0, drive * 0.55)
+
+
+def make_crackle_dust(n: int, gate: np.ndarray, rng: np.random.Generator, density: float, sr: int = 44100) -> np.ndarray:
+    """Organic speech-keyed micro-static & digital crackle dust (rides on consonants/growls, silent in pauses)."""
+    raw = rng.standard_normal(n)
+    # Sparse sharp micro-pops + fine digital sand
+    spikes = (rng.random(n) < density).astype(np.float64) * rng.standard_normal(n) * 3.8
+    dust = bitcrush_and_sr_reduce(raw * 0.45 + spikes * 0.55, bits=4.2, hold_step=4)
+    bp = butter(2, [1200, 8800], btype="bandpass", fs=sr, output="sos")
+    return sosfilt(bp, dust) * gate
+
+
+def biquad_bandpass_webaudio(x: np.ndarray, fc: float, q: float, sr: int = 44100) -> np.ndarray:
+    """Exact RBJ / W3C Web Audio BiquadFilterNode(type='bandpass') match."""
+    w0 = 2.0 * np.pi * fc / sr
+    alpha = np.sin(w0) / (2.0 * q)
+    cos_w0 = np.cos(w0)
+    b = np.array([alpha, 0.0, -alpha], dtype=np.float64)
+    a = np.array([1.0 + alpha, -2.0 * cos_w0, 1.0 - alpha], dtype=np.float64)
+    return lfilter(b / a[0], a / a[0], x)
+
+
+def feedback_delay_webaudio(x: np.ndarray, delay_s: float, fb: float, sr: int = 44100) -> np.ndarray:
+    """Exact Web Audio DelayNode feedback comb: y[n] = x[n - d] + fb * y[n - d]."""
+    d = max(1, int(round(delay_s * sr)))
+    b = np.zeros(d + 1, dtype=np.float64)
+    b[d] = 1.0
+    a = np.zeros(d + 1, dtype=np.float64)
+    a[0] = 1.0
+    a[d] = -fb
+    return lfilter(b, a, x)
+
+
+def process_ai_voice(dry: np.ndarray, slug: str, synth_mode: str, fx: dict, seed: int) -> np.ndarray:
+    """
+    1-to-1 Python replica of the Cyborg Voice Swiper v3 pipeline:
+      0. AAA Voice Synth Engine (`neural_ssb`, `cabal`, `codec_ghost`, etc.) via `voice_synth.py`
+      1. Asymmetric diode grit waveshaper (drive, bias) -> 0.65 mix
+      2. Selective upper-mid digital bit-crush (RBJ bandpass + bit quantizer) -> (crush/100)*0.75 mix
+      3. Tight metallic micro-comb throat delay (2.2 / 3.4 / 2.9 ms, fb=0.38) -> (metal/100)*0.62 mix
+      4. Filtered digital static grain bed (impulse-spiked noise -> 3800Hz BP Q=0.9) -> (static/100)*0.055 mix
     """
     sr = 44100
     rng = np.random.default_rng(seed)
 
     x = trim_silence(dry, sr)
-    # Normalize dry input RMS to -16 dBFS so every clip hits the DSP identically
+    # Stage 0: Apply faction AAA Voice Synth Engine BEFORE live texture FX (exact Swiper v3 order!)
+    x = apply_synth_engine(x, mode=synth_mode, faction=slug, sr=sr)
+    # Match natural ElevenLabs preview RMS (~0.19) so waveshaper drive & bit-crush thresholds match Swiper 1:1
     rms0 = np.sqrt(np.mean(x * x) + 1e-12)
-    x = x * (0.16 / rms0)
-    env = envelope_follower(x, sr, 20.0)
-    gate = np.clip((env - 0.012) / 0.045, 0.0, 1.0)
+    x = x * (0.19 / rms0)
+    n = len(x)
+    env = envelope_follower(x, sr, 15.0)
+    gate = np.clip((env - 0.008) / 0.032, 0.0, 1.0)
 
-    if slug == "aegis":
-        # Clean wide bandwidth (120 Hz .. 9.6 kHz) — icy, surgical, synthetic clarity
-        bp = butter(2, [120, 9600], btype="bandpass", fs=sr, output="sos")
-        core = sosfilt(bp, x)
-        # Subtle crystalline bit-crush & 14.7 kHz sample-hold on upper mids/highs
-        hi_hp = butter(2, 1150, btype="highpass", fs=sr, output="sos")
-        crushed_hi = bitcrush_and_sr_reduce(sosfilt(hi_hp, core), bits=7.2, hold_step=3)
-        # Cold 11.2ms metallic synthetic comb resonance (Overwatch/neural-bus sheen)
-        cold = micro_comb(core, delay_ms=11.2, wet=0.14, fb=0.22, sr=sr)
-        # Whisper-quiet gated digital telemetry static bed (-34 dB under voice)
-        st_hp = butter(2, [1800, 8800], btype="bandpass", fs=sr, output="sos")
-        static = sosfilt(st_hp, bitcrush_and_sr_reduce(rng.standard_normal(len(x)), 5.5, 3)) * gate * 0.018
-        y = cold * 0.88 + crushed_hi * 0.24 + static
-        # Crisp articulation presence
-        y = np.tanh(y * 1.25) / 1.18
+    drive = float(fx["drive"])
+    crush = float(fx["crush"])
+    metal = float(fx["metal"])
+    static_amt = float(fx["static"])
 
-    elif slug == "ferrum":
-        # Massive heavy mainframe core (85 Hz .. 7.8 kHz) — deep resonant chest + gritty digital crunch
-        bp = butter(2, [85, 7800], btype="bandpass", fs=sr, output="sos")
-        core = sosfilt(bp, x)
-        # Gritty 6.5-bit digital crush + 11.0 kHz sample-hold blended cleanly over voice
-        mid_bp = butter(2, [480, 7200], btype="bandpass", fs=sr, output="sos")
-        crushed = bitcrush_and_sr_reduce(sosfilt(mid_bp, core), bits=6.4, hold_step=4)
-        # Heavy metallic mainframe chassis resonance (7.6ms comb)
-        chassis = micro_comb(core, delay_ms=7.6, wet=0.18, fb=0.28, sr=sr)
-        # Gated analog-digital static grit & subtle 50Hz power-bus hum keyed to speech
-        t = np.arange(len(x)) / sr
-        hum = (0.6 * np.sin(2 * np.pi * 50.0 * t) + 0.4 * np.sin(2 * np.pi * 100.0 * t)) * gate * 0.018
-        st_bp = butter(2, [900, 6800], btype="bandpass", fs=sr, output="sos")
-        static = sosfilt(st_bp, bitcrush_and_sr_reduce(rng.standard_normal(len(x)), 5.0, 4)) * gate * 0.030
-        y = chassis * 0.84 + crushed * 0.28 + static + hum
-        y = np.tanh(y * 1.55) / 1.32
+    # 1. Asymmetric diode grit (exact makeDriveCurve match)
+    bias = -0.10 if slug == "chimera" else 0.12
+    tb = np.tanh(bias)
+    y_drive = (np.tanh(np.clip(x, -1.0, 1.0) * drive + bias) - tb) / max(1.0, drive * 0.52)
+    y = y_drive * 0.65
 
-    else:
-        # CHIMERA: Dark stealth neural-net — ghostly bit-crushed shimmer + subtle packet static glitches
-        bp = butter(2, [145, 8900], btype="bandpass", fs=sr, output="sos")
-        core = sosfilt(bp, x)
-        # Haunted bit-crushed + 11 kHz sample-hold + subtle 31 Hz ring-mod shimmer on upper band (>1.3 kHz)
-        t = np.arange(len(x)) / sr
-        hi_hp = butter(2, 1300, btype="highpass", fs=sr, output="sos")
-        hi = sosfilt(hi_hp, core)
-        crushed = bitcrush_and_sr_reduce(hi, bits=6.6, hold_step=4)
-        shimmer = hi * (0.65 + 0.35 * np.sin(2 * np.pi * 31.0 * t))
-        ghost = micro_comb(core, delay_ms=14.8, wet=0.15, fb=0.24, sr=sr)
-        # Gated static mist + 2 subtle 16ms digital packet micro-crackles
-        st_bp = butter(2, [1400, 8400], btype="bandpass", fs=sr, output="sos")
-        static = sosfilt(st_bp, bitcrush_and_sr_reduce(rng.standard_normal(len(x)), 4.8, 4)) * gate * 0.026
-        y = ghost * 0.82 + crushed * 0.24 + shimmer * 0.14 + static
-        # Inject 2 crisp micro-glitch packet ticks on active speech without obscuring words
-        active_idx = np.where(gate > 0.45)[0]
-        if len(active_idx) > int(0.35 * sr):
-            for frac in (0.30, 0.72):
-                p = int(active_idx[int(frac * (len(active_idx) - 1))])
-                glen = int(0.016 * sr)
-                if p + glen < len(y):
-                    # Brief sample-hold freeze/stutter burst + quiet static tick
-                    y[p:p + glen] = bitcrush_and_sr_reduce(y[p:p + glen], 4.5, 9) * 0.85
-        y = np.tanh(y * 1.32) / 1.22
+    # 2. Selective upper-mid digital bit-crush grain (exact makeBitcrushCurve + RBJ BP match)
+    if crush > 0.0:
+        bp_fc = 2200.0 if slug == "ferrum" else 3200.0
+        u = biquad_bandpass_webaudio(x, bp_fc, 0.7, sr)
+        bits = max(3.2, 7.2 - (crush / 100.0) * 3.2)
+        lv = 2.0 ** bits
+        u_crush = np.round(np.clip(u, -1.0, 1.0) * lv) / lv
+        y = y + u_crush * ((crush / 100.0) * 0.75)
 
-    # Assemble [preamble] + [processed AI voice] + [short tail click]
+    # 3. Tight metallic micro-comb throat edge (exact DelayNode 2.2 / 3.4 / 2.9 ms, fb=0.38)
+    if metal > 0.0:
+        dly_s = 0.0022 if slug == "aegis" else (0.0034 if slug == "ferrum" else 0.0029)
+        y_metal = feedback_delay_webaudio(x, dly_s, 0.38, sr)
+        y = y + y_metal * ((metal / 100.0) * 0.62)
+
+    # 4. Filtered digital static grain bed (exact impulse noise + 3800Hz Q=0.9 BP, smooth edge-gated)
+    if static_amt > 0.0:
+        raw_n = np.where(
+            rng.random(n) < 0.015,
+            (rng.random(n) * 2.0 - 1.0) * 2.4,
+            (rng.random(n) * 2.0 - 1.0) * 0.45,
+        )
+        n_bp = biquad_bandpass_webaudio(raw_n, 3800.0, 0.9, sr)
+        # Keep continuous grit bed across speech while fading cleanly at clip edges
+        bed_env = 0.30 + 0.70 * gate
+        fn = min(int(0.012 * sr), n // 4)
+        if fn > 1:
+            bed_env[:fn] *= np.linspace(0.0, 1.0, fn)
+            bed_env[-fn:] *= np.linspace(1.0, 0.0, fn)
+        y = y + n_bp * bed_env * ((static_amt / 100.0) * 0.055)
+
+    # Gentle sub-80Hz rumble cleanup + subtle 2.8kHz speech-intelligibility boost (cuts through gunfire!)
+    hp_sos = butter(2, 80.0, btype="highpass", fs=sr, output="sos")
+    y = sosfilt(hp_sos, y)
+    clarity_sos = butter(2, [1700.0, 5400.0], btype="bandpass", fs=sr, output="sos")
+    clarity_amt = 0.20 if slug == "aegis" else (0.42 if slug == "ferrum" else 0.46)
+    y = y + sosfilt(clarity_sos, y) * clarity_amt
+
     pre = make_preamble(slug, sr, rng)
     tail = make_tail_click(slug, sr, rng)
     full = np.concatenate([pre, y, tail])
 
-    # Gentle speech-bus dynamic leveling + true-peak cap (-14.8 dBFS active RMS, peak <= 0.84)
     active = full[np.abs(full) > 0.015]
     rms = np.sqrt(np.mean(active * active) + 1e-12) if len(active) > 100 else np.sqrt(np.mean(full * full) + 1e-12)
-    target_rms = 10.0 ** (-14.8 / 20.0)
+    # Match perceived speech loudness cleanly across all 3 factions (-13.6 dBFS active RMS)
+    target_db = -13.8 if slug == "aegis" else -13.2
+    target_rms = 10.0 ** (target_db / 20.0)
     full = full * (target_rms / rms)
-    # Soft peak safety ceiling at 0.84 (-1.5 dBFS)
-    full = 0.84 * np.tanh(full / 0.84)
+    full = 0.88 * np.tanh(full / 0.88)
     return full.astype(np.float32)
 
 
@@ -504,7 +593,7 @@ def main():
     for fac in FACTION_CFG:
         for cat_idx, cat in enumerate(CATEGORIES):
             for vi, text in enumerate(fac["lines"][cat]):
-                stem = f"{fac['slug']}_{cat}_v{vi}"
+                stem = f"{fac['cache_prefix']}_{fac['slug']}_{cat}_v{vi}"
                 raw_mp3 = RAW_CACHE / f"{stem}.mp3"
                 jobs.append((fac, cat_idx, cat, vi, text, stem, raw_mp3))
 
@@ -535,9 +624,9 @@ def main():
     sr = 44100
 
     for j_idx, (fac, cat_idx, cat, vi, text, stem, raw_mp3) in enumerate(jobs):
-        pitch_cents = -140 if fac["slug"] == "ferrum" else 0
-        dry = decode_mp3_to_float44k(raw_mp3, pitch_cents=pitch_cents)
-        proc = process_ai_voice(dry, fac["slug"], seed=0x9001 + j_idx * 97)
+        # Exact Swiper v3 chain: raw ElevenLabs voice -> AAA Synth Engine -> Live Texture FX!
+        dry = decode_mp3_to_float44k(raw_mp3, pitch_cents=0)
+        proc = process_ai_voice(dry, fac["slug"], fac["synth"], fac["fx"], seed=0x9001 + j_idx * 97)
 
         out_ogg = PROC_DIR / f"{stem}.ogg"
         encode_22k_ogg(proc, out_ogg)

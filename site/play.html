@@ -393,7 +393,7 @@
       web_toggle_video,
       web_set_pixel_scale,
       web_notify_resize,
-    } from './wasm/neon_order.js';
+    } from './wasm/neon_order.js?v=voice2';
 
     const $ = (id) => document.getElementById(id);
     const canvas = $('neon-canvas');
@@ -822,7 +822,7 @@
           throw new Error('WebAssembly is not supported in this browser.');
         }
 
-        const wasmUrl = new URL('./wasm/neon_order_bg.wasm?v=voice1', import.meta.url).href;
+        const wasmUrl = new URL('./wasm/neon_order_bg.wasm?v=voice2', import.meta.url).href;
         const packUrl = new URL('./wasm/unit_pack_3d.no3d', import.meta.url).href;
         const [wasmBytes, packBytes] = await fetchPairWithProgress(wasmUrl, packUrl);
 
