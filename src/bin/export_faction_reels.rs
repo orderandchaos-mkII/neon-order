@@ -1831,6 +1831,11 @@ fn main() {
             .filter(|&uid| UNIT_DEFS[uid].faction == fac.faction)
             .collect();
 
+        let emblems_all = [
+            load_webp_rgb(FACTION_REELS[0].emblem_path),
+            load_webp_rgb(FACTION_REELS[1].emblem_path),
+            load_webp_rgb(FACTION_REELS[2].emblem_path),
+        ];
         // Save end title card preview PNG if requested
         let emblem = load_webp_rgb(fac.emblem_path);
         if let Some(ref pdir) = preview_cards_dir {
@@ -1841,8 +1846,6 @@ fn main() {
         }
 
         // Order cleanly by unit_id (matching army roster) — terrain cache rebuilds only on map change!
-        // Note: grouping by map_id is fastest, OR sorting strictly by unit_id keeps roster progression crisp;
-        // terrain cache rebuild takes ~0.18s (~4s total per faction), totally worth clean roster order!
         let tmp_vid = PathBuf::from(format!("/tmp/neon_reel_{}_video.mp4", fac.slug));
         let tmp_wav = PathBuf::from(format!("/tmp/neon_reel_{}_sfx_rain.wav", fac.slug));
         let final_mp4 = out_dir.join(fac.out_filename);
@@ -1850,17 +1853,38 @@ fn main() {
         let mut pipe = RawVideoPipe::open(&tmp_vid);
         let mut audio = SoundEngine::new(false);
         audio.set_music_enabled(false); // Master `.ogg` map soundtrack muxed cleanly at full fidelity via ffmpeg!
-        audio.set_sfx_volume(0.96);
-        audio.set_rain_volume(1.18);
-        audio.set_rain_level(0.92);
+        audio.set_sfx_volume(1.02);
+        audio.set_rain_volume(1.12);
+        audio.set_rain_level(0.86);
         let mut mixer = audio.create_offline_mixer(SR);
-        let mut audio_out: Vec<f32> = Vec::with_capacity((unit_ids.len() * total_frames_per_unit + 150) * SAMPLES_PER_FRAME * 2);
+        let mut audio_out: Vec<f32> = Vec::with_capacity((unit_ids.len() * total_frames_per_unit + 240) * SAMPLES_PER_FRAME * 2);
         let mut frame_audio = vec![0.0f32; SAMPLES_PER_FRAME * 2];
+        let black_fb = vec![0u32; SIZE * SIZE];
 
         println!(
-            "\n[FACTION-REEL] === Rendering {} ({} units @ {}x{} {}fps + Rain + SFX + {}) ===",
+            "\n[FACTION-REEL] === Rendering {} ({} units @ {}x{} {}fps + Intro/End Cards + Rain + SFX + {}) ===",
             fac.title, unit_ids.len(), SIZE, SIZE, FPS, fac.music_path
         );
+
+        // === 0. PURE OBSIDIAN FACTION INTRO CARD (72 frames = 2.88s: 10f fade in, 52f = 2.08s solid hold, 10f fade out + 5f black) ===
+        for k in 0..72usize {
+            let card = render_faction_split_card(fac, emblem.as_ref(), (k as f32) * 0.10);
+            let bright = if k < 10 {
+                (k as f32 + 1.0) / 10.0
+            } else if k >= 62 {
+                1.0 - ((k - 62) as f32 + 1.0) / 10.0
+            } else {
+                1.0
+            };
+            pipe.push_fb(&card, bright);
+            mixer.render_interleaved(&mut frame_audio, 2);
+            audio_out.extend_from_slice(&frame_audio);
+        }
+        for _ in 0..5 {
+            pipe.push_fb(&black_fb, 0.0);
+            mixer.render_interleaved(&mut frame_audio, 2);
+            audio_out.extend_from_slice(&frame_audio);
+        }
 
         let mut last_frame_fb = vec![0u32; SIZE * SIZE];
         for (ord, &uid) in unit_ids.iter().enumerate() {
@@ -1888,6 +1912,8 @@ fn main() {
             let is_air = def.is_air;
             let has_turret = renderer.atlas.unit_sheet(uid as u8).turret.is_some();
             let can_fire = def.damage > 0 && def.range_px > 0 && !is_air;
+            let is_arty = (def.traits & TRAIT_INDIRECT_ARTY) != 0 || def.min_range_px > 0;
+            let in_frame_tgt = can_fire && !is_arty && def.target_domain == TARGET_GROUND && def.range_px <= 195;
 
             let hero_id = sess.state.spawn_unit(
                 0, uid as u8, cor.start_wx << FP_SHIFT, cor.start_wy << FP_SHIFT, 1,
@@ -1899,8 +1925,31 @@ fn main() {
                 (1, 0) => 224,
                 _ => 32,
             };
+            let opp_heading: i16 = ((init_heading as i32 + 128) & 255) as i16;
             sess.state.u_heading[hi] = init_heading;
             sess.state.u_turret_heading[hi] = init_heading;
+
+            // Pre-place defending enemy target BEFORE frame 0 so ZERO enemy units ever pop/flash into existence!
+            let target_spec: Option<(i32, i32, u8)> = if can_fire {
+                let anchor_wx = cor.start_wx + cor.dir_x * 20;
+                let anchor_wy = cor.start_wy + cor.dir_y * 20;
+                let r_dist = if in_frame_tgt {
+                    88.min((def.range_px - 22).max(58))
+                } else if def.min_range_px > 0 {
+                    (def.min_range_px + 90).min(def.range_px - 16).max(220)
+                } else {
+                    ((def.range_px * 88) / 100).clamp(195, 260).min((def.range_px - 8).max(115))
+                };
+                let (dwx, dwy) = find_clear_target_pos(&sess.state, anchor_wx, anchor_wy, cor, r_dist, !is_arty);
+                let dt = match def.target_domain {
+                    TARGET_AIR => 4,
+                    TARGET_SEAD => 27,
+                    _ => if in_frame_tgt && def.faction != FACTION_FERRUM { 35 } else { UTYPE_BREACHER },
+                };
+                Some((dwx, dwy, dt))
+            } else {
+                None
+            };
 
             let base_zoom = (if is_inf { 4.10 } else if is_mech { 3.35 } else if is_air { 2.75 } else { 3.20 }) * scale_vs_512;
 
@@ -1915,6 +1964,32 @@ fn main() {
                 let pid = probe.state.spawn_unit(0, uid as u8, cor.start_wx << FP_SHIFT, cor.start_wy << FP_SHIFT, 1);
                 let pi = pid.max(0) as usize;
                 probe.state.u_heading[pi] = init_heading;
+                probe.state.u_turret_heading[pi] = init_heading;
+
+                let (mut min_ix, mut max_ix, mut min_iy, mut max_iy) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+                let (mut sum_wx, mut sum_wy, mut cnt) = (0.0f32, 0.0f32, 0.0f32);
+                let mut pdummy: i16 = -1;
+                if let Some((dwx, dwy, dt)) = target_spec {
+                    let did = probe.state.spawn_unit(1, dt, dwx << FP_SHIFT, dwy << FP_SHIFT, 1);
+                    if did >= 0 {
+                        let di = did as usize;
+                        probe.state.u_ammo[di] = 0;
+                        probe.state.u_hp[di] = 9999;
+                        probe.state.u_max_hp[di] = 9999;
+                        probe.state.u_spotted[di] = 3;
+                        probe.state.u_noise_timer[di] = 30;
+                        probe.state.u_heading[di] = opp_heading;
+                        probe.state.u_turret_heading[di] = opp_heading;
+                        pdummy = did;
+                        if in_frame_tgt {
+                            let dix = (dwx - dwy) as f32;
+                            let diy = ((dwx + dwy) as f32) * 0.5;
+                            min_ix = min_ix.min(dix); max_ix = max_ix.max(dix);
+                            min_iy = min_iy.min(diy); max_iy = max_iy.max(diy);
+                            sum_wx += (dwx as f32) * 24.0; sum_wy += (dwy as f32) * 24.0; cnt += 24.0;
+                        }
+                    }
+                }
                 if is_air {
                     probe.enqueue_command(Command::move_units(
                         0, vec![pid.max(0) as u16],
@@ -1924,9 +1999,6 @@ fn main() {
                 } else {
                     probe.enqueue_command(Command::move_units(0, vec![pid.max(0) as u16], cor.mid_wx << FP_SHIFT, cor.mid_wy << FP_SHIFT, 0));
                 }
-                let (mut min_ix, mut max_ix, mut min_iy, mut max_iy) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
-                let (mut sum_wx, mut sum_wy, mut cnt) = (0.0f32, 0.0f32, 0.0f32);
-                let mut pdummy: i16 = -1;
                 for t in 0..92 {
                     if is_air && t == 32 {
                         probe.enqueue_command(Command::move_units(
@@ -1941,40 +2013,30 @@ fn main() {
                             (cor.start_wy + cor.dir_y * 84) << FP_SHIFT, 0,
                         ));
                     }
-                    if t == 34 && can_fire && pdummy < 0 {
-                        let hwx = probe.state.u_x[pi] >> FP_SHIFT;
-                        let hwy = probe.state.u_y[pi] >> FP_SHIFT;
-                        let is_arty = (def.traits & TRAIT_INDIRECT_ARTY) != 0 || def.min_range_px > 0;
-                        let r_dist = if def.min_range_px > 0 {
-                            (def.min_range_px + 90).min(def.range_px - 16).max(220)
-                        } else {
-                            ((def.range_px * 88) / 100).clamp(195, 260).min((def.range_px - 8).max(115))
-                        };
-                        let (dwx, dwy) = find_clear_target_pos(&probe.state, hwx, hwy, cor, r_dist, !is_arty);
-                        let dt = match def.target_domain { TARGET_AIR => 4, TARGET_SEAD => 27, _ => UTYPE_BREACHER };
-                        let did = probe.state.spawn_unit(1, dt, dwx << FP_SHIFT, dwy << FP_SHIFT, 1);
-                        if did >= 0 {
-                            probe.state.u_ammo[did as usize] = 0;
-                            probe.state.u_hp[did as usize] = 9999;
-                            probe.state.u_max_hp[did as usize] = 9999;
-                            pdummy = did;
+                    if t == 24 && pdummy >= 0 {
+                        if let Some((dwx, dwy, _)) = target_spec {
                             if is_arty {
                                 probe.enqueue_command(Command::fire_pos(0, vec![pid.max(0) as u16], dwx << FP_SHIFT, dwy << FP_SHIFT, false));
                             } else {
-                                probe.enqueue_command(Command::attack_unit(0, vec![pid.max(0) as u16], did));
+                                probe.enqueue_command(Command::attack_unit(0, vec![pid.max(0) as u16], pdummy));
                             }
                         }
                     }
-                    if t == 64 {
-                        if pdummy >= 0 { probe.state.u_active[pdummy as usize] = 0; pdummy = -1; }
-                        if !is_air {
-                            probe.enqueue_command(Command::move_units(0, vec![pid.max(0) as u16], cor.end_wx << FP_SHIFT, cor.end_wy << FP_SHIFT, 0));
-                        }
-                    }
-                    if !can_fire && !is_air && t == 38 {
+                    if !is_air && t == 64 {
                         probe.enqueue_command(Command::move_units(0, vec![pid.max(0) as u16], cor.end_wx << FP_SHIFT, cor.end_wy << FP_SHIFT, 0));
                     }
+                    if pdummy >= 0 {
+                        let di = pdummy as usize;
+                        probe.state.u_spotted[di] = 3;
+                        probe.state.u_noise_timer[di] = 30;
+                    }
                     probe.step_live();
+                    if pdummy >= 0 {
+                        let di = pdummy as usize;
+                        probe.state.u_ammo[di] = 0;
+                        probe.state.u_hp[di] = 9999;
+                        probe.state.u_spotted[di] = 3;
+                    }
                     let wx = (probe.state.u_x[pi] as f32) / ((1 << FP_SHIFT) as f32);
                     let wy = (probe.state.u_y[pi] as f32) / ((1 << FP_SHIFT) as f32);
                     let ix = wx - wy;
@@ -1985,12 +2047,28 @@ fn main() {
                 }
                 let span_x = (max_ix - min_ix).max(1.0);
                 let span_y = (max_iy - min_iy).max(1.0);
-                let max_allowed = (SIZE as f32) * 0.56;
-                let min_z = (if is_air { 1.85 } else if can_fire && def.range_px < 175 { 3.25 } else { 2.35 }) * scale_vs_512;
+                let max_allowed = (SIZE as f32) * if in_frame_tgt { 0.64 } else { 0.56 };
+                let min_z = (if in_frame_tgt { 2.25 } else if is_air { 1.85 } else if can_fire && def.range_px < 175 { 3.25 } else { 2.35 }) * scale_vs_512;
                 let fit_z = (max_allowed / span_x).min(max_allowed / span_y).min(base_zoom).max(min_z);
                 let cwy = (sum_wy / cnt) - if is_air { 10.0 } else { 0.0 };
                 ((sum_wx / cnt).round() as i32, cwy.round() as i32, fit_z)
             };
+
+            let mut dummy_id: i16 = -1;
+            if let Some((dwx, dwy, dt)) = target_spec {
+                let did = sess.state.spawn_unit(1, dt, dwx << FP_SHIFT, dwy << FP_SHIFT, 1);
+                if did >= 0 {
+                    let di = did as usize;
+                    sess.state.u_ammo[di] = 0;
+                    sess.state.u_hp[di] = 9999;
+                    sess.state.u_max_hp[di] = 9999;
+                    sess.state.u_spotted[di] = 3;
+                    sess.state.u_noise_timer[di] = 30;
+                    sess.state.u_heading[di] = opp_heading;
+                    sess.state.u_turret_heading[di] = opp_heading;
+                    dummy_id = did;
+                }
+            }
 
             if is_air {
                 sess.enqueue_command(Command::move_units(
@@ -2007,7 +2085,7 @@ fn main() {
 
             let mut sim_ticks_done: i32 = 0;
             let mut fx_steps_done: i32 = 0;
-            let mut dummy_id: i16 = -1;
+            let mut engage_issued = false;
             let mut phase3_issued = false;
 
             for f in 0..total_frames_per_unit {
@@ -2030,47 +2108,22 @@ fn main() {
                         ));
                     }
 
-                    if sim_ticks_done == 34 && can_fire && dummy_id < 0 {
-                        let hwx = sess.state.u_x[hi] >> FP_SHIFT;
-                        let hwy = sess.state.u_y[hi] >> FP_SHIFT;
-                        let is_arty = (def.traits & TRAIT_INDIRECT_ARTY) != 0 || def.min_range_px > 0;
-                        let r_dist = if def.min_range_px > 0 {
-                            (def.min_range_px + 90).min(def.range_px - 16).max(220)
-                        } else {
-                            ((def.range_px * 88) / 100).clamp(195, 260).min((def.range_px - 8).max(115))
-                        };
-                        let (dwx, dwy) = find_clear_target_pos(&sess.state, hwx, hwy, cor, r_dist, !is_arty);
-                        let dt = match def.target_domain { TARGET_AIR => 4, TARGET_SEAD => 27, _ => UTYPE_BREACHER };
-                        let did = sess.state.spawn_unit(1, dt, dwx << FP_SHIFT, dwy << FP_SHIFT, 1);
-                        if did >= 0 {
-                            let di = did as usize;
-                            sess.state.u_ammo[di] = 0;
-                            sess.state.u_hp[di] = 9999;
-                            sess.state.u_max_hp[di] = 9999;
-                            sess.state.u_spotted[di] = 3;
-                            sess.state.u_heading[di] = init_heading;
-                            dummy_id = did;
+                    if sim_ticks_done == 24 && !engage_issued && dummy_id >= 0 {
+                        engage_issued = true;
+                        if let Some((dwx, dwy, _)) = target_spec {
                             if is_arty {
                                 sess.enqueue_command(Command::fire_pos(0, vec![hero_id as u16], dwx << FP_SHIFT, dwy << FP_SHIFT, false));
                             } else {
-                                sess.enqueue_command(Command::attack_unit(0, vec![hero_id as u16], did));
+                                sess.enqueue_command(Command::attack_unit(0, vec![hero_id as u16], dummy_id));
                             }
                         }
                     }
 
                     if sim_ticks_done == 64 && !phase3_issued {
                         phase3_issued = true;
-                        if dummy_id >= 0 {
-                            sess.state.u_active[dummy_id as usize] = 0;
-                            dummy_id = -1;
-                        }
                         if !is_air {
                             sess.enqueue_command(Command::move_units(0, vec![hero_id as u16], cor.end_wx << FP_SHIFT, cor.end_wy << FP_SHIFT, 0));
                         }
-                    }
-                    if !can_fire && !is_air && sim_ticks_done == 38 && !phase3_issued {
-                        phase3_issued = true;
-                        sess.enqueue_command(Command::move_units(0, vec![hero_id as u16], cor.end_wx << FP_SHIFT, cor.end_wy << FP_SHIFT, 0));
                     }
 
                     if dummy_id >= 0 {
@@ -2092,15 +2145,10 @@ fn main() {
                         }
                     }
 
-                    if has_turret && dummy_id < 0 {
+                    if has_turret && (!can_fire || (!engage_issued && sim_ticks_done < 24)) {
                         let base = sess.state.u_heading[hi] as f32;
-                        let sweep = if sim_ticks_done < 34 {
-                            let u = (sim_ticks_done as f32) / 34.0;
-                            (u * std::f32::consts::TAU).sin() * 48.0
-                        } else {
-                            let u = ((sim_ticks_done - 64).max(0) as f32) / 28.0;
-                            (u * std::f32::consts::PI).sin() * 44.0
-                        };
+                        let u = (sim_ticks_done as f32) / 34.0;
+                        let sweep = (u * std::f32::consts::TAU).sin() * 48.0;
                         sess.state.u_turret_heading[hi] = ((base + sweep).round() as i32 & 255) as i16;
                     }
 
@@ -2135,10 +2183,10 @@ fn main() {
 
                 let phase_tag = if is_air {
                     "FLIGHT PASS"
-                } else if dummy_id >= 0 {
-                    "LIVE ENGAGEMENT"
-                } else if sim_ticks_done >= 64 {
+                } else if phase3_issued {
                     "FLANK MANEUVER"
+                } else if engage_issued {
+                    "LIVE ENGAGEMENT"
                 } else {
                     "ADVANCE MARCH"
                 };
@@ -2146,9 +2194,9 @@ fn main() {
                     &mut crop_fb, SIZE, SIZE, def, fac, st, phase_tag, ord + 1, unit_ids.len(),
                 );
 
-                // Smooth fade-in on very first unit of the reel!
-                let bright = if ord == 0 && f < 10 {
-                    (f as f32 + 1.0) / 10.0
+                // Smooth fade-in on very first unit right after the intro faction card!
+                let bright = if ord == 0 && f < 8 {
+                    (f as f32 + 1.0) / 8.0
                 } else {
                     1.0
                 };
@@ -2170,7 +2218,7 @@ fn main() {
             }
         }
 
-        // === CLEAN FADE TO PURE BLACK -> FACTION EMBLEM END TITLE CARD -> FADE TO BLACK ===
+        // === CLEAN FADE TO PURE BLACK -> FACTION ROSTER CARD -> NEON ORDER GRAND END CARD ===
         // 1. Fade last battlefield frame cleanly to pure #000000 (15 frames = 0.60s)
         for k in 0..15 {
             let b = 1.0 - ((k as f32 + 1.0) / 15.0);
@@ -2179,21 +2227,20 @@ fn main() {
             audio_out.extend_from_slice(&frame_audio);
         }
         // 2. Clean black pause beat (5 frames = 0.20s — zero battlefield behind title card!)
-        let black_fb = vec![0u32; SIZE * SIZE];
         for _ in 0..5 {
             pipe.push_fb(&black_fb, 0.0);
             mixer.render_interleaved(&mut frame_audio, 2);
             audio_out.extend_from_slice(&frame_audio);
         }
-        // 3. Fade in pure-obsidian Faction Emblem End Title Card (16f) -> Hold (75f) -> Fade out (22f) = 4.52s
-        let title_total = 16 + 75 + 22;
+        // 3. Pure obsidian NEON ORDER Grand End Title Card (140 frames = 5.60s: 12f fade in, 108f = 4.32s solid hold, 20f fade out!)
+        let title_total = 12 + 108 + 20;
         for k in 0..title_total {
-            let phase = (k as f32) * 0.085;
-            let card_fb = render_faction_title_card(fac, unit_ids.len(), emblem.as_ref(), phase);
-            let bright = if k < 16 {
-                (k as f32 + 1.0) / 16.0
-            } else if k >= 16 + 75 {
-                1.0 - ((k - (16 + 75)) as f32 + 1.0) / 22.0
+            let phase = (k as f32) * 0.08;
+            let card_fb = render_grand_end_title_screen(&emblems_all, phase);
+            let bright = if k < 12 {
+                (k as f32 + 1.0) / 12.0
+            } else if k >= 12 + 108 {
+                1.0 - ((k - (12 + 108)) as f32 + 1.0) / 20.0
             } else {
                 1.0
             };
@@ -2227,9 +2274,9 @@ fn main() {
         let dur_sec = (total_stereo_frames as f64) / (SR as f64);
         let fade_out_start = (dur_sec - 2.6).max(0.5);
         let af = format!(
-            "[1:a]volume=0.56,afade=t=in:st=0:d=0.8,afade=t=out:st={fade_out_start:.3}:d=2.5[mus];\
-             [2:a]volume=0.96[sfx];\
-             [mus][sfx]amix=inputs=2:duration=shortest:normalize=0,alimiter=limit=0.95:attack=4:release=60[aout]"
+            "[1:a]volume=0.72,afade=t=in:st=0:d=0.8,afade=t=out:st={fade_out_start:.3}:d=2.5[mus];\
+             [2:a]volume=1.35[sfx];\
+             [mus][sfx]amix=inputs=2:duration=shortest:normalize=0,alimiter=limit=0.86:attack=3:release=50[aout]"
         );
         let st_mux = ProcCommand::new("ffmpeg")
             .args([
