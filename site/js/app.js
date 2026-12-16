@@ -410,7 +410,7 @@
   const inspCloseBtn = $('#insp-close-btn');
 
   function unitClipUrl(uid) {
-    return `assets/unit_clips/u${String(uid).padStart(3, '0')}.mp4?v=sfx2`;
+    return `assets/unit_clips/u${String(uid).padStart(3, '0')}.mp4?v=fof3`;
   }
 
   function stopInspectorVideo() {
@@ -734,28 +734,28 @@
   // ---- Multi-Reel Unit Showreel Switcher (30s / AEGIS 46 / FERRUM 46 / CHIMERA 45 / Play All 137) ----
   const REELS = {
     showreel: {
-      src: 'assets/video/neon_order_30s_showreel.mp4?v=sfx2',
+      src: 'assets/video/neon_order_30s_showreel.mp4?v=fof3',
       dl: 'NEON_ORDER_30s_3D_Unit_Showreel.mp4',
       eyebrow: '3D SPRITES + STUDIO WEAPON AUDIO // 30S REEL',
       title: 'ALL 137 UNITS REBUILT IN 3D',
       btn: 'DOWNLOAD 30S REEL',
     },
     aegis: {
-      src: 'assets/video/neon_order_aegis_46_units.mp4?v=sfx2',
+      src: 'assets/video/neon_order_aegis_46_units.mp4?v=fof3',
       dl: 'NEON_ORDER_AEGIS_46_Units.mp4',
       eyebrow: 'COMPLETE FACTION SHOWCASE // 46 UNITS · 3:41 · ASHES OF SECTOR 07',
       title: 'AEGIS // PAX-0 FULL ROSTER',
       btn: 'DOWNLOAD AEGIS REEL',
     },
     ferrum: {
-      src: 'assets/video/neon_order_ferrum_46_units.mp4?v=sfx2',
+      src: 'assets/video/neon_order_ferrum_46_units.mp4?v=fof3',
       dl: 'NEON_ORDER_FERRUM_46_Units.mp4',
       eyebrow: 'COMPLETE FACTION SHOWCASE // 46 UNITS · 3:41 · RUST & JET WASH',
       title: 'FERRUM-9 // FOUNDRY FULL ROSTER',
       btn: 'DOWNLOAD FERRUM REEL',
     },
     chimera: {
-      src: 'assets/video/neon_order_chimera_45_units.mp4?v=sfx2',
+      src: 'assets/video/neon_order_chimera_45_units.mp4?v=fof3',
       dl: 'NEON_ORDER_CHIMERA_45_Units.mp4',
       eyebrow: 'COMPLETE FACTION SHOWCASE // 45 UNITS · 3:36 · DARK TIMBER',
       title: 'CHIMERA // VELVET NULL FULL ROSTER',
@@ -822,6 +822,56 @@
       const p = reelVideo.play();
       if (p && typeof p.catch === 'function') p.catch(() => {});
     }
+  });
+
+  // ---- Dual Trailer Cut Switcher (45s Battle Promo / 1:17 Full Showcase Trailer) ----
+  const TRAILERS = {
+    battle45: {
+      src: 'assets/video/neon_order_45s_battle_promo.mp4?v=fof3',
+      poster: 'assets/video/battle_promo_45s_poster.jpg?v=fof3',
+      dl: 'NEON_ORDER_45s_Battle_Promo_1080p60.mp4',
+      spec: 'CLOSE-UP SKIRMISH CUT · 0:45 · IRON BREACH OST',
+      aria: 'NEON ORDER 45-Second Battle Promo',
+    },
+    full77: {
+      src: 'assets/video/neon_order_trailer.mp4?v=fof3',
+      poster: 'assets/video/trailer_poster.jpg?v=fof3',
+      dl: 'NEON_ORDER_Showcase_Trailer_1080p60.mp4',
+      spec: 'OFFICIAL SHOWCASE TRAILER · 1:17 · 3 FACTIONS · 3 MAPS',
+      aria: 'NEON ORDER Official 1080p60 Showcase Trailer',
+    },
+  };
+  const trailerVideo = $('#showcase-video');
+  const trailerSpec = $('#trailer-spec-live');
+  const trailerDl = $('#trailer-dl-btn');
+  const trailerBtns = $$('[data-trailer]');
+
+  function selectTrailer(key, autoplay = true) {
+    if (!trailerVideo) return;
+    const t = TRAILERS[key] || TRAILERS.battle45;
+    trailerBtns.forEach(b => {
+      const act = b.dataset.trailer === key;
+      b.classList.toggle('active', act);
+      b.setAttribute('aria-selected', String(act));
+    });
+    if (trailerSpec) {
+      trailerSpec.innerHTML = `<span class="pulse-dot" aria-hidden="true"></span>${t.spec}`;
+    }
+    if (trailerDl) {
+      trailerDl.href = t.src;
+      trailerDl.download = t.dl;
+    }
+    trailerVideo.poster = t.poster;
+    trailerVideo.setAttribute('aria-label', t.aria);
+    trailerVideo.src = t.src;
+    trailerVideo.currentTime = 0;
+    if (autoplay) {
+      const p = trailerVideo.play();
+      if (p && typeof p.catch === 'function') p.catch(() => {});
+    }
+  }
+  trailerBtns.forEach(b => {
+    b.addEventListener('click', () => selectTrailer(b.dataset.trailer, true));
   });
 
   // ---- Copy-to-Clipboard Build Terminal ----

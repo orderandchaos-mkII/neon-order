@@ -319,14 +319,15 @@
             controls
             playsinline
             preload="none"
-            poster="assets/video/showreel_30s_poster.jpg"
+            poster="assets/video/showreel_30s_poster.jpg?v=fof3"
           >
-            <source src="assets/video/neon_order_30s_showreel.mp4?v=sfx2" type="video/mp4">
+            <source src="assets/video/neon_order_30s_showreel.mp4?v=fof3" type="video/mp4">
           </video>
         </div>
         <div class="showreel-info">
           <div class="showreel-tab-row" role="tablist" aria-label="Select Unit Reel">
             <button type="button" class="deck-btn is-active" data-play-reel="showreel">30S REEL</button>
+            <button type="button" class="deck-btn" data-play-reel="battle45">45S PROMO</button>
             <button type="button" class="deck-btn" data-play-reel="aegis">AEGIS · 46</button>
             <button type="button" class="deck-btn" data-play-reel="ferrum">FERRUM · 46</button>
             <button type="button" class="deck-btn" data-play-reel="chimera">CHIMERA · 45</button>
@@ -352,7 +353,7 @@
             </button>
           </div>
           <div class="showreel-modal-actions">
-            <a href="assets/video/neon_order_30s_showreel.mp4?v=sfx2" id="play-showreel-dl" download="NEON_ORDER_30s_3D_Unit_Showreel.mp4" class="deck-btn deck-btn-primary">DOWNLOAD MP4</a>
+            <a href="assets/video/neon_order_30s_showreel.mp4?v=fof3" id="play-showreel-dl" download="NEON_ORDER_30s_3D_Unit_Showreel.mp4" class="deck-btn deck-btn-primary">DOWNLOAD MP4</a>
             <a href="index.html#arsenal" target="_blank" rel="noopener" class="deck-btn">ALL 137 UNIT CLIPS ↗</a>
           </div>
         </div>
@@ -430,10 +431,11 @@
     const playReelDl = $('play-showreel-dl');
     const playReelBtns = Array.from(document.querySelectorAll('[data-play-reel]'));
     const PLAY_REELS = {
-      showreel: { src: 'assets/video/neon_order_30s_showreel.mp4?v=sfx2', dl: 'NEON_ORDER_30s_3D_Unit_Showreel.mp4' },
-      aegis:    { src: 'assets/video/neon_order_aegis_46_units.mp4?v=sfx2', dl: 'NEON_ORDER_AEGIS_46_Units.mp4' },
-      ferrum:   { src: 'assets/video/neon_order_ferrum_46_units.mp4?v=sfx2', dl: 'NEON_ORDER_FERRUM_46_Units.mp4' },
-      chimera:  { src: 'assets/video/neon_order_chimera_45_units.mp4?v=sfx2', dl: 'NEON_ORDER_CHIMERA_45_Units.mp4' },
+      showreel: { src: 'assets/video/neon_order_30s_showreel.mp4?v=fof3', dl: 'NEON_ORDER_30s_3D_Unit_Showreel.mp4' },
+      battle45: { src: 'assets/video/neon_order_45s_battle_promo.mp4?v=fof3', dl: 'NEON_ORDER_45s_Battle_Promo_1080p60.mp4' },
+      aegis:    { src: 'assets/video/neon_order_aegis_46_units.mp4?v=fof3', dl: 'NEON_ORDER_AEGIS_46_Units.mp4' },
+      ferrum:   { src: 'assets/video/neon_order_ferrum_46_units.mp4?v=fof3', dl: 'NEON_ORDER_FERRUM_46_Units.mp4' },
+      chimera:  { src: 'assets/video/neon_order_chimera_45_units.mp4?v=fof3', dl: 'NEON_ORDER_CHIMERA_45_Units.mp4' },
     };
     const playAllSeq = ['aegis', 'ferrum', 'chimera'];
     let playReelAll = false;
@@ -820,7 +822,7 @@
           throw new Error('WebAssembly is not supported in this browser.');
         }
 
-        const wasmUrl = new URL('./wasm/neon_order_bg.wasm', import.meta.url).href;
+        const wasmUrl = new URL('./wasm/neon_order_bg.wasm?v=a5a2fa0', import.meta.url).href;
         const packUrl = new URL('./wasm/unit_pack_3d.no3d', import.meta.url).href;
         const [wasmBytes, packBytes] = await fetchPairWithProgress(wasmUrl, packUrl);
 

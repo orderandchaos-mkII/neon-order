@@ -49,10 +49,10 @@
       "@type": "VideoObject",
       "name": "NEON ORDER — Official Gameplay Trailer",
       "description": "AEGIS, FERRUM-9, and CHIMERA clash across Fulda Sprawl, Black Forest, and Blackout Airfield in Sector 07.",
-      "thumbnailUrl": "https://orderandchaos-mkii.github.io/neon-order/assets/video/trailer_poster.jpg",
-      "contentUrl": "https://orderandchaos-mkii.github.io/neon-order/assets/video/neon_order_trailer.mp4",
-      "duration": "PT77S",
-      "uploadDate": "2026-12-14"
+      "thumbnailUrl": "https://orderandchaos-mkii.github.io/neon-order/assets/video/battle_promo_45s_poster.jpg",
+      "contentUrl": "https://orderandchaos-mkii.github.io/neon-order/assets/video/neon_order_45s_battle_promo.mp4",
+      "duration": "PT45S",
+      "uploadDate": "2026-12-16"
     }
   }
   </script>
@@ -140,8 +140,8 @@
             <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6,4 20,12 6,20"/></svg>
             PLAY IN BROWSER
           </a>
+          <a href="#trailer" class="btn btn-ghost">45S BATTLE PROMO</a>
           <a href="#unit-showreel" class="btn btn-ghost">30S UNIT REEL</a>
-          <a href="#trailer" class="btn btn-ghost">WATCH TRAILER</a>
           <a href="#deploy" class="btn btn-ghost">DESKTOP EDITION</a>
           <a href="guide.html" class="btn btn-ghost">FIELD MANUAL</a>
         </div>
@@ -394,12 +394,12 @@
               controls
               playsinline
               preload="metadata"
-              poster="assets/video/showreel_30s_poster.jpg"
+              poster="assets/video/showreel_30s_poster.jpg?v=fof3"
               aria-label="NEON ORDER 30-Second 3-Faction 3D Unit Showreel"
             >
-              <source src="assets/video/neon_order_30s_showreel.mp4?v=sfx2" type="video/mp4">
+              <source src="assets/video/neon_order_30s_showreel.mp4?v=fof3" type="video/mp4">
               Your browser does not support HTML5 MP4 video.
-              <a href="assets/video/neon_order_30s_showreel.mp4?v=sfx2">Download the 30-second 3D Unit Showreel (MP4)</a>.
+              <a href="assets/video/neon_order_30s_showreel.mp4?v=fof3">Download the 30-second 3D Unit Showreel (MP4)</a>.
             </video>
           </div>
           <div class="showreel-copy">
@@ -433,7 +433,7 @@
             </div>
             <div class="trailer-actions">
               <a href="play.html" class="btn btn-primary btn-sm">▶ TEST IN BROWSER</a>
-              <a href="assets/video/neon_order_30s_showreel.mp4?v=sfx2" id="showreel-dl-btn" download="NEON_ORDER_30s_3D_Unit_Showreel.mp4" class="btn btn-ghost btn-sm">DOWNLOAD REEL</a>
+              <a href="assets/video/neon_order_30s_showreel.mp4?v=fof3" id="showreel-dl-btn" download="NEON_ORDER_30s_3D_Unit_Showreel.mp4" class="btn btn-ghost btn-sm">DOWNLOAD REEL</a>
             </div>
           </div>
         </div>
@@ -784,24 +784,25 @@
             controls
             playsinline
             preload="metadata"
-            poster="assets/video/trailer_poster.jpg"
-            aria-label="NEON ORDER Official 1080p60 Showcase Trailer"
+            poster="assets/video/battle_promo_45s_poster.jpg?v=fof3"
+            aria-label="NEON ORDER 45-Second Battle Promo"
           >
-            <source src="assets/video/neon_order_trailer.mp4" type="video/mp4">
+            <source src="assets/video/neon_order_45s_battle_promo.mp4?v=fof3" type="video/mp4">
             Your browser does not support HTML5 MP4 video.
-            <a href="assets/video/neon_order_trailer.mp4">Download the 1080p60 showcase trailer (MP4)</a>.
+            <a href="assets/video/neon_order_45s_battle_promo.mp4?v=fof3">Download the 45-second battle promo (MP4)</a>.
           </video>
         </div>
         <div class="trailer-meta-bar">
           <div class="trailer-specs">
-            <span class="trailer-spec-live"><span class="pulse-dot" aria-hidden="true"></span>GAMEPLAY TRAILER · 1:17</span>
-            <span>3 FACTIONS</span>
-            <span>3 BATTLEFIELDS</span>
-            <span>137 UNITS</span>
+            <div class="showreel-tabs" role="tablist" aria-label="Select Trailer Cut" style="margin:0">
+              <button type="button" class="showreel-tab active" data-trailer="battle45" role="tab" aria-selected="true">45S BATTLE PROMO</button>
+              <button type="button" class="showreel-tab" data-trailer="full77" role="tab" aria-selected="false">1:17 FULL TRAILER</button>
+            </div>
+            <span class="trailer-spec-live" id="trailer-spec-live"><span class="pulse-dot" aria-hidden="true"></span>CLOSE-UP SKIRMISH CUT · 0:45 · IRON BREACH OST</span>
           </div>
           <div class="trailer-actions">
             <a href="play.html" class="btn btn-primary btn-sm">▶ PLAY LIVE</a>
-            <a href="assets/video/neon_order_trailer.mp4" download="NEON_ORDER_Showcase_Trailer_1080p60.mp4" class="btn btn-ghost btn-sm">DOWNLOAD MP4</a>
+            <a href="assets/video/neon_order_45s_battle_promo.mp4?v=fof3" id="trailer-dl-btn" download="NEON_ORDER_45s_Battle_Promo_1080p60.mp4" class="btn btn-ghost btn-sm">DOWNLOAD MP4</a>
           </div>
         </div>
       </div>

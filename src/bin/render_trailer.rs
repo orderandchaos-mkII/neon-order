@@ -170,6 +170,358 @@ fn find_combat_centroid(sess: &GameSession, fallback: (i32, i32)) -> ((i32, i32)
     }
 }
 
+/// Check whether tile `(tx, ty)` is cleanly passable ground for spawning combat units.
+fn is_open_battle_tile(sess: &GameSession, tx: i32, ty: i32) -> bool {
+    if tx < 18 || ty < 18 || tx >= MAP_W as i32 - 18 || ty >= MAP_H as i32 - 18 {
+        return false;
+    }
+    let idx = (ty as usize) * MAP_W + (tx as usize);
+    if sess.state.tile_bldg[idx] != u16::MAX {
+        return false;
+    }
+    matches!(
+        sess.state.tile_type[idx],
+        TERRAIN_ROAD | TERRAIN_OPEN | TERRAIN_TARMAC | TERRAIN_INDUSTRIAL | TERRAIN_RUIN
+    )
+}
+
+/// Find a wide, scenic open battle pocket bordered by signature map landmarks
+/// (Fulda ruined avenues, Black Forest pine clearings, Blackout Airfield tarmac & hangars).
+fn find_scenic_battle_arena(
+    sess: &GameSession,
+    prefer_road: bool,
+    prefer_tarmac: bool,
+    prefer_forest: bool,
+    avoid_centers: &[(i32, i32)],
+) -> (i32, i32) {
+    let mut best_score = i32::MIN;
+    let mut best_tile = (MAP_W as i32 / 2, MAP_H as i32 / 2);
+
+    for ty in (28..(MAP_H as i32 - 28)).step_by(4) {
+        for tx in (28..(MAP_W as i32 - 28)).step_by(4) {
+            if avoid_centers
+                .iter()
+                .any(|&(ax, ay)| (tx - ax).abs() + (ty - ay).abs() < 34)
+            {
+                continue;
+            }
+            // Inner clash zone along screen-horizontal axis (dx = s + l, dy = -s + l) must be open
+            let mut open_inner = 0i32;
+            let mut total_inner = 0i32;
+            let mut lane_bonus = 0i32;
+            for s in -8i32..=8 {
+                for l in -5i32..=5 {
+                    let cx = tx + s + l;
+                    let cy = ty - s + l;
+                    total_inner += 1;
+                    if is_open_battle_tile(sess, cx, cy) {
+                        open_inner += 1;
+                        let tt = sess.state.tile_type[(cy as usize) * MAP_W + (cx as usize)];
+                        if prefer_road && tt == TERRAIN_ROAD { lane_bonus += 5; }
+                        if prefer_tarmac && tt == TERRAIN_TARMAC { lane_bonus += 6; }
+                        if prefer_road && tt == TERRAIN_INDUSTRIAL { lane_bonus += 2; }
+                    }
+                }
+            }
+            // Require >= 92% open core arena so armies advance cleanly with clear LOS!
+            if open_inner * 100 < total_inner * 92 {
+                continue;
+            }
+            // Score iconic scenery framing the top/sides of the isometric view (avoid foreground trees blocking center!)
+            let mut scenery = 0i32;
+            for s in -13i32..=13 {
+                for l in -10i32..=10 {
+                    if s.abs() <= 7 && l.abs() <= 4 {
+                        continue;
+                    }
+                    let cx = tx + s + l;
+                    let cy = ty - s + l;
+                    if cx < 6 || cy < 6 || cx >= MAP_W as i32 - 6 || cy >= MAP_H as i32 - 6 {
+                        continue;
+                    }
+                    let idx = (cy as usize) * MAP_W + (cx as usize);
+                    let tt = sess.state.tile_type[idx];
+                    if sess.state.tile_bldg[idx] != u16::MAX || tt == TERRAIN_BUILDING {
+                        scenery += if prefer_forest { 4 } else { 14 };
+                    } else if tt == TERRAIN_DENSE_COVER {
+                        if prefer_forest {
+                            // Prefer trees framing the background (l < 0) & flanks, lightly penalize foreground occlusion
+                            scenery += if l < -2 { 16 } else if l <= 3 { 8 } else { -4 };
+                        } else {
+                            scenery += 2;
+                        }
+                    }
+                }
+            }
+            let total = lane_bonus + scenery;
+            if total > best_score {
+                best_score = total;
+                best_tile = (tx, ty);
+            }
+        }
+    }
+
+    (best_tile.0 * TILE_PX + TILE_PX / 2, best_tile.1 * TILE_PX + TILE_PX / 2)
+}
+
+fn snap_to_open_world_pos(sess: &GameSession, wx: i32, wy: i32, is_air: bool) -> (i32, i32) {
+    if is_air {
+        return (
+            wx.clamp(20 * TILE_PX, (MAP_W as i32 - 20) * TILE_PX),
+            wy.clamp(20 * TILE_PX, (MAP_H as i32 - 20) * TILE_PX),
+        );
+    }
+    let btx = (wx / TILE_PX).clamp(18, MAP_W as i32 - 19);
+    let bty = (wy / TILE_PX).clamp(18, MAP_H as i32 - 19);
+    if is_open_battle_tile(sess, btx, bty) {
+        return (wx, wy);
+    }
+    for r in 1..=8i32 {
+        for dy in -r..=r {
+            for dx in -r..=r {
+                if dx.abs() != r && dy.abs() != r {
+                    continue;
+                }
+                let tx = btx + dx;
+                let ty = bty + dy;
+                if is_open_battle_tile(sess, tx, ty) {
+                    return (tx * TILE_PX + TILE_PX / 2, ty * TILE_PX + TILE_PX / 2);
+                }
+            }
+        }
+    }
+    (wx, wy)
+}
+
+/// Record a staged, 100%-live-sim clean-viewport 1080p60 battle skirmish clip that
+/// smoothly zooms IN (`z_start -> z_end`, up to 2.45x!) directly into a dense
+/// combined-arms firefight arranged horizontally across the 16:9 widescreen frame.
+#[allow(clippy::too_many_arguments)]
+fn record_staged_zoom_skirmish(
+    renderer: &mut PixelRenderer,
+    disp: &DisplaySettings,
+    mp4_path: &str,
+    wav_path: &str,
+    map_id: i32,
+    seed: u32,
+    arena_world: (i32, i32),
+    blue_wave1: &[(u8, i32, i32)], // (unit_type, horiz_iso_offset, vert_iso_offset)
+    red_wave1: &[(u8, i32, i32)],
+    blue_wave2: &[(u8, i32, i32)],
+    red_wave2: &[(u8, i32, i32)],
+    warmup_ticks: i32,
+    total_frames: usize,
+    z_start: f32,
+    z_end: f32,
+    rain_on: bool,
+) {
+    println!(
+        "==> Rendering close-up zoomed skirmish {mp4_path} ({total_frames}f @ 1080p60, z={z_start:.2}x->{z_end:.2}x, arena=({},{}))...",
+        arena_world.0, arena_world.1
+    );
+    renderer.clear_cosmetics();
+    renderer.set_clean_viewport(true);
+    renderer.zone_fill_on = false;
+    renderer.show_launch_menu = false;
+    renderer.show_armory = false;
+    renderer.show_video_menu = false;
+    renderer.show_keys_overlay = false;
+    renderer.show_objectives = false;
+    renderer.fog_of_war = false;
+    renderer.rain_fx = rain_on;
+    renderer.active_deck_tab = TAB_INF;
+
+    let mut sess = GameSession::new_on_map(seed, 0, map_id);
+    sess.state.blue_ai = 0;
+    sess.sim.enable_red_ai = false;
+    sess.enqueue_command(Command::launch_battle());
+    sess.step_live();
+    for i in 0..MAX_UNITS {
+        sess.state.u_active[i] = 0;
+    }
+
+    // Convert screen-aligned (horiz_s, vert_l) world offsets:
+    //   wx = arena_x + horiz_s + vert_l
+    //   wy = arena_y - horiz_s + vert_l
+    // -> iso_dx = 2 * horiz_s (pure left/right across 16:9 frame!), iso_dy = vert_l (pure up/down!)
+    let spawn_group = |sess: &mut GameSession,
+                       team: u8,
+                       specs: &[(u8, i32, i32)],
+                       base_heading: i16,
+                       dest_horiz: i32| {
+        let mut ids: Vec<u16> = Vec::new();
+        for (idx, &(ut, hs, vl)) in specs.iter().enumerate() {
+            let def = &UNIT_DEFS[ut as usize];
+            let is_air = def.is_air;
+            let raw_wx = arena_world.0 + hs + vl;
+            let raw_wy = arena_world.1 - hs + vl;
+            let (wx, wy) = snap_to_open_world_pos(sess, raw_wx, raw_wy, is_air);
+            let uid = sess.state.spawn_unit(team, ut, wx << FP_SHIFT, wy << FP_SHIFT, 2);
+            if uid >= 0 {
+                let ui = uid as usize;
+                // Natural angular variation (±18 deg) so hulls & turrets visibly turn to engage!
+                let jitter: i16 = ((idx as i16 * 13) % 25) - 12;
+                let h = (base_heading + jitter).rem_euclid(256);
+                sess.state.u_heading[ui] = h;
+                sess.state.u_turret_heading[ui] = (h + (jitter / 2)).rem_euclid(256);
+                sess.state.u_spotted[ui] = 3;
+                // Slight cinematic HP cushion (+35%) so armored duels rage through the whole zoom-in!
+                sess.state.u_hp[ui] = (sess.state.u_hp[ui] * 135) / 100;
+                sess.state.u_max_hp[ui] = (sess.state.u_max_hp[ui] * 135) / 100;
+                ids.push(uid as u16);
+                // Attack-move each unit cleanly toward its opposing lane
+                let dst_wx = arena_world.0 + dest_horiz + (vl * 3) / 4;
+                let dst_wy = arena_world.1 - dest_horiz + (vl * 3) / 4;
+                let (dwx, dwy) = snap_to_open_world_pos(sess, dst_wx, dst_wy, is_air);
+                sess.enqueue_command(Command::move_units(
+                    team,
+                    vec![uid as u16],
+                    dwx << FP_SHIFT,
+                    dwy << FP_SHIFT,
+                    1, // STATE_ATTACK_MOVE
+                ));
+            }
+        }
+        ids
+    };
+
+    // Blue enters screen-left (facing NE = heading 224), Red enters screen-right (facing SW = heading 96)
+    let _ = spawn_group(&mut sess, 0, blue_wave1, 224, 55);
+    let _ = spawn_group(&mut sess, 1, red_wave1, 96, -55);
+
+    // Short warmup so units are already turning turrets, stepping forward & exchanging opening salvos on frame 0!
+    for _ in 0..warmup_ticks {
+        for i in 0..MAX_UNITS {
+            if sess.state.u_active[i] != 0 {
+                sess.state.u_spotted[i] = 3;
+            }
+        }
+        sess.step_live();
+        renderer.ingest_events(&sess.sim, &sess.state);
+        renderer.step_fx();
+    }
+
+    let mut audio = SoundEngine::new(false);
+    audio.set_music_enabled(false);
+    let mut mixer = audio.create_offline_mixer(SR);
+    let mut audio_out = Vec::with_capacity(total_frames * SAMPLES_PER_FRAME * 2);
+    let mut frame_audio = vec![0.0f32; SAMPLES_PER_FRAME * 2];
+
+    let mut pipe = VideoPipe::open(mp4_path);
+    let empty_sel = BTreeSet::new();
+
+    let (init_ix, init_iy) = world_to_iso(arena_world.0, arena_world.1);
+    let mut cur_ix = init_ix as f32;
+    let mut cur_iy = init_iy as f32;
+    let mut tgt_ix = cur_ix;
+    let mut tgt_iy = cur_iy;
+    let wave2_frame = (total_frames * 36) / 100;
+    let mut wave2_spawned = false;
+
+    for f in 0..total_frames {
+        let sub = f % 3;
+        if sub == 0 {
+            if !wave2_spawned && f >= wave2_frame {
+                wave2_spawned = true;
+                let _ = spawn_group(&mut sess, 0, blue_wave2, 224, 35);
+                let _ = spawn_group(&mut sess, 1, red_wave2, 96, -35);
+            }
+            for i in 0..MAX_UNITS {
+                if sess.state.u_active[i] != 0 {
+                    sess.state.u_spotted[i] = 3;
+                }
+            }
+            sess.step_live();
+            renderer.ingest_events(&sess.sim, &sess.state);
+
+            // Track weighted center of active firing units & projectiles inside the arena!
+            if f % 9 == 0 {
+                let mut sx = 0i64;
+                let mut sy = 0i64;
+                let mut sw = 0i64;
+                for u in 0..MAX_UNITS {
+                    if sess.state.u_active[u] != 0 && sess.state.u_state[u] != STATE_EMBARKED {
+                        let ux = sess.state.u_x[u] >> FP_SHIFT;
+                        let uy = sess.state.u_y[u] >> FP_SHIFT;
+                        let dx = (ux - arena_world.0) as i64;
+                        let dy = (uy - arena_world.1) as i64;
+                        if dx * dx + dy * dy <= 320 * 320 {
+                            let w = if sess.state.u_noise_timer[u] > 0 { 5 } else { 2 };
+                            sx += (ux as i64) * w;
+                            sy += (uy as i64) * w;
+                            sw += w;
+                        }
+                    }
+                }
+                for p in 0..sess.state.p_active.len() {
+                    if sess.state.p_active[p] != 0 {
+                        let px = sess.state.p_x[p] >> FP_SHIFT;
+                        let py = sess.state.p_y[p] >> FP_SHIFT;
+                        let dx = (px - arena_world.0) as i64;
+                        let dy = (py - arena_world.1) as i64;
+                        if dx * dx + dy * dy <= 280 * 280 {
+                            sx += (px as i64) * 3;
+                            sy += (py as i64) * 3;
+                            sw += 3;
+                        }
+                    }
+                }
+                if sw >= 8 {
+                    let (nx, ny) = world_to_iso((sx / sw) as i32, (sy / sw) as i32);
+                    // Anchor target smoothly near arena center so the zoom-in stays rock-steady!
+                    tgt_ix = (init_ix as f32) * 0.35 + (nx as f32) * 0.65;
+                    tgt_iy = (init_iy as f32) * 0.35 + (ny as f32) * 0.65;
+                }
+            }
+
+            let r_ref = &*renderer;
+            let vw = r_ref.layout.view_w;
+            let vh = r_ref.layout.view_h;
+            let z = r_ref.zoom;
+            audio.ingest_sim_events(
+                &sess.sim,
+                &sess.state,
+                |wx, wy| r_ref.world_to_fb(wx, wy),
+                vw,
+                vh,
+                z,
+                false,
+            );
+        }
+        renderer.step_fx();
+        renderer.render_alpha = (sub as f32) / 3.0;
+
+        // Silky C2 smootherstep perceptual exponential zoom-IN + gentle float centroid tracking
+        let u = (f as f32) / ((total_frames.saturating_sub(1).max(1)) as f32);
+        let smooth_u = u * u * u * (u * (u * 6.0 - 15.0) + 10.0);
+        let z = (z_start * (z_end / z_start).powf(smooth_u)).clamp(MIN_ZOOM, MAX_ZOOM);
+
+        cur_ix += ((tgt_ix - cur_ix) * 0.020).clamp(-1.0, 1.0);
+        cur_iy += ((tgt_iy - cur_iy) * 0.020).clamp(-0.7, 0.7);
+
+        renderer.set_zoom_instant(z);
+        renderer.cam_x = cur_ix - (renderer.layout.view_w as f32) * 0.5 / z;
+        renderer.cam_y = cur_iy - (renderer.layout.view_h as f32) * 0.5 / z;
+        renderer.clamp_camera();
+
+        let hud = AudioHudState {
+            muted: false,
+            music_on: true,
+            active_voices: audio.active_voices(),
+        };
+        renderer.render(&sess, &empty_sel, false, 1.0, hud, disp);
+        pipe.push_fb(&renderer.fb);
+
+        mixer.render_interleaved(&mut frame_audio, 2);
+        audio_out.extend_from_slice(&frame_audio);
+    }
+
+    pipe.finish();
+    write_wav_stereo_16(wav_path, &audio_out, SR);
+    renderer.zone_fill_on = true;
+    renderer.set_clean_viewport(false);
+}
+
 /// Center camera at `focus` and offset cleanly so a constant exact-pixel glide of
 /// `screen_vx_px_per_frame` sweeps smoothly across `focus` without ever touching map clamp limits.
 fn setup_phase_locked_pan(
@@ -828,6 +1180,121 @@ fn main() {
             .cloned()
             .unwrap_or_else(|| regs[0].clone())
     };
+    if only_clip.as_deref().map_or(false, |s| s == "battle45" || s.starts_with("b45_")) {
+        let want45 = |name: &str| only_clip.as_deref() == Some("battle45") || only_clip.as_deref() == Some(name);
+        // Locate 6 distinct scenic battle arenas (3 Fulda, 2 Black Forest, 1 Airfield)
+        let (fulda_a, fulda_b, fulda_c) = {
+            let s = GameSession::new_on_map(0xB450_0001, 0, 0);
+            let a = find_scenic_battle_arena(&s, true, false, false, &[]);
+            let b = find_scenic_battle_arena(&s, true, false, false, &[(a.0 / TILE_PX, a.1 / TILE_PX)]);
+            let c = find_scenic_battle_arena(&s, true, false, false, &[(a.0 / TILE_PX, a.1 / TILE_PX), (b.0 / TILE_PX, b.1 / TILE_PX)]);
+            (a, b, c)
+        };
+        let (forest_a, forest_b) = {
+            let s = GameSession::new_on_map(0xB450_0002, 0, 1);
+            let a = find_scenic_battle_arena(&s, false, false, true, &[]);
+            let b = find_scenic_battle_arena(&s, false, false, true, &[(a.0 / TILE_PX, a.1 / TILE_PX)]);
+            (a, b)
+        };
+        let airfield_a = {
+            let s = GameSession::new_on_map(0xB450_0003, 0, 2);
+            find_scenic_battle_arena(&s, false, true, false, &[])
+        };
+
+        // Cut 1 (9.00s): Fulda Urban Armor & Mech Breach — AEGIS vs FERRUM-9 (zoom 1.15x -> 2.30x!)
+        if want45("b45_cut1") {
+            record_staged_zoom_skirmish(
+                &mut renderer, &disp,
+                &format!("{out_dir}/b45_cut1.mp4"), &format!("{out_dir}/b45_cut1.wav"),
+                0, 0xB450_1001, fulda_a,
+                // Blue AEGIS: Paladin Rail-Tanks, Bastion Mech, Vanguard Strider, Razorback IFV, Plasma/Peacekeepers + Valkyrie VTOL
+                &[(19, -110, -45), (19, -118, 42), (21, -88, 0), (7, -92, -88), (6, -96, 85), (97, -74, -28), (13, -76, 36), (29, -155, -70)],
+                // Red FERRUM-9: Goliath Quad-Mechs, Moloch ERA, Kiln Flame-Tank, Shredder Flak, Piston Exosuits & Thermobaric
+                &[(51, 108, -40), (51, 114, 44), (50, 92, 2), (52, 84, -82), (58, 122, 82), (40, 74, -22), (38, 76, 34), (49, 134, -12)],
+                // Wave 2 reinforcements entering mid-zoom
+                &[(101, -135, -18), (102, -132, 48), (15, -110, 14)],
+                &[(52, 132, 26), (116, 136, -34), (112, 112, -4)],
+                14, 540, 1.15, 2.30, true,
+            );
+        }
+        // Cut 2 (5.75s): Black Forest Mech & Rail-Hover Ambush — CHIMERA vs AEGIS (zoom 1.22x -> 2.38x!)
+        if want45("b45_cut2") {
+            record_staged_zoom_skirmish(
+                &mut renderer, &disp,
+                &format!("{out_dir}/b45_cut2.mp4"), &format!("{out_dir}/b45_cut2.wav"),
+                1, 0xB450_1002, forest_a,
+                // Blue CHIMERA: Gorgon Heavy-Mechs, Mantis-Prime, Hydra Rail-Hovers, Banshee Psy & Flechette-MG
+                &[(131, -102, -38), (131, -108, 40), (80, -86, 4), (132, -118, -76), (132, -114, 78), (67, -72, -22), (125, -74, 30)],
+                // Red AEGIS: Centurion-II MBTs, Aegis Crawler-Mech, Lancer Hover, Arbiter MG, Pacifier Arc, Valkyr Grenadiers
+                &[(101, 104, -36), (101, 110, 38), (102, 88, 2), (20, 116, -78), (15, 74, -24), (16, 74, 28), (95, 92, 70)],
+                &[(82, -128, 10), (74, -126, -42)],
+                &[(19, 128, -14), (98, 126, 46)],
+                14, 345, 1.22, 2.38, true,
+            );
+        }
+        // Cut 3 (5.85s): Blackout Airfield VTOL Strike & Laser-AA Gauntlet — FERRUM-9 vs CHIMERA (zoom 1.15x -> 2.30x!)
+        if want45("b45_cut3") {
+            record_staged_zoom_skirmish(
+                &mut renderer, &disp,
+                &format!("{out_dir}/b45_cut3.mp4"), &format!("{out_dir}/b45_cut3.wav"),
+                2, 0xB450_1003, airfield_a,
+                // Blue FERRUM-9: Shark/Wasp/Hornet Gunships streaking over tarmac + Terminator BMPTs, Moloch ERA, Shock-VDV
+                &[(119, -155, -55), (61, -162, 12), (121, -150, 68), (116, -98, -36), (116, -102, 38), (50, -86, 2), (109, -76, -16)],
+                // Red CHIMERA: Basilisk Laser-AA (violet beams!), Scorpion Hovers, Stalker Tri-Leg TD, Nightjar Stealth VTOL, Chitin-Guard
+                &[(87, 106, -54), (87, 108, 56), (81, 92, -18), (81, 96, 28), (79, 118, 4), (89, 152, -32), (124, 76, 10)],
+                &[(51, -132, -8), (58, -128, 54)],
+                &[(131, 132, 12), (135, 165, 38)],
+                14, 351, 1.15, 2.30, false,
+            );
+        }
+        // Cut 4 (6.80s): Fulda Close-Quarters Street Firefight — CHIMERA vs AEGIS (zoom 1.38x -> 2.48x!)
+        if want45("b45_cut4") {
+            record_staged_zoom_skirmish(
+                &mut renderer, &disp,
+                &format!("{out_dir}/b45_cut4.mp4"), &format!("{out_dir}/b45_cut4.wav"),
+                0, 0xB450_1004, fulda_b,
+                // Blue CHIMERA CQB: Banshees, Mantis Stalkers, Kraken AT, Shade Hover-IFVs, Flayer Sonic Walker
+                &[(67, -78, -36), (67, -80, 32), (68, -66, -4), (126, -88, 62), (74, -104, -52), (74, -102, 48), (82, -96, 4)],
+                // Red AEGIS CQB: Enforcer Breachers, Solaris Plasma, Arbiter Rotary MG, Striker Assault-IFVs, Vanguard Strider
+                &[(0, 76, -34), (0, 80, 30), (97, 68, -2), (15, 84, 60), (98, 104, -48), (98, 102, 46), (7, 94, 4)],
+                &[(125, -118, -18), (80, -120, 26)],
+                &[(95, 116, -20), (21, 122, 24)],
+                12, 408, 1.38, 2.48, true,
+            );
+        }
+        // Cut 5A (5.75s): Black Forest Heavy Mech & Flame-Tank Climax — FERRUM-9 vs AEGIS (zoom 1.24x -> 2.42x!)
+        if want45("b45_cut5a") {
+            record_staged_zoom_skirmish(
+                &mut renderer, &disp,
+                &format!("{out_dir}/b45_cut5a.mp4"), &format!("{out_dir}/b45_cut5a.wav"),
+                1, 0xB450_1005, forest_b,
+                // Blue FERRUM-9 Heavy: Goliath Quad-Mechs, Kiln Flame-Tanks, Terminator BMPT, Piston Exosuits, Hornet VTOL
+                &[(51, -104, -40), (51, -108, 42), (52, -82, -16), (52, -84, 24), (116, -98, -74), (40, -76, 56), (121, -155, -28)],
+                // Red AEGIS Heavy: Paladin Rail-Tanks, Bastion Siege-Mechs, Aegis Crawler-Mech, Seraphim CAS-VTOL, Solaris Plasma
+                &[(19, 106, -38), (19, 110, 40), (21, 88, -14), (21, 90, 28), (102, 102, 70), (105, 152, -24), (97, 74, 4)],
+                &[(50, -130, 6), (57, -150, -48)],
+                &[(101, 128, -4), (27, 130, 52)],
+                14, 345, 1.24, 2.42, true,
+            );
+        }
+        // Cut 5B (5.65s): Fulda Grand Heavy Armor Finale — FERRUM-9 vs CHIMERA (zoom 1.22x -> 2.42x!)
+        if want45("b45_cut5b") {
+            record_staged_zoom_skirmish(
+                &mut renderer, &disp,
+                &format!("{out_dir}/b45_cut5b.mp4"), &format!("{out_dir}/b45_cut5b.wav"),
+                0, 0xB450_1006, fulda_c,
+                // Blue FERRUM-9 Finale: Goliath Quad-Mechs, Moloch ERA, Kiln Flame-Tank, Scorpion-50 Shark, Iron-Guard
+                &[(51, -104, -36), (51, -108, 40), (50, -90, 4), (52, -80, -64), (50, -114, 72), (119, -156, -24), (112, -74, 24)],
+                // Red CHIMERA Finale: Gorgon Heavy-Mechs, Hydra Rail-Hovers, Mantis-Prime, Nightjar Stealth VTOL, Scalpel MG
+                &[(131, 104, -36), (131, 108, 40), (132, 92, 2), (80, 86, -64), (132, 112, 72), (89, 154, -20), (125, 74, 24)],
+                &[(116, -128, -12), (52, -122, 34)],
+                &[(82, 126, -10), (131, 130, 32)],
+                14, 339, 1.22, 2.42, true,
+            );
+        }
+        println!("==> All 6 up-close zoomed battle skirmish clips & 27-class SFX rendered to {out_dir}!");
+        return;
+    }
 
     // 1. Act 2 (10.20s = 612f): Fulda Sprawl continuous tactical glide (locked 0.80x, exact 1 px/frame)
     if want("fulda") {
