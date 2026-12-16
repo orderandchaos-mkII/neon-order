@@ -325,27 +325,34 @@
           </video>
         </div>
         <div class="showreel-info">
-          <p>
+          <div class="showreel-tab-row" role="tablist" aria-label="Select Unit Reel">
+            <button type="button" class="deck-btn is-active" data-play-reel="showreel">30S REEL</button>
+            <button type="button" class="deck-btn" data-play-reel="aegis">AEGIS · 46</button>
+            <button type="button" class="deck-btn" data-play-reel="ferrum">FERRUM · 46</button>
+            <button type="button" class="deck-btn" data-play-reel="chimera">CHIMERA · 45</button>
+            <button type="button" class="deck-btn" data-play-reel="all">▶ ALL 137</button>
+          </div>
+          <p id="play-showreel-desc">
             Select flagship units from all three factions rendered directly in-engine with 3D-baked isometric sprites,
             calibrated muzzle flashes, ground-projected aircraft shadows, and our 81-clip round-robin Csound &amp;
             battlefield-IR weapon soundbank.
           </p>
           <div class="showreel-pill-list">
-            <div class="showreel-pill">
-              <strong>AEGIS // PAX-0</strong>
+            <button type="button" class="showreel-pill" data-play-reel="aegis">
+              <strong>AEGIS // PAX-0 · FULL 46-UNIT REEL (3:41) ▶</strong>
               Paladin Rail-Tank · Solaris Plasma-Eng · Verdict 155mm SPH
-            </div>
-            <div class="showreel-pill is-ferrum">
-              <strong>FERRUM-9 // FOUNDRY</strong>
+            </button>
+            <button type="button" class="showreel-pill is-ferrum" data-play-reel="ferrum">
+              <strong>FERRUM-9 // FOUNDRY · FULL 46-UNIT REEL (3:41) ▶</strong>
               Goliath Quad-Mech · Kiln Flame-Tank · Brimstone 220mm MLRS
-            </div>
-            <div class="showreel-pill is-chimera">
-              <strong>CHIMERA // VELVET NULL</strong>
+            </button>
+            <button type="button" class="showreel-pill is-chimera" data-play-reel="chimera">
+              <strong>CHIMERA // VELVET NULL · FULL 45-UNIT REEL (3:36) ▶</strong>
               Gorgon Heavy-Mech · Banshee Psy-Squad · Nightjar Stealth VTOL
-            </div>
+            </button>
           </div>
           <div class="showreel-modal-actions">
-            <a href="assets/video/neon_order_30s_showreel.mp4?v=sfx2" download="NEON_ORDER_30s_3D_Unit_Showreel.mp4" class="deck-btn deck-btn-primary">DOWNLOAD MP4</a>
+            <a href="assets/video/neon_order_30s_showreel.mp4?v=sfx2" id="play-showreel-dl" download="NEON_ORDER_30s_3D_Unit_Showreel.mp4" class="deck-btn deck-btn-primary">DOWNLOAD MP4</a>
             <a href="index.html#arsenal" target="_blank" rel="noopener" class="deck-btn">ALL 137 UNIT CLIPS ↗</a>
           </div>
         </div>
@@ -420,7 +427,65 @@
     const showreelModal = $('showreel-modal');
     const showreelVideo = $('play-showreel-video');
     const btnShowreelClose = $('btn-showreel-close');
+    const playReelDl = $('play-showreel-dl');
+    const playReelBtns = Array.from(document.querySelectorAll('[data-play-reel]'));
+    const PLAY_REELS = {
+      showreel: { src: 'assets/video/neon_order_30s_showreel.mp4?v=sfx2', dl: 'NEON_ORDER_30s_3D_Unit_Showreel.mp4' },
+      aegis:    { src: 'assets/video/neon_order_aegis_46_units.mp4?v=sfx2', dl: 'NEON_ORDER_AEGIS_46_Units.mp4' },
+      ferrum:   { src: 'assets/video/neon_order_ferrum_46_units.mp4?v=sfx2', dl: 'NEON_ORDER_FERRUM_46_Units.mp4' },
+      chimera:  { src: 'assets/video/neon_order_chimera_45_units.mp4?v=sfx2', dl: 'NEON_ORDER_CHIMERA_45_Units.mp4' },
+    };
+    const playAllSeq = ['aegis', 'ferrum', 'chimera'];
+    let playReelAll = false;
+    let playReelCur = 'showreel';
     let mutedForReel = false;
+
+    function selectPlayReel(key, autoplay = true) {
+      if (key === 'all') {
+        playReelAll = true;
+        key = 'aegis';
+      } else {
+        playReelAll = false;
+      }
+      const r = PLAY_REELS[key] || PLAY_REELS.showreel;
+      playReelCur = key;
+      playReelBtns.forEach((b) => {
+        const k = b.dataset.playReel;
+        const on = (playReelAll && k === 'all') || (!playReelAll && k === key) || (b.classList.contains('showreel-pill') && k === key);
+        b.classList.toggle('is-active', on);
+      });
+      if (playReelDl) {
+        playReelDl.href = r.src;
+        playReelDl.download = r.dl;
+      }
+      showreelVideo.src = r.src;
+      showreelVideo.currentTime = 0;
+      if (autoplay) {
+        const p = showreelVideo.play();
+        if (p && typeof p.catch === 'function') p.catch(() => {});
+      }
+    }
+
+    playReelBtns.forEach((b) => {
+      b.addEventListener('click', () => selectPlayReel(b.dataset.playReel, true));
+    });
+    showreelVideo.addEventListener('ended', () => {
+      if (!playReelAll) return;
+      const next = playAllSeq.indexOf(playReelCur) + 1;
+      if (next > 0 && next < playAllSeq.length) {
+        const k = playAllSeq[next];
+        const r = PLAY_REELS[k];
+        playReelCur = k;
+        playReelBtns.forEach((b) => {
+          if (b.classList.contains('showreel-pill')) b.classList.toggle('is-active', b.dataset.playReel === k);
+        });
+        if (playReelDl) { playReelDl.href = r.src; playReelDl.download = r.dl; }
+        showreelVideo.src = r.src;
+        showreelVideo.currentTime = 0;
+        const p = showreelVideo.play();
+        if (p && typeof p.catch === 'function') p.catch(() => {});
+      }
+    });
 
     let engineReady = false;
     let hintDismissed = false;

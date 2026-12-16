@@ -834,13 +834,23 @@ kbd {
   gap: 8px;
 }
 .showreel-pill {
+  width: 100%;
+  text-align: left;
   padding: 8px 10px;
   background: rgba(14, 22, 35, 0.78);
+  border: 1px solid rgba(148, 174, 210, 0.14);
   border-left: 2.5px solid var(--accent);
   font-family: var(--font-mono);
   font-size: 0.66rem;
   line-height: 1.45;
   color: var(--txt-secondary);
+  cursor: pointer;
+  transition: background 0.18s ease, border-color 0.18s ease;
+}
+.showreel-pill:hover,
+.showreel-pill.is-active {
+  background: rgba(24, 38, 60, 0.92);
+  border-color: rgba(148, 174, 210, 0.42);
 }
 .showreel-pill strong {
   display: block;
@@ -851,6 +861,16 @@ kbd {
 }
 .showreel-pill.is-ferrum { border-left-color: #fb923c; }
 .showreel-pill.is-chimera { border-left-color: #d946ef; }
+.showreel-tab-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.showreel-tab-row .deck-btn {
+  height: 26px;
+  padding: 0 8px;
+  font-size: 0.60rem;
+}
 .showreel-modal-actions {
   display: flex;
   flex-wrap: wrap;

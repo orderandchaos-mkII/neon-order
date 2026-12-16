@@ -2013,6 +2013,49 @@ table.ledger tr:hover td { background: rgba(56, 189, 248, 0.06); }
   font-size: 0.84rem;
   color: var(--txt-soft);
 }
+.showreel-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+.showreel-tab {
+  appearance: none;
+  padding: 6px 11px;
+  background: rgba(8, 14, 24, 0.82);
+  border: 1px solid var(--line-hair);
+  font-family: var(--font-mono);
+  font-size: 0.67rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--txt-soft);
+  cursor: pointer;
+  transition: border-color 0.18s ease, background 0.18s ease, color 0.18s ease;
+}
+.showreel-tab:hover {
+  border-color: var(--accent);
+  color: var(--txt-hi);
+  background: rgba(56, 189, 248, 0.12);
+}
+.showreel-tab.active {
+  border-color: var(--accent);
+  color: #04080f;
+  background: var(--accent);
+}
+.showreel-tab[data-reel="ferrum"].active { background: var(--ferrum); border-color: var(--ferrum); }
+.showreel-tab[data-reel="chimera"].active { background: var(--chimera); border-color: var(--chimera); color: #ffffff; }
+.showreel-act-btn {
+  width: 100%;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.18s ease, background 0.18s ease;
+}
+.showreel-act-btn:hover,
+.showreel-act-btn.active {
+  background: rgba(16, 28, 46, 0.92);
+  border-color: rgba(148, 174, 210, 0.42);
+}
 @media (max-width: 900px) {
   .showreel-body { grid-template-columns: 1fr; }
   .showreel-stage { border-right: none; border-bottom: 1px solid var(--line-hair); max-width: 480px; width: 100%; margin: 0 auto; }

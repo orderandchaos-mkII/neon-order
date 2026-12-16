@@ -731,6 +731,99 @@
     if (e.key === 'ArrowRight') openLightbox(lbIndex + 1);
   });
 
+  // ---- Multi-Reel Unit Showreel Switcher (30s / AEGIS 46 / FERRUM 46 / CHIMERA 45 / Play All 137) ----
+  const REELS = {
+    showreel: {
+      src: 'assets/video/neon_order_30s_showreel.mp4?v=sfx2',
+      dl: 'NEON_ORDER_30s_3D_Unit_Showreel.mp4',
+      eyebrow: '3D SPRITES + STUDIO WEAPON AUDIO // 30S REEL',
+      title: 'ALL 137 UNITS REBUILT IN 3D',
+      btn: 'DOWNLOAD 30S REEL',
+    },
+    aegis: {
+      src: 'assets/video/neon_order_aegis_46_units.mp4?v=sfx2',
+      dl: 'NEON_ORDER_AEGIS_46_Units.mp4',
+      eyebrow: 'COMPLETE FACTION SHOWCASE // 46 UNITS · 3:41 · ASHES OF SECTOR 07',
+      title: 'AEGIS // PAX-0 FULL ROSTER',
+      btn: 'DOWNLOAD AEGIS REEL',
+    },
+    ferrum: {
+      src: 'assets/video/neon_order_ferrum_46_units.mp4?v=sfx2',
+      dl: 'NEON_ORDER_FERRUM_46_Units.mp4',
+      eyebrow: 'COMPLETE FACTION SHOWCASE // 46 UNITS · 3:41 · RUST & JET WASH',
+      title: 'FERRUM-9 // FOUNDRY FULL ROSTER',
+      btn: 'DOWNLOAD FERRUM REEL',
+    },
+    chimera: {
+      src: 'assets/video/neon_order_chimera_45_units.mp4?v=sfx2',
+      dl: 'NEON_ORDER_CHIMERA_45_Units.mp4',
+      eyebrow: 'COMPLETE FACTION SHOWCASE // 45 UNITS · 3:36 · DARK TIMBER',
+      title: 'CHIMERA // VELVET NULL FULL ROSTER',
+      btn: 'DOWNLOAD CHIMERA REEL',
+    },
+  };
+  const reelVideo = $('#unit-showreel-video');
+  const reelEyebrow = $('#showreel-eyebrow');
+  const reelTitle = $('#showreel-title');
+  const reelDlBtn = $('#showreel-dl-btn');
+  const reelBtns = $$('#unit-showreel [data-reel]');
+  const allOrder = ['aegis', 'ferrum', 'chimera'];
+  let playAllMode = false;
+  let activeReelKey = 'showreel';
+
+  function selectShowreel(key, autoplay = true) {
+    if (!reelVideo) return;
+    if (key === 'all') {
+      playAllMode = true;
+      key = 'aegis';
+    } else {
+      playAllMode = false;
+    }
+    const r = REELS[key] || REELS.showreel;
+    activeReelKey = key;
+    reelBtns.forEach(el => {
+      const k = el.dataset.reel;
+      const isAct = (playAllMode && k === 'all') || (!playAllMode && k === key) || (el.classList.contains('showreel-act-btn') && k === key);
+      el.classList.toggle('active', isAct);
+      if (el.getAttribute('role') === 'tab') el.setAttribute('aria-selected', String(isAct));
+    });
+    if (reelEyebrow) reelEyebrow.textContent = playAllMode ? `PLAYING ALL 137 UNITS (${allOrder.indexOf(key) + 1}/3) // ${r.eyebrow}` : r.eyebrow;
+    if (reelTitle) reelTitle.textContent = r.title;
+    if (reelDlBtn) {
+      reelDlBtn.href = r.src;
+      reelDlBtn.download = r.dl;
+      reelDlBtn.textContent = r.btn;
+    }
+    reelVideo.src = r.src;
+    reelVideo.currentTime = 0;
+    if (autoplay) {
+      const p = reelVideo.play();
+      if (p && typeof p.catch === 'function') p.catch(() => {});
+    }
+  }
+  reelBtns.forEach(el => {
+    el.addEventListener('click', () => selectShowreel(el.dataset.reel, true));
+  });
+  reelVideo?.addEventListener('ended', () => {
+    if (!playAllMode) return;
+    const nextIdx = allOrder.indexOf(activeReelKey) + 1;
+    if (nextIdx > 0 && nextIdx < allOrder.length) {
+      const nextKey = allOrder[nextIdx];
+      const r = REELS[nextKey];
+      activeReelKey = nextKey;
+      reelBtns.forEach(el => {
+        if (el.classList.contains('showreel-act-btn')) el.classList.toggle('active', el.dataset.reel === nextKey);
+      });
+      if (reelEyebrow) reelEyebrow.textContent = `PLAYING ALL 137 UNITS (${nextIdx + 1}/3) // ${r.eyebrow}`;
+      if (reelTitle) reelTitle.textContent = r.title;
+      if (reelDlBtn) { reelDlBtn.href = r.src; reelDlBtn.download = r.dl; reelDlBtn.textContent = r.btn; }
+      reelVideo.src = r.src;
+      reelVideo.currentTime = 0;
+      const p = reelVideo.play();
+      if (p && typeof p.catch === 'function') p.catch(() => {});
+    }
+  });
+
   // ---- Copy-to-Clipboard Build Terminal ----
   $('#copy-cmd')?.addEventListener('click', async () => {
     const txt = `git clone https://github.com/orderandchaos-mkII/neon-order.git\ncd neon-order\ncargo run --release`;
