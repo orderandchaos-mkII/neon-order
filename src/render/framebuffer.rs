@@ -4923,6 +4923,10 @@ impl PixelRenderer {
         // 6c. Ground-Layer Volumetric Smoke Cast Shadows & Boundary Rings (strictly beneath buildings, units & ALL smoke layers!)
         self.draw_volumetric_smoke_shadows(s);
 
+        // 6d. Ground-Layer Rendered Aircraft & Jumper Silhouette Shadows (strictly on the ground plane,
+        //     beneath buildings, trees, walls & ground units — naturally clipped behind roofs & treelines!)
+        self.draw_air_unit_shadows(s, tick);
+
         // 7. Depth-Sorted Painter's Pass (Viewport-Culled O(visible) 3D Landmarks + Ground Units + Fires)
         self.depth_list.clear();
         let cull_pad = (96.0 * zoom).max(76.0) as i32;
@@ -6340,7 +6344,7 @@ impl PixelRenderer {
                 const HOVER_WAVE: [i32; 4] = [0, 1, 2, 1];
                 32 + HOVER_WAVE[(((tick + (i as i32) * 3) >> 3) as usize) & 3]
             };
-            self.draw_iso_world_circle_filled(wx + 4, wy + 4, ez, if def.is_air { 9 } else { 7 }, 0x000000, 115);
+            // Ground silhouette shadow already cast in Pass 6d (strictly beneath buildings & trees!).
             self.draw_unit_iso(s, i, tick, ez + lift);
         }
 
@@ -9668,6 +9672,218 @@ impl PixelRenderer {
             // Subtle tactical ground dashed ring marking exact LOS-blocking footprint
             if !is_collapse_soot {
                 self.draw_iso_world_circle_outline(wx, wy, ez, ((r as f32) * grow) as i32, 0xe2e8f0, (fade_out * fog_mul * 115.0) as u32, true);
+            }
+        }
+    }
+
+    /// Blit a soft-edged, ground-plane projected silhouette shadow derived directly from a unit's
+    /// real 3D-baked sprite alpha mask (`O(visible_shadow_px)` using tight `row_bounds`, zero allocs).
+    #[allow(clippy::too_many_arguments)]
+    fn blit_sprite_shadow(
+        fb: &mut [u32],
+        fb_w: usize,
+        clip_y0: i32,
+        clip_y1: i32,
+        sp: &Sprite,
+        dst_ax: f32,
+        dst_ay: f32,
+        scale_x: f32,
+        scale_y: f32,
+        shadow_alpha: u32,
+        exclude_baked_shadow: bool,
+    ) {
+        let sw = sp.w;
+        let sh = sp.h;
+        if sw == 0 || sh == 0 || fb_w == 0 || scale_x <= 1e-4 || scale_y <= 1e-4 || shadow_alpha < 4 {
+            return;
+        }
+        // Soft overcast penumbra tap radius in source sprite pixels
+        let pen_r: i32 = if sw >= 96 { 2 } else { 1 };
+        let pad_x = (pen_r as f32 * scale_x).ceil() as i32 + 1;
+        let pad_y = (pen_r as f32 * scale_y).ceil() as i32 + 1;
+
+        let x0_f = dst_ax - (sp.anchor_x as f32 + 0.5) * scale_x;
+        let y0_f = dst_ay - (sp.anchor_y as f32 + 0.5) * scale_y;
+        let x1_f = x0_f + (sw as f32) * scale_x;
+        let y1_f = y0_f + (sh as f32) * scale_y;
+
+        let py_start = (y0_f.floor() as i32 - pad_y).max(clip_y0);
+        let py_end = (y1_f.ceil() as i32 + pad_y).min(clip_y1);
+        let px_start = (x0_f.floor() as i32 - pad_x).max(0);
+        let px_end = (x1_f.ceil() as i32 + pad_x).min(fb_w as i32);
+        if py_start >= py_end || px_start >= px_end {
+            return;
+        }
+
+        let inv_sx = 1.0 / scale_x;
+        let inv_sy = 1.0 / scale_y;
+        let step_x_fp = (65536.0 * inv_sx).round().max(1.0) as i32;
+        let step_y_fp = (65536.0 * inv_sy).round().max(1.0) as i32;
+        let mut sy_fp = (((py_start as f32 + 0.5 - y0_f) * inv_sy) * 65536.0).round() as i32;
+        let max_sx = (sw - 1) as i32;
+        let max_sy = (sh - 1) as i32;
+        let has_bounds = sp.row_bounds.len() == sh;
+        let is_rgba = sp.has_partial_alpha;
+        let pixels = &sp.pixels;
+        let row_bounds = &sp.row_bounds;
+        const SHADOW_RGB: u32 = 0x04070e;
+
+        #[inline(always)]
+        fn sample_a(p: u32, is_rgba: bool, excl_sh: bool) -> u32 {
+            if is_rgba {
+                let a = p >> 24;
+                if excl_sh && a < 145 { 0 } else { a }
+            } else if (p & OPAQUE_FLAG) == OPAQUE_FLAG {
+                255
+            } else {
+                0
+            }
+        }
+
+        for py in py_start..py_end {
+            let sy_c = sy_fp >> 16;
+            sy_fp += step_y_fp;
+            if sy_c < -pen_r || sy_c > max_sy + pen_r {
+                continue;
+            }
+            let sy0 = (sy_c - pen_r).clamp(0, max_sy) as usize;
+            let sy1 = (sy_c + pen_r).clamp(0, max_sy) as usize;
+
+            let (rx0, rx1) = if has_bounds {
+                let (a0, a1) = row_bounds[sy0];
+                let (b0, b1) = row_bounds[sy1];
+                let (bx0, bx1) = if a0 >= a1 {
+                    if b0 >= b1 { continue; }
+                    (b0, b1)
+                } else if b0 >= b1 {
+                    (a0, a1)
+                } else {
+                    (a0.min(b0), a1.max(b1))
+                };
+                let ra = ((x0_f + (bx0 as f32) * scale_x).floor() as i32 - pad_x).max(px_start);
+                let rb = ((x0_f + (bx1 as f32) * scale_x).ceil() as i32 + pad_x).min(px_end);
+                if ra >= rb { continue; }
+                (ra, rb)
+            } else {
+                (px_start, px_end)
+            };
+
+            let srow0 = &pixels[(sy0 * sw)..((sy0 + 1) * sw)];
+            let srow1 = &pixels[(sy1 * sw)..((sy1 + 1) * sw)];
+            let drow = (py as usize) * fb_w;
+            let dst_slice = &mut fb[(drow + rx0 as usize)..(drow + rx1 as usize)];
+            let mut sx_fp = (((rx0 as f32 + 0.5 - x0_f) * inv_sx) * 65536.0).round() as i32;
+
+            for dst in dst_slice {
+                let sx_c = sx_fp >> 16;
+                sx_fp += step_x_fp;
+                if sx_c < -pen_r || sx_c > max_sx + pen_r {
+                    continue;
+                }
+                let sx0 = (sx_c - pen_r).clamp(0, max_sx) as usize;
+                let sx1 = (sx_c + pen_r).clamp(0, max_sx) as usize;
+                let cov = (sample_a(srow0[sx0], is_rgba, exclude_baked_shadow)
+                    + sample_a(srow0[sx1], is_rgba, exclude_baked_shadow)
+                    + sample_a(srow1[sx0], is_rgba, exclude_baked_shadow)
+                    + sample_a(srow1[sx1], is_rgba, exclude_baked_shadow))
+                    >> 2;
+                if cov < 10 {
+                    continue;
+                }
+                let a = (cov * shadow_alpha) >> 8;
+                if a >= 4 {
+                    *dst = blend_alpha(*dst, SHADOW_RGB, a);
+                }
+            }
+        }
+    }
+
+    /// Pass 6d: Ground-layer rendered silhouette shadows for all airborne aircraft & jumping squads.
+    /// Drawn strictly ON the terrain plane BEFORE Pass 7 (buildings, trees, walls, ground units),
+    /// matching classic 2.5D iso RTS architecture (`Red Alert 2` / `OpenRA` / `Factorio`):
+    /// zero floating shadows over rooftops or treelines, naturally masked along building & canopy edges!
+    fn draw_air_unit_shadows(&mut self, s: &SimState, tick: i32) {
+        let fb_w = self.fb_w;
+        let my0 = self.layout.map_y0;
+        let my1 = self.layout.map_y1;
+        let zoom = self.zoom;
+        let cam_x = self.cam_x;
+        let cam_y = self.cam_y;
+
+        for i in 0..MAX_UNITS {
+            if s.u_active[i] == 0 || s.u_state[i] == STATE_EMBARKED { continue; }
+            if self.fog_of_war && s.u_team[i] == 1 && (s.u_spotted[i] & 1) == 0 { continue; }
+            let ut = s.u_type[i];
+            let def = &UNIT_DEFS[ut as usize];
+            let jumping = s.u_state[i] == STATE_JUMPING;
+            if !def.is_air && !jumping { continue; }
+
+            let (wx_f, wy_f) = self.unit_interp_world(s, i);
+            let lift_f: f32 = if jumping {
+                let tot = s.u_action_total[i].max(1) as f32;
+                let tn = 1.0 - (s.u_action_timer[i] as f32 / tot);
+                (tn * std::f32::consts::PI).sin() * 52.0
+            } else {
+                const HOVER_WAVE: [f32; 4] = [0.0, 1.0, 2.0, 1.0];
+                32.0 + HOVER_WAVE[(((tick + (i as i32) * 3) >> 3) as usize) & 3]
+            };
+
+            // Sun-ray ground projection matching NEON ORDER's W-NW lighting -> ESE ground cast (+14px right, +3px down @ lift=32)
+            let h_scale = lift_f * (1.0 / 32.0);
+            let sh_wx = wx_f + 10.0 * h_scale;
+            let sh_wy = wy_f - 4.0 * h_scale;
+            let sh_ez = world_elev_z_smooth(s, sh_wx, sh_wy);
+
+            let ix = (sh_wx - sh_wy) + (ISO_ORIGIN_X as f32);
+            let iy = (sh_wx + sh_wy) * 0.5 + (ISO_ORIGIN_Y as f32) - sh_ez;
+            let dst_ax = (ix - cam_x) * zoom;
+            let dst_ay = (my0 as f32) + (iy - cam_y) * zoom;
+
+            let cull = (88.0 * zoom).ceil() + 24.0;
+            if dst_ax < -cull || dst_ax > (fb_w as f32) + cull || dst_ay < (my0 as f32) - cull || dst_ay > (my1 as f32) + cull {
+                continue;
+            }
+
+            let team = s.u_team[i];
+            let sheet = self.atlas.unit_sheet(ut);
+            let u_zoom = zoom * sheet.render_scale;
+            let alt_shrink = (1.0 - (lift_f * 0.0028)).clamp(0.84, 1.0);
+            let sx = u_zoom * 0.96 * alt_shrink;
+            let sy = u_zoom * 0.78 * alt_shrink;
+            let base_alpha: f32 = if jumping {
+                (142.0 - lift_f * 0.90).clamp(84.0, 142.0)
+            } else {
+                136.0
+            };
+            let stealth_mul = if s.u_stealth_mode[i] != 0 { 0.55 } else { 1.0 };
+            let sh_alpha = (base_alpha * stealth_mul) as u32;
+
+            if jumping && def.squad_size > 1 {
+                let sz = def.squad_size as i32;
+                let max_hp = s.u_max_hp[i].max(1) as i32;
+                let alive_men = (((s.u_hp[i] as i32) * sz + max_hp - 1) / max_hp).clamp(1, sz) as usize;
+                let offs = SQUAD_OFFSETS[(def.squad_size - 1) as usize];
+                let anim = sheet.anim_frames.saturating_sub(1);
+                let sp = self.atlas.get_body(team, ut, s.u_heading[i], anim);
+                for m in 0..alive_men {
+                    let mwx = sh_wx + offs[m].0 as f32;
+                    let mwy = sh_wy + offs[m].1 as f32;
+                    let mez = world_elev_z_smooth(s, mwx, mwy);
+                    let mix = (mwx - mwy) + (ISO_ORIGIN_X as f32);
+                    let miy = (mwx + mwy) * 0.5 + (ISO_ORIGIN_Y as f32) - mez;
+                    let mdx = (mix - cam_x) * zoom;
+                    let mdy = (my0 as f32) + (miy - cam_y) * zoom;
+                    Self::blit_sprite_shadow(
+                        &mut self.fb, fb_w, my0, my1, sp, mdx, mdy, sx, sy, sh_alpha, true,
+                    );
+                }
+            } else {
+                let sheet_anims = sheet.anim_frames.max(1);
+                let anim = (((tick + (i as i32)) >> 1) as usize) % sheet_anims;
+                let sp = self.atlas.get_body(team, ut, s.u_heading[i], anim);
+                Self::blit_sprite_shadow(
+                    &mut self.fb, fb_w, my0, my1, sp, dst_ax, dst_ay, sx, sy, sh_alpha, false,
+                );
             }
         }
     }
