@@ -410,7 +410,7 @@
   const inspCloseBtn = $('#insp-close-btn');
 
   function unitClipUrl(uid) {
-    return `assets/unit_clips/u${String(uid).padStart(3, '0')}.mp4`;
+    return `assets/unit_clips/u${String(uid).padStart(3, '0')}.mp4?v=sfx2`;
   }
 
   function stopInspectorVideo() {

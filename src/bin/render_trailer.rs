@@ -275,6 +275,7 @@ fn record_battle_clip(
             let z = r_ref.zoom;
             audio.ingest_sim_events(
                 &sess.sim,
+                &sess.state,
                 |wx, wy| r_ref.world_to_fb(wx, wy),
                 vw,
                 vh,
@@ -397,6 +398,7 @@ fn record_deploy_to_live_clip(
             let z = r_ref.zoom;
             audio.ingest_sim_events(
                 &sess.sim,
+                &sess.state,
                 |wx, wy| r_ref.world_to_fb(wx, wy),
                 vw,
                 vh,

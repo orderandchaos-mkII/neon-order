@@ -114,6 +114,14 @@
           <span class="btn-lbl-long">VIDEO</span>
         </button>
 
+        <button type="button" class="deck-btn" id="btn-showreel" title="Watch 30-Second 3D Unit Showreel (with Studio Weapon Audio)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="2" y="4" width="20" height="16" rx="2"/>
+            <polygon points="10 9 16 12 10 15 10 9" fill="currentColor"/>
+          </svg>
+          <span>REEL</span>
+        </button>
+
         <button type="button" class="deck-btn" id="btn-controls" title="Open Tactical Controls & 15 Hotkeys Drawer">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <rect x="2" y="6" width="20" height="12" rx="2"/>
@@ -293,6 +301,59 @@
   </aside>
 
   <!-- ========================================================================
+       30-SECOND 3D UNIT SHOWREEL MODAL (STUDIO WEAPON AUDIO + ALL 3 FACTIONS)
+       ======================================================================== -->
+  <div class="showreel-modal" id="showreel-modal" role="dialog" aria-modal="true" aria-label="NEON ORDER 30-Second 3D Unit Showreel" aria-hidden="true">
+    <div class="showreel-card">
+      <div class="drawer-head">
+        <div class="drawer-head-title">
+          <small>3D SPRITES · 27-CLASS STUDIO WEAPON AUDIO · 30S REEL</small>
+          <h2>UNIT SHOWREEL</h2>
+        </div>
+        <button type="button" class="drawer-close" id="btn-showreel-close">CLOSE [ESC]</button>
+      </div>
+      <div class="showreel-modal-body">
+        <div class="showreel-video-wrap">
+          <video
+            id="play-showreel-video"
+            controls
+            playsinline
+            preload="none"
+            poster="assets/video/showreel_30s_poster.jpg"
+          >
+            <source src="assets/video/neon_order_30s_showreel.mp4?v=sfx2" type="video/mp4">
+          </video>
+        </div>
+        <div class="showreel-info">
+          <p>
+            Select flagship units from all three factions rendered directly in-engine with 3D-baked isometric sprites,
+            calibrated muzzle flashes, ground-projected aircraft shadows, and our 81-clip round-robin Csound &amp;
+            battlefield-IR weapon soundbank.
+          </p>
+          <div class="showreel-pill-list">
+            <div class="showreel-pill">
+              <strong>AEGIS // PAX-0</strong>
+              Paladin Rail-Tank · Solaris Plasma-Eng · Verdict 155mm SPH
+            </div>
+            <div class="showreel-pill is-ferrum">
+              <strong>FERRUM-9 // FOUNDRY</strong>
+              Goliath Quad-Mech · Kiln Flame-Tank · Brimstone 220mm MLRS
+            </div>
+            <div class="showreel-pill is-chimera">
+              <strong>CHIMERA // VELVET NULL</strong>
+              Gorgon Heavy-Mech · Banshee Psy-Squad · Nightjar Stealth VTOL
+            </div>
+          </div>
+          <div class="showreel-modal-actions">
+            <a href="assets/video/neon_order_30s_showreel.mp4?v=sfx2" download="NEON_ORDER_30s_3D_Unit_Showreel.mp4" class="deck-btn deck-btn-primary">DOWNLOAD MP4</a>
+            <a href="index.html#arsenal" target="_blank" rel="noopener" class="deck-btn">ALL 137 UNIT CLIPS ↗</a>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ========================================================================
        DESKTOP-RECOMMENDED GATE ON NARROW MOBILE SCREENS (< 900PX)
        ======================================================================== -->
   <div class="mobile-gate" id="mobile-gate" role="dialog" aria-modal="true" aria-label="Desktop Recommended">
@@ -346,6 +407,7 @@
     const btnMusic = $('btn-music');
     const lblMusic = $('lbl-music');
     const btnVideo = $('btn-video');
+    const btnShowreel = $('btn-showreel');
     const btnControls = $('btn-controls');
     const btnFullscreen = $('btn-fullscreen');
     const lblFs = $('lbl-fs');
@@ -354,6 +416,11 @@
     const drawer = $('controls-drawer');
     const drawerBackdrop = $('drawer-backdrop');
     const btnDrawerClose = $('btn-drawer-close');
+
+    const showreelModal = $('showreel-modal');
+    const showreelVideo = $('play-showreel-video');
+    const btnShowreelClose = $('btn-showreel-close');
+    let mutedForReel = false;
 
     let engineReady = false;
     let hintDismissed = false;
@@ -480,9 +547,49 @@
       if (!open) focusCanvas();
     }
 
-    btnControls.addEventListener('click', () => setDrawer(!drawer.classList.contains('open')));
+    btnControls.addEventListener('click', () => {
+      if (showreelModal.classList.contains('open')) setShowreel(false);
+      setDrawer(!drawer.classList.contains('open'));
+    });
     btnDrawerClose.addEventListener('click', () => setDrawer(false));
     drawerBackdrop.addEventListener('click', () => setDrawer(false));
+
+    // ---- 30-Second Unit Showreel Modal (auto-mutes live game audio while watching!) ----
+    function setShowreel(open) {
+      if (open) {
+        if (drawer.classList.contains('open')) setDrawer(false);
+        showreelModal.classList.add('open');
+        showreelModal.setAttribute('aria-hidden', 'false');
+        btnShowreel.classList.add('is-active');
+        if (engineReady && !(window.__neonLastTelemetry?.muted)) {
+          web_toggle_mute();
+          mutedForReel = true;
+        }
+        try {
+          showreelVideo.currentTime = 0;
+          const p = showreelVideo.play();
+          if (p && typeof p.catch === 'function') p.catch(() => {});
+        } catch (_) {}
+      } else {
+        showreelModal.classList.remove('open');
+        showreelModal.setAttribute('aria-hidden', 'true');
+        btnShowreel.classList.remove('is-active');
+        try { showreelVideo.pause(); } catch (_) {}
+        if (mutedForReel) {
+          if (engineReady && window.__neonLastTelemetry?.muted) {
+            web_toggle_mute();
+          }
+          mutedForReel = false;
+        }
+        focusCanvas();
+      }
+    }
+
+    btnShowreel.addEventListener('click', () => setShowreel(!showreelModal.classList.contains('open')));
+    btnShowreelClose.addEventListener('click', () => setShowreel(false));
+    showreelModal.addEventListener('click', (e) => {
+      if (e.target === showreelModal) setShowreel(false);
+    });
 
     // ---- Fullscreen Handling (Fullscreens the canvas stage cleanly!) ----
     function toggleFullscreen() {
@@ -558,12 +665,17 @@
     ]);
 
     window.addEventListener('keydown', (e) => {
+      if (e.code === 'Escape' && showreelModal.classList.contains('open')) {
+        e.preventDefault();
+        setShowreel(false);
+        return;
+      }
       if (e.code === 'Escape' && drawer.classList.contains('open')) {
         e.preventDefault();
         setDrawer(false);
         return;
       }
-      if (!drawer.classList.contains('open') && engineReady) {
+      if (!drawer.classList.contains('open') && !showreelModal.classList.contains('open') && engineReady) {
         if (GUARDED_KEYS.has(e.code) || (e.altKey && e.code.startsWith('Digit'))) {
           e.preventDefault();
         }

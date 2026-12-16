@@ -1,21 +1,18 @@
 // ============================================================================
 // NEON ORDER (Rust) — Hardware-Threaded Web Audio API Backend (WASM ONLY)
 //
-// Replaces the deprecated main-thread `ScriptProcessorNode` (which suffered
-// buffer underruns whenever single-threaded WASM canvas frames or map bakes
-// exceeded ~42 ms) with a 100% native Web Audio node graph executing on the
-// browser's dedicated C++ AudioRenderThread:
-//
+// Executes 100% on the browser's dedicated C++ AudioRenderThread:
 //   - Music: 4 pre-decoded seamless stereo `AudioBuffer` loops routed through
-//     per-track `BiquadFilterNode` (distance veil) + `GainNode` with smooth
-//     hardware-scheduled fade-out -> 0.30s breath -> S-curve bloom transitions.
-//   - Rain: Seamless 10 s pre-baked stereo `RainAmbience` loop with hardware
-//     `setTargetAtTime` volume smoothing.
-//   - SFX: Pre-uploaded mono `AudioBuffer`s spawned as one-shot hardware
-//     `AudioBufferSourceNode` -> optional `BiquadFilterNode` -> `StereoPannerNode`
-//     -> `GainNode` with identical cooldown & polyphony caps to native `cpal`.
-//   - Master Bus: `master_gain` -> `DynamicsCompressorNode` (soft limiter) ->
-//     `ctx.destination()`.
+//     per-track `BiquadFilterNode` -> `GainNode` -> `music_enable_gain` ->
+//     `music_duck_gain` (hardware HDR auto-duck) -> `music_bus_gain`.
+//   - Rain: Seamless 10 s pre-baked stereo `RainAmbience` hardware loop.
+//   - SFX: All 27 studio weapon/combat classes x 3 round-robin `AudioBuffer`
+//     variants + 4 UI cues spawned as one-shot `AudioBufferSourceNode` ->
+//     optional `BiquadFilterNode` -> `StereoPannerNode` -> `GainNode`, routed
+//     into either high-priority `sfx_bus_gain` (`priority >= 6`) or hardware
+//     HDR-ducked `low_prio_sfx_gain` (`priority < 6`) so heavy cannons,
+//     railguns, and explosions cut cleanly through 300-unit clashes!
+//   - Master Bus: `master_gain` -> `DynamicsCompressorNode` -> `destination`.
 //
 // Native desktop builds (`#[cfg(not(target_arch = "wasm32"))]`) NEVER compile
 // or execute this file — native `cpal` audio remains 100% untouched!
@@ -31,7 +28,7 @@ use web_sys::{
     BiquadFilterNode, BiquadFilterType, DynamicsCompressorNode, GainNode,
 };
 
-use crate::audio::mixer::{AudioShared, PlayCmd};
+use crate::audio::mixer::{AudioShared, PlayCmd, HDR_HIGH_PRIORITY};
 use crate::audio::music::{MusicTrack, MUSIC_TRACK_COUNT};
 use crate::audio::rain::RainAmbience;
 use crate::audio::synth::{SFX_COUNT, SFX_POLICIES};
@@ -51,13 +48,16 @@ pub(crate) struct WebAudioEngine {
     ctx: AudioContext,
     master_gain: GainNode,
     music_bus_gain: GainNode,
+    music_duck_gain: GainNode,
     music_enable_gain: GainNode,
     sfx_bus_gain: GainNode,
+    low_prio_sfx_gain: GainNode,
     rain_bus_gain: GainNode,
     _compressor: DynamicsCompressorNode,
 
     music_buffers: [Option<AudioBuffer>; MUSIC_TRACK_COUNT],
-    sfx_buffers: Vec<Option<AudioBuffer>>,
+    /// `[sfx_id][variant_idx]` — 3 pre-uploaded mono studio AudioBuffers per combat SFX!
+    sfx_buffers: Vec<Vec<Option<AudioBuffer>>>,
     _rain_source: Option<AudioBufferSourceNode>,
 
     current_music: Option<ActiveMusicTrack>,
@@ -85,7 +85,7 @@ impl WebAudioEngine {
         let _ = compressor.threshold().set_value(-6.0);
         let _ = compressor.knee().set_value(12.0);
         let _ = compressor.ratio().set_value(4.0);
-        let _ = compressor.attack().set_value(0.005);
+        let _ = compressor.attack().set_value(0.004);
         let _ = compressor.release().set_value(0.08);
         compressor
             .connect_with_audio_node(&ctx.destination())
@@ -93,19 +93,27 @@ impl WebAudioEngine {
 
         let master_gain = ctx.create_gain().map_err(|e| format!("master_gain: {e:?}"))?;
         let music_bus_gain = ctx.create_gain().map_err(|e| format!("music_bus_gain: {e:?}"))?;
+        let music_duck_gain = ctx.create_gain().map_err(|e| format!("music_duck_gain: {e:?}"))?;
         let music_enable_gain = ctx.create_gain().map_err(|e| format!("music_enable_gain: {e:?}"))?;
         let sfx_bus_gain = ctx.create_gain().map_err(|e| format!("sfx_bus_gain: {e:?}"))?;
+        let low_prio_sfx_gain = ctx.create_gain().map_err(|e| format!("low_prio_sfx_gain: {e:?}"))?;
         let rain_bus_gain = ctx.create_gain().map_err(|e| format!("rain_bus_gain: {e:?}"))?;
 
         master_gain
             .connect_with_audio_node(&compressor)
             .map_err(|e| format!("master->comp: {e:?}"))?;
         music_enable_gain
+            .connect_with_audio_node(&music_duck_gain)
+            .map_err(|e| format!("music_en->duck: {e:?}"))?;
+        music_duck_gain
             .connect_with_audio_node(&music_bus_gain)
-            .map_err(|e| format!("music_en->bus: {e:?}"))?;
+            .map_err(|e| format!("music_duck->bus: {e:?}"))?;
         music_bus_gain
             .connect_with_audio_node(&master_gain)
             .map_err(|e| format!("music->master: {e:?}"))?;
+        low_prio_sfx_gain
+            .connect_with_audio_node(&sfx_bus_gain)
+            .map_err(|e| format!("low_prio->sfx: {e:?}"))?;
         sfx_bus_gain
             .connect_with_audio_node(&master_gain)
             .map_err(|e| format!("sfx->master: {e:?}"))?;
@@ -128,8 +136,10 @@ impl WebAudioEngine {
         let init_rain = rain_vol * rain_lvl;
         master_gain.gain().set_value(init_master);
         music_bus_gain.gain().set_value(music_vol);
+        music_duck_gain.gain().set_value(1.0);
         music_enable_gain.gain().set_value(init_music_en);
         sfx_bus_gain.gain().set_value(sfx_vol);
+        low_prio_sfx_gain.gain().set_value(1.0);
         rain_bus_gain.gain().set_value(init_rain);
 
         // 1. Upload pre-decoded seamless stereo music loops into hardware AudioBuffers
@@ -154,19 +164,22 @@ impl WebAudioEngine {
             }
         }
 
-        // 2. Upload pre-baked mono SFX buffers into hardware AudioBuffers
+        // 2. Upload all pre-decoded studio mono round-robin SFX variants into hardware AudioBuffers
         let sfx_sr = shared.bank.sample_rate.max(8000) as f32;
         let mut sfx_buffers = Vec::with_capacity(SFX_COUNT);
         for i in 0..SFX_COUNT {
-            let pcm = &shared.bank.buffers[i];
-            if pcm.is_empty() {
-                sfx_buffers.push(None);
-            } else if let Ok(ab) = ctx.create_buffer(1, pcm.len() as u32, sfx_sr) {
-                let _ = ab.copy_to_channel(pcm, 0);
-                sfx_buffers.push(Some(ab));
-            } else {
-                sfx_buffers.push(None);
+            let mut vars = Vec::new();
+            for pcm in &shared.bank.buffers[i] {
+                if pcm.is_empty() {
+                    vars.push(None);
+                } else if let Ok(ab) = ctx.create_buffer(1, pcm.len() as u32, sfx_sr) {
+                    let _ = ab.copy_to_channel(pcm, 0);
+                    vars.push(Some(ab));
+                } else {
+                    vars.push(None);
+                }
             }
+            sfx_buffers.push(vars);
         }
 
         // 3. Pre-bake a seamless 10-second stereo RainAmbience hardware loop (0% main-thread CPU!)
@@ -178,8 +191,10 @@ impl WebAudioEngine {
             ctx,
             master_gain,
             music_bus_gain,
+            music_duck_gain,
             music_enable_gain,
             sfx_bus_gain,
+            low_prio_sfx_gain,
             rain_bus_gain,
             _compressor: compressor,
             music_buffers,
@@ -197,7 +212,6 @@ impl WebAudioEngine {
             last_rain_bus_g: init_rain,
         };
 
-        // Start initial soundtrack with a gentle 1.0 s bloom
         engine.start_track(target_track, 0.0, 1.05);
         Ok(engine)
     }
@@ -220,7 +234,6 @@ impl WebAudioEngine {
             left[i] = l;
             right[i] = r;
         }
-        // Equal-power cosine crossfade tail -> head so the 10s loop seam is 100% inaudible
         for i in 0..xfade_frames {
             let (tl, tr) = rain.next_frame(1.0);
             let t = (i as f32) / (xfade_frames as f32);
@@ -291,7 +304,6 @@ impl WebAudioEngine {
         let t_start = now + delay_s.max(0.0);
         let t_end = t_start + fade_in_s.max(0.05);
 
-        // Gentle distance-curtain bloom: filter opens 1.4 kHz -> 20 kHz as gain rises 0 -> 1
         let _ = filter.frequency().set_value_at_time(1400.0, t_start);
         let _ = filter.frequency().exponential_ramp_to_value_at_time(20000.0, t_end);
         let _ = gain.gain().set_value_at_time(0.0001, t_start);
@@ -326,7 +338,6 @@ impl WebAudioEngine {
         let mut had_audible = false;
         if let Some(mut old) = self.current_music.take() {
             if now < old.start_at {
-                // Superseded before it even started playing — stop immediately!
                 let sched: &AudioScheduledSourceNode = old.source.as_ref();
                 let _ = sched.stop();
                 let _ = old.source.disconnect();
@@ -351,7 +362,6 @@ impl WebAudioEngine {
             }
         }
 
-        // Smooth 3-stage cinematic transition: 1.45s fade-out -> 0.25s breath -> 1.35s bloom
         let delay = if had_audible { 1.70 } else { 0.05 };
         self.start_track(track, delay, 1.35);
     }
@@ -400,7 +410,12 @@ impl WebAudioEngine {
         if idx >= SFX_COUNT {
             return;
         }
-        let Some(ab) = self.sfx_buffers[idx].as_ref() else {
+        let vars = &self.sfx_buffers[idx];
+        if vars.is_empty() {
+            return;
+        }
+        let v_slot = (cmd.variant as usize) % vars.len();
+        let Some(ab) = vars[v_slot].as_ref() else {
             return;
         };
         let pol = &SFX_POLICIES[idx];
@@ -449,9 +464,31 @@ impl WebAudioEngine {
         }
 
         if panner.connect_with_audio_node(&gain).is_err() { return; }
-        if gain.connect_with_audio_node(&self.sfx_bus_gain).is_err() { return; }
+
+        // Route into HDR high-priority vs duckable low-priority SFX bus!
+        let dest_bus = if pol.priority >= HDR_HIGH_PRIORITY {
+            &self.sfx_bus_gain
+        } else {
+            &self.low_prio_sfx_gain
+        };
+        if gain.connect_with_audio_node(dest_bus).is_err() { return; }
 
         if src.start().is_ok() {
+            // Hardware-scheduled HDR ducking when heavy weapons/explosions fire!
+            if pol.priority >= HDR_HIGH_PRIORITY && pol.priority < 10 && g > 0.25 {
+                let duck_low = (1.0 - (g * 0.42).min(0.48)).clamp(0.50, 0.85);
+                let p_low = self.low_prio_sfx_gain.gain();
+                let _ = p_low.cancel_scheduled_values(now);
+                let _ = p_low.set_target_at_time(duck_low, now, 0.012);
+                let _ = p_low.set_target_at_time(1.0, now + 0.08, 0.14);
+
+                let duck_mus = (1.0 - (g * 0.28).min(0.32)).clamp(0.65, 0.90);
+                let p_mus = self.music_duck_gain.gain();
+                let _ = p_mus.cancel_scheduled_values(now);
+                let _ = p_mus.set_target_at_time(duck_mus, now, 0.020);
+                let _ = p_mus.set_target_at_time(1.0, now + 0.12, 0.22);
+            }
+
             self.last_trigger_time[idx] = now;
             let dur = ab.duration() / (pitch as f64);
             self.active_sfx_ends.push((idx, now + dur));

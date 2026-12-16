@@ -1416,6 +1416,7 @@ fn main() {
                     let r_ref = &u_renderer;
                     audio.ingest_sim_events(
                         &sess.sim,
+                        &sess.state,
                         |wx, wy| r_ref.world_to_fb(wx, wy),
                         r_ref.layout.view_w, r_ref.layout.view_h, r_ref.zoom, false,
                     );
@@ -1822,6 +1823,7 @@ fn main() {
                         let r_ref = &renderer;
                         audio.ingest_sim_events(
                             &sess.sim,
+                            &sess.state,
                             |wx, wy| r_ref.world_to_fb(wx, wy),
                             r_ref.layout.view_w, r_ref.layout.view_h, r_ref.zoom, false,
                         );
@@ -2280,6 +2282,7 @@ fn main() {
                     let z = r_ref.zoom;
                     audio.ingest_sim_events(
                         &sess.sim,
+                        &sess.state,
                         |wx, wy| r_ref.world_to_fb(wx, wy),
                         vw, vh, z, false,
                     );

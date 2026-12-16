@@ -1749,6 +1749,7 @@ impl App {
                     let z = r_ref.zoom;
                     self.audio.ingest_sim_events(
                         &self.session.sim,
+                        &self.session.state,
                         |wx, wy| r_ref.world_to_fb(wx, wy),
                         vw,
                         vh,

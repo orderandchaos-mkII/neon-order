@@ -1,12 +1,16 @@
 // ============================================================================
-// NEON ORDER (Rust) — Low-Latency Native cpal Sound Engine Facade
+// NEON ORDER (Rust) — Low-Latency Native cpal / Hardware WebAudio Sound Engine
 //
 // Features:
 //   - Automatic ALSA / PipeWire output initialization via cpal (with zero-panic
 //     silent fallback in headless CLI benchmarks / tests).
+//   - Studio 27-class x 3-variant round-robin `sfx_pack.nosx` soundbank with
+//     exact 137-unit weapon classification (faction + chassis + caliber parity
+//     with `src/render/weapon_fx.rs`).
 //   - 100% GGPO Rollback & Replay Safe: audio ONLY fires from live/playback
 //     VisualEvents, never during rollback re-simulation!
-//   - Spatial 2D panning & WARNO-style zoom-dependent lowpass attenuation.
+//   - Spatial 2D panning, on-screen focus emphasis, Battlefield HDR priority
+//     ducking & WARNO-style zoom-dependent acoustics.
 // ============================================================================
 
 pub mod mixer;
@@ -28,11 +32,139 @@ use cpal::{SampleFormat, Stream, StreamConfig};
 
 use crate::audio::mixer::{AudioShared, PlayCmd, RealtimeMixer};
 use crate::audio::music::{MusicBank, MusicTrack};
-use crate::audio::synth::{SfxId, SoundBank, SFX_POLICIES};
+use crate::audio::synth::{SfxId, SoundBank, SFX_COUNT, SFX_POLICIES};
 #[cfg(target_arch = "wasm32")]
 use crate::audio::web_audio::WebAudioEngine;
+use crate::engine::factions::UNIT_DEFS;
 use crate::engine::sim::Simulation;
+use crate::engine::state::SimState;
 use crate::engine::types::*;
+
+/// Exact 137-unit weapon-to-SFX classifier (mirrors `src/render/weapon_fx.rs::classify_weapon_vfx`
+/// 1-to-1 so every unit's muzzle flash, projectile, and acoustic signature match seamlessly!).
+pub fn classify_weapon_sfx(def: &UnitDef, fam: u8) -> SfxId {
+    let fac = def.faction;
+    let is_inf = def.squad_size > 1;
+    let is_mech = matches!(
+        def.chassis_kind,
+        CHASSIS_MECH_STRIDER | CHASSIS_MECH_QUAD | CHASSIS_MECH_SPIDER
+    );
+
+    // 1. Bio-toxin / Neuro-toxin / Sonic / Psy-Staff (CHIMERA signature)
+    if fam == DMG_NEURO_TOXIN || matches!(def.id, 67 | 82 | 122) {
+        return SfxId::BioSonic;
+    }
+
+    // 2. Flamethrowers & Thermobaric Rockets (FERRUM Kiln/Furnace / Solaris vs TOS-1/Brimstone MLRS)
+    if fam == DMG_THERMOBARIC {
+        if def.range_px <= 145
+            || matches!(def.chassis_kind, CHASSIS_VEH_FLAME)
+            || matches!(def.id, 38 | 41 | 52 | 97)
+        {
+            return SfxId::Flamethrower;
+        }
+        return SfxId::MlrsSalvo;
+    }
+
+    // 3. EMP / Phase / Energy Lances
+    if fam == DMG_EMP_PHASE {
+        return SfxId::EmpPhase;
+    }
+
+    // 4. MLRS Rocket Artillery vs Precision ATGMs / SAMs / SEAD Missiles
+    if matches!(def.chassis_kind, CHASSIS_ART_MLRS) {
+        return SfxId::MlrsSalvo;
+    }
+    if fam == DMG_SEAD_ARM
+        || fam == DMG_HEAT_AT
+        || matches!(def.chassis_kind, CHASSIS_AA_SAM | CHASSIS_INF_ATGM)
+    {
+        return SfxId::AtgmLaunch;
+    }
+
+    // 5. Indirect Artillery: Mortars vs 155/203mm SPH Howitzers vs Chimera Reaper Rail-SPH
+    if matches!(def.chassis_kind, CHASSIS_ART_MORTAR) {
+        return SfxId::MortarPop;
+    }
+    if matches!(def.chassis_kind, CHASSIS_ART_SPH) {
+        if fac == FACTION_CHIMERA && matches!(def.id, 133) {
+            return SfxId::AegisRailgunHeavy; // Reaper Rail-SPH
+        }
+        return SfxId::Howitzer203;
+    }
+
+    // 6. Heavy Kinetic AP: Snipers vs AEGIS/CHIMERA Railguns vs FERRUM 125mm/152mm MBT Cannons
+    if fam == DMG_KINETIC_AP {
+        if matches!(def.chassis_kind, CHASSIS_INF_SNIPER) {
+            return SfxId::SniperRail;
+        }
+        if fac == FACTION_AEGIS || fac == FACTION_CHIMERA {
+            return SfxId::AegisRailgunHeavy;
+        }
+        return SfxId::FerrumCannon125;
+    }
+
+    // 7. Anti-Air Flak
+    if fam == DMG_AA_FLAK || matches!(def.chassis_kind, CHASSIS_AA_RADAR) {
+        return SfxId::FlakAA;
+    }
+
+    // 8. Heavy Machine Guns & Rotary Pintles vs 30-40mm IFV/BMPT/Strider Autocannons
+    if matches!(def.chassis_kind, CHASSIS_INF_MG | CHASSIS_VEH_APC | CHASSIS_AIR_GUNSHIP)
+        && fam != DMG_HE_BLAST
+    {
+        return SfxId::HeavyMg;
+    }
+    if fam == DMG_AUTOCANNON || matches!(def.chassis_kind, CHASSIS_VEH_IFV) {
+        return SfxId::Autocannon30;
+    }
+
+    // 9. HE Blast: Heavy MBT/TD/Mech main guns vs infantry Grenadiers / light mortars
+    if fam == DMG_HE_BLAST {
+        let is_heavy_gun = matches!(
+            def.chassis_kind,
+            CHASSIS_VEH_MBT | CHASSIS_VEH_TD | CHASSIS_VEH_HOVER | CHASSIS_MECH_QUAD | CHASSIS_MECH_SPIDER
+        );
+        if is_heavy_gun {
+            if def.dmg_family == DMG_KINETIC_AP && (fac == FACTION_AEGIS || fac == FACTION_CHIMERA) {
+                return SfxId::AegisRailgunHeavy;
+            }
+            return SfxId::FerrumCannon125;
+        }
+        if is_inf {
+            return SfxId::MortarPop;
+        }
+        if is_mech {
+            return SfxId::Autocannon30;
+        }
+        return SfxId::FerrumCannon125;
+    }
+
+    // 10. Small Arms — Faction-Authentic Infantry Rifles (AEGIS Pulse / FERRUM 7.62 / CHIMERA Flechette)!
+    if matches!(def.chassis_kind, CHASSIS_INF_SNIPER) {
+        return SfxId::SniperRail;
+    }
+    match fac {
+        FACTION_AEGIS => SfxId::AegisPulseRifle,
+        FACTION_CHIMERA => SfxId::ChimeraFlechette,
+        _ => SfxId::FerrumAutorifle,
+    }
+}
+
+#[inline]
+fn fallback_weapon_sfx(fam: u8) -> SfxId {
+    match fam {
+        DMG_KINETIC_AP => SfxId::AegisRailgunHeavy,
+        DMG_AUTOCANNON => SfxId::Autocannon30,
+        DMG_HEAT_AT | DMG_SEAD_ARM => SfxId::AtgmLaunch,
+        DMG_HE_BLAST => SfxId::FerrumCannon125,
+        DMG_EMP_PHASE => SfxId::EmpPhase,
+        DMG_AA_FLAK => SfxId::FlakAA,
+        DMG_THERMOBARIC => SfxId::Flamethrower,
+        DMG_NEURO_TOXIN => SfxId::BioSonic,
+        _ => SfxId::AegisPulseRifle,
+    }
+}
 
 pub struct SoundEngine {
     shared: Arc<AudioShared>,
@@ -44,6 +176,7 @@ pub struct SoundEngine {
     enable_hardware: bool,
     pub backend_label: String,
     rng: u32,
+    last_variant: [u8; SFX_COUNT],
     combat_heat: f32,
 }
 
@@ -85,6 +218,7 @@ impl SoundEngine {
             enable_hardware,
             backend_label: label,
             rng: 0x51a7_c0de,
+            last_variant: [255; SFX_COUNT],
             combat_heat: 0.18,
         }
     }
@@ -197,19 +331,45 @@ impl SoundEngine {
     }
 
     #[inline]
-    fn jitter_pitch(&mut self, sfx: SfxId) -> f32 {
+    fn next_rand(&mut self) -> u32 {
         let mut x = self.rng;
         x ^= x << 13;
         x ^= x >> 17;
         x ^= x << 5;
         self.rng = x;
+        x
+    }
+
+    #[inline]
+    fn jitter_pitch(&mut self, sfx: SfxId) -> f32 {
+        let x = self.next_rand();
         let r = (((x & 0xffff) as f32) / 32768.0) - 1.0; // -1..+1
         1.0 + r * SFX_POLICIES[sfx as usize].pitch_jitter
     }
 
+    /// True non-repeating round-robin variant picker (never plays the exact same variant twice in a row!).
+    #[inline]
+    fn pick_variant(&mut self, sfx: SfxId) -> u8 {
+        let idx = sfx as usize;
+        let count = self.shared.bank.variant_count(idx);
+        if count <= 1 {
+            return 0;
+        }
+        let prev = self.last_variant[idx] as usize;
+        let pick = if prev < count {
+            let step = 1 + ((self.next_rand() as usize) % (count - 1));
+            (prev + step) % count
+        } else {
+            (self.next_rand() as usize) % count
+        };
+        self.last_variant[idx] = pick as u8;
+        pick as u8
+    }
+
     pub fn play_ui(&mut self, sfx: SfxId) {
         let pitch = self.jitter_pitch(sfx);
-        let cmd = PlayCmd { sfx, pan: 0.0, gain: 1.0, pitch, lowpass: 1.0 };
+        let variant = self.pick_variant(sfx);
+        let cmd = PlayCmd { sfx, variant, pan: 0.0, gain: 1.0, pitch, lowpass: 1.0 };
         #[cfg(target_arch = "wasm32")]
         {
             if let Some(engine) = self.web_audio.borrow_mut().as_mut() {
@@ -227,19 +387,28 @@ impl SoundEngine {
         let dx = ((screen_x as f32) - cx) / cx.max(1.0);
         let dy = ((screen_y as f32) - cy) / cy.max(1.0);
         let dist = (dx * dx + dy * dy).sqrt();
-        if dist > 2.3 { return; } // far off-screen — cull silently!
+        if dist > 2.35 { return; } // far off-screen — cull silently!
 
-        let pan = (dx * 0.85).clamp(-0.9, 0.9);
-        let dist_att = (1.0 / (1.0 + dist * dist * 0.55)).clamp(0.12, 1.0);
-        // WARNO-style zoom acoustics: zoomed-in = crisp & loud, zoomed-out = softer & subtly filtered
-        let zoom_gain = (0.72 + zoom_factor * 0.28).clamp(0.65, 1.15);
-        let lowpass = (1.0 - dist * 0.32 - (1.0 - zoom_factor.min(1.0)) * 0.35).clamp(0.22, 1.0);
+        let pan = (dx * 0.85).clamp(-0.90, 0.90);
+        // Smooth inverse-square distance falloff + subtle focal boost right inside the camera center
+        let dist_att = (1.0 / (1.0 + dist * dist * 0.52)).clamp(0.14, 1.0);
+        let center_focus = if dist < 0.65 { 1.08 } else { 1.0 };
+        // WARNO-style zoom acoustics: close-in = crisp & visceral, strategic zoom-out = warm cohesive battle rumble
+        let zoom_gain = (0.74 + zoom_factor * 0.28).clamp(0.66, 1.16);
+        let zoom_lp = if zoom_factor >= 1.0 {
+            1.0
+        } else {
+            (0.60 + zoom_factor * 0.40).clamp(0.45, 1.0)
+        };
+        let lowpass = (zoom_lp - dist * 0.28).clamp(0.22, 1.0);
         let pitch = self.jitter_pitch(sfx);
+        let variant = self.pick_variant(sfx);
 
         let cmd = PlayCmd {
             sfx,
+            variant,
             pan,
-            gain: dist_att * zoom_gain,
+            gain: dist_att * center_focus * zoom_gain,
             pitch,
             lowpass,
         };
@@ -254,8 +423,16 @@ impl SoundEngine {
     }
 
     /// Ingest simulation presentation events (NEVER called during GGPO rollback!).
-    pub fn ingest_sim_events<F>(&mut self, sim: &Simulation, mut world_to_screen: F, view_w: i32, view_h: i32, zoom_factor: f32, fast_forward: bool)
-    where
+    pub fn ingest_sim_events<F>(
+        &mut self,
+        sim: &Simulation,
+        state: &SimState,
+        mut world_to_screen: F,
+        view_w: i32,
+        view_h: i32,
+        zoom_factor: f32,
+        fast_forward: bool,
+    ) where
         F: FnMut(i32, i32) -> (i32, i32),
     {
         if fast_forward { return; }
@@ -265,15 +442,23 @@ impl SoundEngine {
             let (sx, sy) = world_to_screen(ev.x0 as i32, ev.y0 as i32);
             let sfx = match ev.kind {
                 VEV_MUZZLE => {
-                    heat_bump += 0.015;
-                    match ev.val as u8 {
-                        DMG_KINETIC_AP => SfxId::RailCannon,
-                        DMG_AUTOCANNON => SfxId::Autocannon,
-                        DMG_HEAT_AT | DMG_HE_BLAST => SfxId::HeatRocket,
-                        DMG_EMP_PHASE => SfxId::EmpPhase,
-                        DMG_AA_FLAK => SfxId::FlakAA,
-                        _ => SfxId::SmallArms,
-                    }
+                    let fam = ev.val as u8;
+                    let sfx_id = if ev.src_unit >= 0 && (ev.src_unit as usize) < MAX_UNITS {
+                        let ut = state.u_type[ev.src_unit as usize] as usize;
+                        if ut < UNIT_DEFS.len() {
+                            classify_weapon_sfx(&UNIT_DEFS[ut], fam)
+                        } else {
+                            fallback_weapon_sfx(fam)
+                        }
+                    } else {
+                        fallback_weapon_sfx(fam)
+                    };
+                    heat_bump += match sfx_id {
+                        SfxId::Howitzer203 | SfxId::AegisRailgunHeavy | SfxId::FerrumCannon125 | SfxId::MlrsSalvo => 0.036,
+                        SfxId::Flamethrower | SfxId::BioSonic | SfxId::AtgmLaunch | SfxId::Autocannon30 => 0.022,
+                        _ => 0.012,
+                    };
+                    sfx_id
                 }
                 VEV_HIT | VEV_BLDG_HIT => SfxId::HitImpact,
                 VEV_BOUNCE => { heat_bump += 0.02; SfxId::ArmorBounce }

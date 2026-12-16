@@ -210,10 +210,22 @@ fn test_6_lockfree_audio_mixer_and_reactive_music_stress() {
     let t0 = Instant::now();
     let bank = SoundBank::build(None);
     let synth_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    assert!(bank.pack_loaded, "Expected studio assets/sfx_pack.nosx to load cleanly");
     assert_eq!(bank.buffers.len(), SFX_COUNT);
-    for (i, b) in bank.buffers.iter().enumerate() {
-        assert!(!b.is_empty(), "SFX {i} buffer empty");
-        assert!(b.iter().all(|s| s.is_finite() && s.abs() <= 1.01));
+    for (i, vars) in bank.buffers.iter().enumerate() {
+        assert!(!vars.is_empty(), "SFX {i} variant list empty");
+        if i < neon_order::audio::synth::SFX_PACK_CLASSES {
+            assert_eq!(vars.len(), neon_order::audio::synth::SFX_VARIANTS, "SFX {i} should have 3 round-robin variants");
+        }
+        for (vi, b) in vars.iter().enumerate() {
+            assert!(!b.is_empty(), "SFX {i} v{vi} buffer empty");
+            assert!(b.iter().all(|s| s.is_finite() && s.abs() <= 1.01), "SFX {i} v{vi} out of bounds");
+        }
+    }
+    // Verify all 137 UNIT_DEFS map cleanly into our studio SFX bank
+    for def in &UNIT_DEFS {
+        let sfx = neon_order::audio::classify_weapon_sfx(def, def.dmg_family);
+        assert!((sfx as usize) < SFX_COUNT);
     }
 
     let shared = AudioShared::new(bank);
@@ -221,15 +233,17 @@ fn test_6_lockfree_audio_mixer_and_reactive_music_stress() {
 
     // Flood lock-free queue with 120 simultaneous combat events (300-unit mega-battle burst!)
     for k in 0..120 {
-        let sfx = match k % 5 {
-            0 => SfxId::SmallArms,
-            1 => SfxId::Autocannon,
-            2 => SfxId::RailCannon,
-            3 => SfxId::ExplosionHeavy,
-            _ => SfxId::PhaseBlink,
+        let sfx = match k % 6 {
+            0 => SfxId::AegisPulseRifle,
+            1 => SfxId::Autocannon30,
+            2 => SfxId::AegisRailgunHeavy,
+            3 => SfxId::FerrumCannon125,
+            4 => SfxId::ExplosionHeavy,
+            _ => SfxId::BioSonic,
         };
         shared.queue.push(PlayCmd {
             sfx,
+            variant: (k % 3) as u8,
             pan: ((k % 11) as f32 - 5.0) * 0.16,
             gain: 1.0,
             pitch: 1.0,
@@ -255,7 +269,7 @@ fn test_6_lockfree_audio_mixer_and_reactive_music_stress() {
     assert!(vox >= 5, "Expected active SFX voices mixed (throttled per-class), got {vox}");
     assert!(peak > 0.35 && peak <= 1.0, "Expected punchy bounded SFX+music output, peak={peak}");
     println!(
-        "[PASS] Test 6: Lock-free 64-voice cpal mixer (synth={:.1} ms, 2048-frame mix={:.1} µs, peak={:.3}, rms={:.3}, active_vox={})",
+        "[PASS] Test 6: Lock-free 64-voice HDR cpal mixer + 81-clip NOSX bank (load={:.1} ms, 2048-frame mix={:.1} µs, peak={:.3}, rms={:.3}, active_vox={})",
         synth_ms, mix_us, peak, rms, vox
     );
 }

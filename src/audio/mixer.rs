@@ -1,12 +1,14 @@
 // ============================================================================
-// NEON ORDER (Rust) — Zero-Lock Real-Time 64-Voice Spatial Audio Mixer
+// NEON ORDER (Rust) — Zero-Lock Real-Time 64-Voice Spatial HDR Audio Mixer
 //
 // Architecture:
 //   - Fixed-capacity Lock-Free SPSC RingBuffer (AtomicUsize Acquire/Release)
 //   - ZERO heap allocations & ZERO mutexes inside the cpal audio callback!
-//   - 64 priority-stealing voices with linear interpolation, stereo equal-power
-//     panning, per-voice distance/zoom lowpass filtering, and master tanh soft
-//     clipper + automatic music ducking for crystal-clear 300-unit mega-battles.
+//   - 64 priority-stealing voices with 3-variant round-robin playback, linear
+//     interpolation, equal-power stereo panning, per-voice distance/zoom
+//     lowpass filtering, Battlefield HDR priority ducking (high-priority heavy
+//     cannons/explosions duck background small-arms chatter 4-7 dB!), automatic
+//     music/rain ducking, and warm analog tanh soft-clipping master bus.
 // ============================================================================
 
 use std::cell::UnsafeCell;
@@ -19,10 +21,14 @@ use crate::audio::synth::{SfxId, SoundBank, SFX_COUNT, SFX_POLICIES};
 
 pub const MAX_VOICES: usize = 64;
 const CMD_QUEUE_CAP: usize = 256; // power of 2!
+/// Priority threshold for HDR foreground authority (Heavy Railguns, 125mm MBT,
+/// 203mm Howitzers, Flamers, Bio-Sonic, Explosions, Building Collapse, UI).
+pub const HDR_HIGH_PRIORITY: u8 = 6;
 
 #[derive(Clone, Copy)]
 pub struct PlayCmd {
     pub sfx: SfxId,
+    pub variant: u8,   // round-robin variant index (0..2)
     pub pan: f32,      // -1.0 (left) .. +1.0 (right)
     pub gain: f32,     // 0.0 .. 1.5
     pub pitch: f32,    // 0.7 .. 1.4
@@ -31,7 +37,7 @@ pub struct PlayCmd {
 
 impl Default for PlayCmd {
     fn default() -> Self {
-        Self { sfx: SfxId::UiSelect, pan: 0.0, gain: 0.0, pitch: 1.0, lowpass: 1.0 }
+        Self { sfx: SfxId::UiSelect, variant: 0, pan: 0.0, gain: 0.0, pitch: 1.0, lowpass: 1.0 }
     }
 }
 
@@ -124,6 +130,7 @@ impl AudioShared {
 struct Voice {
     active: bool,
     sfx_idx: usize,
+    variant: u8,
     priority: u8,
     pos: f32,
     step: f32,
@@ -138,6 +145,7 @@ impl Default for Voice {
         Self {
             active: false,
             sfx_idx: 0,
+            variant: 0,
             priority: 0,
             pos: 0.0,
             step: 1.0,
@@ -156,6 +164,7 @@ pub struct RealtimeMixer {
     music: SoundtrackPlayer,
     rain: RainAmbience,
     out_rate: f32,
+    hdr_env: f32,
     duck_env: f32,
     sample_clock: u64,
     last_trigger_sample: [u64; SFX_COUNT],
@@ -169,6 +178,7 @@ impl RealtimeMixer {
             music: SoundtrackPlayer::new(out_sample_rate),
             rain: RainAmbience::new(out_sample_rate),
             out_rate: out_sample_rate.max(8000) as f32,
+            hdr_env: 0.0,
             duck_env: 0.0,
             sample_clock: 1_000_000,
             last_trigger_sample: [0; SFX_COUNT],
@@ -177,7 +187,7 @@ impl RealtimeMixer {
 
     fn spawn_voice(&mut self, cmd: PlayCmd) {
         let idx = cmd.sfx as usize;
-        if idx >= SFX_COUNT || self.shared.bank.buffers[idx].is_empty() {
+        if idx >= SFX_COUNT || self.shared.bank.variant_pcm(idx, cmd.variant).is_empty() {
             return;
         }
         let pol = &SFX_POLICIES[idx];
@@ -224,6 +234,7 @@ impl RealtimeMixer {
         self.voices[slot] = Voice {
             active: true,
             sfx_idx: idx,
+            variant: cmd.variant,
             priority: pol.priority,
             pos: 0.0,
             step: (cmd.pitch.clamp(0.5, 2.0) * rate_ratio).max(0.1),
@@ -260,15 +271,17 @@ impl RealtimeMixer {
 
         let ch = channels.max(1);
         let frames = output.len() / ch;
-        let bufs = &self.shared.bank.buffers;
+        let bank = &self.shared.bank;
 
         for f in 0..frames {
-            let mut sfx_l = 0.0f32;
-            let mut sfx_r = 0.0f32;
+            let mut high_l = 0.0f32;
+            let mut high_r = 0.0f32;
+            let mut low_l = 0.0f32;
+            let mut low_r = 0.0f32;
 
             for v in &mut self.voices {
                 if !v.active { continue; }
-                let data = &bufs[v.sfx_idx];
+                let data = bank.variant_pcm(v.sfx_idx, v.variant);
                 let i0 = v.pos as usize;
                 if i0 >= data.len() {
                     v.active = false;
@@ -278,16 +291,33 @@ impl RealtimeMixer {
                 let frac = v.pos - (i0 as f32);
                 let raw = data[i0] * (1.0 - frac) + data[i1] * frac;
                 v.lp_state += v.lp_alpha * (raw - v.lp_state);
-                sfx_l += v.lp_state * v.gain_l;
-                sfx_r += v.lp_state * v.gain_r;
+                let sl = v.lp_state * v.gain_l;
+                let sr = v.lp_state * v.gain_r;
+                if v.priority >= HDR_HIGH_PRIORITY {
+                    high_l += sl;
+                    high_r += sr;
+                } else {
+                    low_l += sl;
+                    low_r += sr;
+                }
                 v.pos += v.step;
             }
+
+            // Battlefield HDR priority bus: heavy cannons, railguns, howitzers & explosions
+            // smoothly duck background small-arms & impact chatter 4..7 dB for crystal punch!
+            let high_energy = (high_l.abs() + high_r.abs()).min(1.6);
+            let hdr_coeff = if high_energy > self.hdr_env { 0.012 } else { 0.00028 };
+            self.hdr_env += (high_energy - self.hdr_env) * hdr_coeff;
+            let low_duck = (1.0 - self.hdr_env * 0.44).clamp(0.45, 1.0);
+
+            let sfx_l = high_l + low_l * low_duck;
+            let sfx_r = high_r + low_r * low_duck;
 
             // Smooth auto-ducking of music bed during heavy artillery/explosions
             let sfx_energy = (sfx_l.abs() + sfx_r.abs()).min(1.5);
             let duck_coeff = if sfx_energy > self.duck_env { 0.004 } else { 0.00018 };
             self.duck_env += (sfx_energy - self.duck_env) * duck_coeff;
-            let music_duck = (1.0 - self.duck_env * 0.28).clamp(0.55, 1.0);
+            let music_duck = (1.0 - self.duck_env * 0.30).clamp(0.52, 1.0);
 
             let (ml, mr) = self.music.next_frame(
                 &self.shared.music_bank,
