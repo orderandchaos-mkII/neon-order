@@ -48,6 +48,11 @@ fn main() {
         run_dump_docs_shots(dir);
         return;
     }
+    if let Some(pos) = args.iter().position(|a| a == "--dump-menu-shots") {
+        let dir = args.get(pos + 1).map(|s| s.as_str()).unwrap_or("target/menu_shots");
+        run_dump_menu_shots(dir);
+        return;
+    }
 
     let event_loop = EventLoop::new().expect("create event loop");
     event_loop.set_control_flow(ControlFlow::Poll);
@@ -441,10 +446,10 @@ fn run_headless_screenshots(dir: &str) {
     renderer.render(&fx_s, &BTreeSet::new(), false, 1.0, AudioHudState { muted: false, music_on: true, active_voices: 20 }, &disp);
     fx_s.sim.ev_count = 2;
     fx_s.sim.events[0] = neon_order::engine::types::VisualEvent {
-        kind: VEV_EXPLOSION, team: 0, x0: (117 * TILE_PX) as i16, y0: (118 * TILE_PX) as i16, x1: 28, y1: UTYPE_WALKER as i16, val: 0, text: "",
+        kind: VEV_EXPLOSION, team: 0, x0: (117 * TILE_PX) as i16, y0: (118 * TILE_PX) as i16, x1: 28, y1: UTYPE_WALKER as i16, val: 0, src_unit: -1, text: "",
     };
     fx_s.sim.events[1] = neon_order::engine::types::VisualEvent {
-        kind: VEV_BUILDING_COLLAPSE, team: 0, x0: (111 * TILE_PX) as i16, y0: (117 * TILE_PX) as i16, x1: 36, y1: 0, val: 0, text: "",
+        kind: VEV_BUILDING_COLLAPSE, team: 0, x0: (111 * TILE_PX) as i16, y0: (117 * TILE_PX) as i16, x1: 36, y1: 0, val: 0, src_unit: -1, text: "",
     };
     renderer.ingest_events(&fx_s.sim, &fx_s.state);
     for _ in 0..7 {
@@ -1006,5 +1011,165 @@ fn run_dump_docs_shots(dir: &str) {
     renderer.ability_mode = AbilityMode::None;
 
     println!("Wrote 7 Full-HD (1920x1080) documentation screenshots to {dir}");
+}
+
+fn run_dump_menu_shots(dir: &str) {
+    use neon_order::render::menu_ui::{MenuScreen, OptionsTab, SkirmishStep};
+
+    let _ = std::fs::create_dir_all(dir);
+    let mut renderer = PixelRenderer::with_size(1920, 1080);
+    let disp = DisplaySettings { win_w: 1920, win_h: 1080, ..DisplaySettings::default() };
+    let empty_sel = BTreeSet::new();
+
+    let mut sess = GameSession::new_on_map(0x51a7_c0de, 2, 0);
+    sess.init_custom_match_with_diff(
+        0x51a7_c0de,
+        2,
+        0,
+        ArmyDeck::starter_deck(FACTION_AEGIS),
+        ArmyDeck::starter_deck(FACTION_FERRUM),
+        AI_DIFF_HARD,
+    );
+    // Advance live battle slightly so pause/HUD/epilogue have active units & battlefield behind them
+    for _ in 0..95 {
+        sess.step_live();
+        renderer.ingest_events(&sess.sim, &sess.state);
+        renderer.step_fx();
+    }
+    let aa_id = sess.state.spawn_unit(0, 27, (108 * TILE_PX) << FP_SHIFT, (122 * TILE_PX) << FP_SHIFT, 1) as usize;
+    let sph_id = sess.state.spawn_unit(0, 24, (102 * TILE_PX) << FP_SHIFT, (126 * TILE_PX) << FP_SHIFT, 1) as usize;
+    let jmp_id = sess.state.spawn_unit(0, 1, (105 * TILE_PX) << FP_SHIFT, (118 * TILE_PX) << FP_SHIFT, 1) as usize;
+    let phs_id = sess.state.spawn_unit(0, 2, (107 * TILE_PX) << FP_SHIFT, (120 * TILE_PX) << FP_SHIFT, 1) as usize;
+    let ifv_id = sess.state.spawn_unit(0, 6, (103 * TILE_PX) << FP_SHIFT, (122 * TILE_PX) << FP_SHIFT, 1) as usize;
+    sess.state.req[0] = 345;
+    let mut sp_sel = BTreeSet::new();
+    for u in [aa_id, sph_id, jmp_id, phs_id, ifv_id] {
+        sp_sel.insert(u);
+    }
+    renderer.control_groups = std::array::from_fn(|_| Vec::new());
+    renderer.control_groups[0] = vec![aa_id, sph_id, jmp_id, phs_id, ifv_id];
+    renderer.control_groups[1] = vec![jmp_id, phs_id];
+    renderer.control_groups[2] = vec![sph_id, ifv_id];
+    renderer.set_zoom_instant(0.84);
+    renderer.center_camera_on_world(108 * TILE_PX, 122 * TILE_PX);
+    renderer.mouse_fb_x = 0;
+    renderer.mouse_fb_y = 0;
+
+    let snap = |r: &mut PixelRenderer, s: &GameSession, sel: &BTreeSet<usize>, paused: bool, name: &str| {
+        r.render(s, sel, paused, 1.0, AudioHudState { muted: false, music_on: true, active_voices: 16 }, &disp);
+        r.write_png(&format!("{dir}/{name}")).expect("write menu shot png");
+    };
+
+    // 01: Title Screen
+    renderer.show_armory = false;
+    renderer.show_launch_menu = true;
+    renderer.menu.screen = MenuScreen::Title;
+    renderer.menu.title_focus = 0;
+    snap(&mut renderer, &sess, &empty_sel, true, "01_title.png");
+
+    // 02: Skirmish Setup — Theater
+    renderer.menu.screen = MenuScreen::SkirmishSetup;
+    renderer.menu.skirmish_step = SkirmishStep::Theater;
+    snap(&mut renderer, &sess, &empty_sel, true, "02_skirmish_theater.png");
+
+    // 03: Skirmish Setup — Battlegroups
+    renderer.menu.skirmish_step = SkirmishStep::Battlegroups;
+    snap(&mut renderer, &sess, &empty_sel, true, "03_skirmish_battlegroups.png");
+
+    // 04: Skirmish Setup — AI Commander
+    renderer.menu.skirmish_step = SkirmishStep::CommandAi;
+    snap(&mut renderer, &sess, &empty_sel, true, "04_skirmish_ai.png");
+
+    // 05: WARNO 3-Column Regiment Picker
+    renderer.menu.screen = MenuScreen::RegimentPicker;
+    renderer.menu.reg_team = 0;
+    renderer.menu.reg_filter_faction = -1;
+    renderer.menu.reg_selected_fac = FACTION_AEGIS;
+    renderer.menu.reg_selected_idx = 1;
+    snap(&mut renderer, &sess, &empty_sel, true, "05_regiment_picker.png");
+
+    // 06: Options — Display
+    renderer.menu.screen = MenuScreen::Options;
+    renderer.menu.options_tab = OptionsTab::Display;
+    snap(&mut renderer, &sess, &empty_sel, true, "06_options_display.png");
+
+    // 07: Options — Audio
+    renderer.menu.options_tab = OptionsTab::Audio;
+    snap(&mut renderer, &sess, &empty_sel, true, "07_options_audio.png");
+
+    // 08: Options — Controls
+    renderer.menu.options_tab = OptionsTab::Controls;
+    snap(&mut renderer, &sess, &empty_sel, true, "08_options_controls.png");
+
+    // 09: Field Manual — Combat Doctrine
+    renderer.menu.screen = MenuScreen::FieldManual;
+    renderer.menu.guide_chapter = 0;
+    snap(&mut renderer, &sess, &empty_sel, true, "09_field_manual.png");
+
+    // 10: Replay Archive
+    renderer.menu.screen = MenuScreen::Replays;
+    snap(&mut renderer, &sess, &empty_sel, true, "10_replay_archive.png");
+
+    // 11: Studio Armory — Platoon OOB + 4-Side Armor Dossier
+    renderer.show_launch_menu = false;
+    renderer.show_armory = true;
+    renderer.menu.screen = MenuScreen::InGame;
+    renderer.armory.select_faction(FACTION_FERRUM);
+    if let Some(idx) = renderer.armory.saved_armies.iter().position(|d| d.name == "CAIMAN SKY-IRON PURGE") {
+        renderer.armory.active_army_idx = idx;
+        renderer.armory.active_deck = renderer.armory.saved_armies[idx].clone();
+    }
+    renderer.armory.picker_tab = None;
+    renderer.armory.platoon_view = true;
+    if let Some(cidx) = renderer.armory.active_deck.cards.iter().position(|c| c.unit_type == 116) {
+        renderer.armory.selected_card_idx = Some(cidx);
+        renderer.armory.inspected_unit = 116;
+    }
+    renderer.armory.turntable_frame = 18;
+    snap(&mut renderer, &sess, &empty_sel, true, "11_armory_platoons.png");
+
+    // 12: Studio Armory — Unit Picker w/ Trait Filter Chips
+    renderer.armory.platoon_view = false;
+    renderer.armory.picker_tab = Some(TAB_ARM);
+    renderer.armory.picker_trait_filter = 0;
+    snap(&mut renderer, &sess, &empty_sel, true, "12_armory_picker.png");
+
+    // 13a: Unified Floating In-Game Tactical HUD (Human Player — Call-In Cards, +WAVE & Orders Matrix!)
+    sess.state.blue_ai = 0;
+    renderer.show_armory = false;
+    renderer.show_launch_menu = false;
+    renderer.menu.screen = MenuScreen::InGame;
+    renderer.fog_of_war = true;
+    renderer.active_deck_tab = TAB_INF;
+    renderer.update_fog_of_war(&sess.state, true);
+    snap(&mut renderer, &sess, &sp_sel, false, "13_unified_hud.png");
+
+    // 13b: Single Selected Unit Dossier + Full Orders Matrix
+    let mut one_sel = BTreeSet::new();
+    one_sel.insert(ifv_id);
+    snap(&mut renderer, &sess, &one_sel, false, "13b_unified_hud_single.png");
+
+    // 14: Citizen Sleeper Frosted Blur Pause Overlay (over live battle!)
+    renderer.menu.screen = MenuScreen::Paused;
+    snap(&mut renderer, &sess, &sp_sel, true, "14_pause_frosted.png");
+
+    // 15: Wasteland Atmospheric Victory Epilogue
+    sess.state.winner = 0;
+    sess.state.score[0] = 2000;
+    sess.state.score[1] = 1140;
+    sess.state.kills[0] = 42;
+    sess.state.kills[1] = 19;
+    renderer.menu.screen = MenuScreen::EndGame;
+    snap(&mut renderer, &sess, &empty_sel, true, "15_victory_epilogue.png");
+
+    // 16: 1280x720 Compact Responsiveness Check (HUD)
+    sess.state.winner = -1;
+    renderer.resize_fb(1280, 720);
+    renderer.menu.screen = MenuScreen::InGame;
+    let disp720 = DisplaySettings { win_w: 1280, win_h: 720, ..DisplaySettings::default() };
+    renderer.render(&sess, &one_sel, false, 1.0, AudioHudState { muted: false, music_on: true, active_voices: 16 }, &disp720);
+    renderer.write_png(&format!("{dir}/16_hud_720p.png")).expect("write 720p hud png");
+
+    println!("Wrote 17 menu & HUD QA screenshots (1080p + 720p) to {dir}");
 }
 

@@ -1,0 +1,4552 @@
+{
+  "aegis_line": {
+    "unit_id": 13,
+    "mode": "infantry",
+    "pose_style": "rifle",
+    "frame_w": 96,
+    "frame_h": 96,
+    "facings": 8,
+    "anim_frames": 10,
+    "world_span": 2.1,
+    "anchor_y_frac": 0.78,
+    "render_scale": 0.215,
+    "body": {
+      "glb": "assets/models_3d/infantry/aegis_body_trooper.glb",
+      "size": 1.25,
+      "size_axis": "z",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "weapon": {
+      "glb": "assets/models_3d/infantry/aegis_wep_pulse_rifle.glb",
+      "size": 0.88,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": -8.0,
+      "offset_xyz": [
+        0.3,
+        -0.05,
+        0.78
+      ]
+    }
+  },
+  "aegis_grenadier": {
+    "unit_id": 95,
+    "mode": "infantry",
+    "pose_style": "heavy",
+    "frame_w": 96,
+    "frame_h": 96,
+    "facings": 8,
+    "anim_frames": 10,
+    "world_span": 2.25,
+    "anchor_y_frac": 0.78,
+    "render_scale": 0.23,
+    "body": {
+      "glb": "assets/models_3d/infantry/aegis_body_trooper.glb",
+      "size": 1.25,
+      "size_axis": "z",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "weapon": {
+      "glb": "assets/models_3d/infantry/aegis_wep_rotary_agl.glb",
+      "size": 0.9,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": -8.0,
+      "offset_xyz": [
+        0.3,
+        -0.06,
+        0.7
+      ]
+    }
+  },
+  "aegis_atgm": {
+    "unit_id": 96,
+    "mode": "infantry",
+    "pose_style": "shoulder",
+    "frame_w": 96,
+    "frame_h": 96,
+    "facings": 8,
+    "anim_frames": 10,
+    "world_span": 2.45,
+    "anchor_y_frac": 0.8,
+    "render_scale": 0.25,
+    "body": {
+      "glb": "assets/models_3d/infantry/aegis_body_trooper.glb",
+      "size": 1.25,
+      "size_axis": "z",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "weapon": {
+      "glb": "assets/models_3d/infantry/aegis_wep_missile_tube.glb",
+      "size": 1.08,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 0.0,
+      "pitch_offset_deg": -12.0,
+      "offset_xyz": [
+        0.14,
+        -0.18,
+        0.95
+      ]
+    }
+  },
+  "aegis_breacher": {
+    "unit_id": 0,
+    "mode": "infantry",
+    "pose_style": "shield",
+    "frame_w": 96,
+    "frame_h": 96,
+    "facings": 8,
+    "anim_frames": 10,
+    "world_span": 2.25,
+    "anchor_y_frac": 0.78,
+    "render_scale": 0.23,
+    "body": {
+      "glb": "assets/models_3d/infantry/aegis_body_trooper.glb",
+      "size": 1.25,
+      "size_axis": "z",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "weapon": {
+      "glb": "assets/models_3d/infantry/aegis_wep_shotgun.glb",
+      "size": 0.84,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": -4.0,
+      "offset_xyz": [
+        0.32,
+        -0.16,
+        0.76
+      ]
+    },
+    "offhand": {
+      "glb": "assets/models_3d/infantry/aegis_offhand_shield.glb",
+      "size": 0.86,
+      "size_axis": "z",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        0.3,
+        0.22,
+        0.58
+      ]
+    }
+  },
+  "aegis_jumper": {
+    "unit_id": 1,
+    "mode": "infantry",
+    "pose_style": "rifle",
+    "frame_w": 96,
+    "frame_h": 96,
+    "facings": 8,
+    "anim_frames": 10,
+    "world_span": 2.25,
+    "anchor_y_frac": 0.78,
+    "render_scale": 0.23,
+    "body": {
+      "glb": "assets/models_3d/infantry/aegis_body_recon_exo.glb",
+      "size": 1.25,
+      "size_axis": "z",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "weapon": {
+      "glb": "assets/models_3d/infantry/aegis_wep_pulse_rifle.glb",
+      "size": 0.86,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": -8.0,
+      "offset_xyz": [
+        0.3,
+        -0.05,
+        0.78
+      ]
+    },
+    "backpack": {
+      "glb": "assets/models_3d/infantry/aegis_pack_jetpack.glb",
+      "size": 0.68,
+      "size_axis": "z",
+      "yaw_offset_deg": 270.0,
+      "offset_xyz": [
+        -0.22,
+        0.0,
+        0.8
+      ]
+    }
+  },
+  "aegis_phase": {
+    "unit_id": 2,
+    "mode": "infantry",
+    "pose_style": "rifle",
+    "frame_w": 96,
+    "frame_h": 96,
+    "facings": 8,
+    "anim_frames": 10,
+    "world_span": 2.2,
+    "anchor_y_frac": 0.78,
+    "render_scale": 0.225,
+    "body": {
+      "glb": "assets/models_3d/infantry/aegis_body_recon_exo.glb",
+      "size": 1.25,
+      "size_axis": "z",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "weapon": {
+      "glb": "assets/models_3d/infantry/aegis_wep_plasma_lance.glb",
+      "size": 0.92,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": -8.0,
+      "offset_xyz": [
+        0.3,
+        -0.05,
+        0.76
+      ]
+    }
+  },
+  "aegis_sniper": {
+    "unit_id": 3,
+    "mode": "infantry",
+    "pose_style": "sniper",
+    "frame_w": 96,
+    "frame_h": 96,
+    "facings": 8,
+    "anim_frames": 10,
+    "world_span": 2.45,
+    "anchor_y_frac": 0.78,
+    "render_scale": 0.25,
+    "body": {
+      "glb": "assets/models_3d/infantry/aegis_body_recon_exo.glb",
+      "size": 1.25,
+      "size_axis": "z",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "weapon": {
+      "glb": "assets/models_3d/infantry/aegis_wep_rail_sniper.glb",
+      "size": 1.18,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": -6.0,
+      "offset_xyz": [
+        0.36,
+        -0.05,
+        0.79
+      ]
+    }
+  },
+  "aegis_ew_team": {
+    "unit_id": 5,
+    "mode": "infantry",
+    "pose_style": "rifle",
+    "frame_w": 96,
+    "frame_h": 96,
+    "facings": 8,
+    "anim_frames": 10,
+    "world_span": 2.3,
+    "anchor_y_frac": 0.78,
+    "render_scale": 0.235,
+    "body": {
+      "glb": "assets/models_3d/infantry/aegis_body_recon_exo.glb",
+      "size": 1.25,
+      "size_axis": "z",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "weapon": {
+      "glb": "assets/models_3d/infantry/aegis_wep_pulse_rifle.glb",
+      "size": 0.84,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": -8.0,
+      "offset_xyz": [
+        0.28,
+        -0.05,
+        0.78
+      ]
+    },
+    "backpack": {
+      "glb": "assets/models_3d/infantry/aegis_pack_ew_comm.glb",
+      "size": 0.78,
+      "size_axis": "z",
+      "yaw_offset_deg": 270.0,
+      "offset_xyz": [
+        -0.22,
+        0.0,
+        0.82
+      ]
+    }
+  },
+  "aegis_cmd_inf": {
+    "unit_id": 8,
+    "mode": "infantry",
+    "pose_style": "rifle",
+    "frame_w": 96,
+    "frame_h": 96,
+    "facings": 8,
+    "anim_frames": 10,
+    "world_span": 2.3,
+    "anchor_y_frac": 0.78,
+    "render_scale": 0.235,
+    "body": {
+      "glb": "assets/models_3d/infantry/aegis_body_trooper.glb",
+      "size": 1.25,
+      "size_axis": "z",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "weapon": {
+      "glb": "assets/models_3d/infantry/aegis_wep_pulse_rifle.glb",
+      "size": 0.88,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": -8.0,
+      "offset_xyz": [
+        0.3,
+        -0.05,
+        0.78
+      ]
+    },
+    "backpack": {
+      "glb": "assets/models_3d/infantry/aegis_pack_ew_comm.glb",
+      "size": 0.78,
+      "size_axis": "z",
+      "yaw_offset_deg": 270.0,
+      "offset_xyz": [
+        -0.22,
+        0.0,
+        0.82
+      ]
+    }
+  },
+  "aegis_sentinel": {
+    "unit_id": 14,
+    "mode": "infantry",
+    "pose_style": "shoulder",
+    "frame_w": 96,
+    "frame_h": 96,
+    "facings": 8,
+    "anim_frames": 10,
+    "world_span": 2.45,
+    "anchor_y_frac": 0.78,
+    "render_scale": 0.25,
+    "body": {
+      "glb": "assets/models_3d/infantry/aegis_body_trooper.glb",
+      "size": 1.25,
+      "size_axis": "z",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "weapon": {
+      "glb": "assets/models_3d/infantry/aegis_wep_missile_tube.glb",
+      "size": 1.12,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 0.0,
+      "pitch_offset_deg": -10.0,
+      "offset_xyz": [
+        0.14,
+        -0.18,
+        0.94
+      ]
+    },
+    "backpack": {
+      "glb": "assets/models_3d/infantry/aegis_pack_ew_comm.glb",
+      "size": 0.78,
+      "size_axis": "z",
+      "yaw_offset_deg": 270.0,
+      "offset_xyz": [
+        -0.22,
+        0.0,
+        0.82
+      ]
+    }
+  },
+  "aegis_hmg": {
+    "unit_id": 15,
+    "mode": "infantry",
+    "pose_style": "heavy",
+    "frame_w": 96,
+    "frame_h": 96,
+    "facings": 8,
+    "anim_frames": 10,
+    "world_span": 2.3,
+    "anchor_y_frac": 0.78,
+    "render_scale": 0.235,
+    "body": {
+      "glb": "assets/models_3d/infantry/aegis_body_trooper.glb",
+      "size": 1.25,
+      "size_axis": "z",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "weapon": {
+      "glb": "assets/models_3d/infantry/aegis_wep_rotary_agl.glb",
+      "size": 0.96,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": -6.0,
+      "offset_xyz": [
+        0.32,
+        -0.06,
+        0.68
+      ]
+    },
+    "backpack": {
+      "glb": "assets/models_3d/infantry/aegis_pack_plasma_tank.glb",
+      "size": 0.64,
+      "size_axis": "z",
+      "yaw_offset_deg": 270.0,
+      "offset_xyz": [
+        -0.22,
+        0.0,
+        0.78
+      ]
+    }
+  },
+  "aegis_pacifier": {
+    "unit_id": 16,
+    "mode": "infantry",
+    "pose_style": "shield",
+    "frame_w": 96,
+    "frame_h": 96,
+    "facings": 8,
+    "anim_frames": 10,
+    "world_span": 2.25,
+    "anchor_y_frac": 0.78,
+    "render_scale": 0.23,
+    "body": {
+      "glb": "assets/models_3d/infantry/aegis_body_trooper.glb",
+      "size": 1.25,
+      "size_axis": "z",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "weapon": {
+      "glb": "assets/models_3d/infantry/aegis_wep_plasma_lance.glb",
+      "size": 0.9,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": -4.0,
+      "offset_xyz": [
+        0.32,
+        -0.16,
+        0.74
+      ]
+    },
+    "offhand": {
+      "glb": "assets/models_3d/infantry/aegis_offhand_shield.glb",
+      "size": 0.86,
+      "size_axis": "z",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        0.3,
+        0.22,
+        0.58
+      ]
+    }
+  },
+  "aegis_specter": {
+    "unit_id": 18,
+    "mode": "infantry",
+    "pose_style": "rifle",
+    "frame_w": 96,
+    "frame_h": 96,
+    "facings": 8,
+    "anim_frames": 10,
+    "world_span": 2.15,
+    "anchor_y_frac": 0.78,
+    "render_scale": 0.22,
+    "body": {
+      "glb": "assets/models_3d/infantry/aegis_body_recon_exo.glb",
+      "size": 1.25,
+      "size_axis": "z",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "weapon": {
+      "glb": "assets/models_3d/infantry/aegis_wep_shotgun.glb",
+      "size": 0.88,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": -8.0,
+      "offset_xyz": [
+        0.3,
+        -0.05,
+        0.78
+      ]
+    }
+  },
+  "aegis_jaeger": {
+    "unit_id": 94,
+    "mode": "infantry",
+    "pose_style": "rifle",
+    "frame_w": 96,
+    "frame_h": 96,
+    "facings": 8,
+    "anim_frames": 10,
+    "world_span": 2.15,
+    "anchor_y_frac": 0.78,
+    "render_scale": 0.22,
+    "body": {
+      "glb": "assets/models_3d/infantry/aegis_body_recon_exo.glb",
+      "size": 1.25,
+      "size_axis": "z",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "weapon": {
+      "glb": "assets/models_3d/infantry/aegis_wep_pulse_rifle.glb",
+      "size": 0.9,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": -8.0,
+      "offset_xyz": [
+        0.3,
+        -0.05,
+        0.78
+      ]
+    }
+  },
+  "aegis_solaris": {
+    "unit_id": 97,
+    "mode": "infantry",
+    "pose_style": "flamer",
+    "frame_w": 96,
+    "frame_h": 96,
+    "facings": 8,
+    "anim_frames": 10,
+    "world_span": 2.3,
+    "anchor_y_frac": 0.78,
+    "render_scale": 0.235,
+    "body": {
+      "glb": "assets/models_3d/infantry/aegis_body_trooper.glb",
+      "size": 1.25,
+      "size_axis": "z",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "weapon": {
+      "glb": "assets/models_3d/infantry/aegis_wep_plasma_lance.glb",
+      "size": 0.98,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": -6.0,
+      "offset_xyz": [
+        0.32,
+        -0.06,
+        0.7
+      ]
+    },
+    "backpack": {
+      "glb": "assets/models_3d/infantry/aegis_pack_plasma_tank.glb",
+      "size": 0.64,
+      "size_axis": "z",
+      "yaw_offset_deg": 270.0,
+      "offset_xyz": [
+        -0.22,
+        0.0,
+        0.78
+      ]
+    }
+  },
+  "aegis_paladin_mbt": {
+    "unit_id": 19,
+    "mode": "tank",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 1,
+    "world_span": 3.4,
+    "anchor_y_frac": 0.66,
+    "render_scale": 0.285,
+    "hull": {
+      "glb": "assets/models_3d/vehicles/aegis_hull_heavy_tracked.glb",
+      "size": 2.1,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "turret": {
+      "glb": "assets/models_3d/vehicles/aegis_turret_rail_mbt.glb",
+      "size": 2.25,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        0.04,
+        0,
+        0
+      ],
+      "sink_z": 0.08,
+      "auto_ring_pivot": "bottom"
+    }
+  },
+  "aegis_centurion_mbt": {
+    "unit_id": 101,
+    "mode": "tank",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 1,
+    "world_span": 3.4,
+    "anchor_y_frac": 0.66,
+    "render_scale": 0.285,
+    "hull": {
+      "glb": "assets/models_3d/vehicles/aegis_hull_heavy_tracked.glb",
+      "size": 2.1,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "reuse_body_from": "assets/baked_3d/aegis_paladin_mbt",
+    "turret": {
+      "glb": "assets/models_3d/vehicles/aegis_turret_wedge_mbt.glb",
+      "size": 2.15,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        0.04,
+        0,
+        0
+      ],
+      "sink_z": 0.08,
+      "auto_ring_pivot": "bottom"
+    }
+  },
+  "aegis_javelin_td": {
+    "unit_id": 22,
+    "mode": "tank",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 1,
+    "world_span": 3.4,
+    "anchor_y_frac": 0.66,
+    "render_scale": 0.285,
+    "hull": {
+      "glb": "assets/models_3d/vehicles/aegis_hull_heavy_tracked.glb",
+      "size": 2.1,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "reuse_body_from": "assets/baked_3d/aegis_paladin_mbt",
+    "turret": {
+      "glb": "assets/models_3d/vehicles/aegis_turret_rail_mbt.glb",
+      "size": 2.42,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        0.08,
+        0,
+        0
+      ],
+      "sink_z": 0.12,
+      "auto_ring_pivot": "bottom"
+    }
+  },
+  "aegis_razorback_ifv": {
+    "unit_id": 6,
+    "mode": "tank",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 1,
+    "world_span": 3.4,
+    "anchor_y_frac": 0.66,
+    "render_scale": 0.27,
+    "hull": {
+      "glb": "assets/models_3d/vehicles/aegis_hull_heavy_tracked.glb",
+      "size": 2.1,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "reuse_body_from": "assets/baked_3d/aegis_paladin_mbt",
+    "turret": {
+      "glb": "assets/models_3d/vehicles/aegis_turret_ifv_twin40.glb",
+      "size": 1.62,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        0.04,
+        0,
+        0
+      ],
+      "sink_z": 0.1,
+      "auto_ring_pivot": "bottom"
+    }
+  },
+  "aegis_striker_ifv": {
+    "unit_id": 98,
+    "mode": "tank",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 1,
+    "world_span": 3.4,
+    "anchor_y_frac": 0.66,
+    "render_scale": 0.275,
+    "hull": {
+      "glb": "assets/models_3d/vehicles/aegis_hull_heavy_tracked.glb",
+      "size": 2.1,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "reuse_body_from": "assets/baked_3d/aegis_paladin_mbt",
+    "turret": {
+      "glb": "assets/models_3d/vehicles/aegis_turret_ifv_twin40.glb",
+      "size": 1.62,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        0.04,
+        0,
+        0
+      ],
+      "sink_z": 0.1,
+      "auto_ring_pivot": "bottom"
+    },
+    "dorsal": {
+      "glb": "assets/models_3d/vehicles/aegis_turret_gmlrs_sam.glb",
+      "size": 0.72,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        -0.2,
+        0,
+        0
+      ],
+      "sink_z": 0.22
+    }
+  },
+  "aegis_verdict_sph": {
+    "unit_id": 24,
+    "mode": "tank",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 1,
+    "world_span": 3.65,
+    "anchor_y_frac": 0.66,
+    "render_scale": 0.305,
+    "hull": {
+      "glb": "assets/models_3d/vehicles/aegis_hull_heavy_tracked.glb",
+      "size": 2.1,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "reuse_body_from": "assets/baked_3d/aegis_paladin_mbt",
+    "turret": {
+      "glb": "assets/models_3d/vehicles/aegis_turret_sph155.glb",
+      "size": 2.35,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        -0.06,
+        0,
+        0
+      ],
+      "sink_z": 0.08,
+      "auto_ring_pivot": "bottom"
+    }
+  },
+  "aegis_lance_cbr": {
+    "unit_id": 26,
+    "mode": "tank",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 1,
+    "world_span": 3.65,
+    "anchor_y_frac": 0.66,
+    "render_scale": 0.305,
+    "hull": {
+      "glb": "assets/models_3d/vehicles/aegis_hull_heavy_tracked.glb",
+      "size": 2.1,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "reuse_body_from": "assets/baked_3d/aegis_paladin_mbt",
+    "turret": {
+      "glb": "assets/models_3d/vehicles/aegis_turret_sph155.glb",
+      "size": 2.35,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        -0.06,
+        0,
+        0
+      ],
+      "sink_z": 0.08,
+      "auto_ring_pivot": "bottom"
+    },
+    "dorsal": {
+      "glb": "assets/models_3d/vehicles/aegis_deck_radar_mast.glb",
+      "size": 0.68,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        -0.22,
+        0,
+        0
+      ],
+      "sink_z": 0.24
+    }
+  },
+  "aegis_arrowhead_mlrs": {
+    "unit_id": 103,
+    "mode": "tank",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 1,
+    "world_span": 3.4,
+    "anchor_y_frac": 0.66,
+    "render_scale": 0.29,
+    "hull": {
+      "glb": "assets/models_3d/vehicles/aegis_hull_heavy_tracked.glb",
+      "size": 2.1,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "reuse_body_from": "assets/baked_3d/aegis_paladin_mbt",
+    "turret": {
+      "glb": "assets/models_3d/vehicles/aegis_turret_gmlrs_sam.glb",
+      "size": 1.7,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        -0.06,
+        0,
+        0
+      ],
+      "sink_z": 0.08,
+      "auto_ring_pivot": "bottom"
+    }
+  },
+  "aegis_halcyon_flak": {
+    "unit_id": 27,
+    "mode": "tank",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 1,
+    "world_span": 3.4,
+    "anchor_y_frac": 0.66,
+    "render_scale": 0.285,
+    "hull": {
+      "glb": "assets/models_3d/vehicles/aegis_hull_heavy_tracked.glb",
+      "size": 2.1,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "reuse_body_from": "assets/baked_3d/aegis_paladin_mbt",
+    "turret": {
+      "glb": "assets/models_3d/vehicles/aegis_turret_ifv_twin40.glb",
+      "size": 1.62,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        0.04,
+        0,
+        0
+      ],
+      "sink_z": 0.1,
+      "auto_ring_pivot": "bottom"
+    },
+    "dorsal": {
+      "glb": "assets/models_3d/vehicles/aegis_deck_radar_mast.glb",
+      "size": 0.7,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        -0.22,
+        0,
+        0
+      ],
+      "sink_z": 0.24
+    }
+  },
+  "aegis_bulwark_apc": {
+    "unit_id": 10,
+    "mode": "tank",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 1,
+    "world_span": 3.4,
+    "anchor_y_frac": 0.66,
+    "render_scale": 0.265,
+    "hull": {
+      "glb": "assets/models_3d/vehicles/aegis_hull_6x6_wheeled.glb",
+      "size": 2.0,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "turret": {
+      "glb": "assets/models_3d/vehicles/aegis_turret_ifv_twin40.glb",
+      "size": 1.15,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        0.06,
+        0,
+        0
+      ],
+      "sink_z": 0.1,
+      "auto_ring_pivot": "bottom"
+    }
+  },
+  "aegis_mule_supply": {
+    "unit_id": 9,
+    "mode": "tank",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 1,
+    "world_span": 3.4,
+    "anchor_y_frac": 0.66,
+    "render_scale": 0.275,
+    "hull": {
+      "glb": "assets/models_3d/vehicles/aegis_hull_6x6_wheeled.glb",
+      "size": 2.0,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "deck": {
+      "glb": "assets/models_3d/vehicles/aegis_deck_supply_crane.glb",
+      "size": 1.75,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        -0.1,
+        0,
+        0
+      ],
+      "sink_z": 0.06,
+      "auto_ring_pivot": "bottom"
+    }
+  },
+  "aegis_fob_hauler": {
+    "unit_id": 12,
+    "mode": "tank",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 1,
+    "world_span": 3.4,
+    "anchor_y_frac": 0.66,
+    "render_scale": 0.295,
+    "hull": {
+      "glb": "assets/models_3d/vehicles/aegis_hull_6x6_wheeled.glb",
+      "size": 2.0,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "deck": {
+      "glb": "assets/models_3d/vehicles/aegis_deck_supply_crane.glb",
+      "size": 1.98,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        -0.08,
+        0,
+        0
+      ],
+      "sink_z": 0.05,
+      "auto_ring_pivot": "bottom"
+    }
+  },
+  "aegis_argus_gsr": {
+    "unit_id": 17,
+    "mode": "tank",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 1,
+    "world_span": 3.4,
+    "anchor_y_frac": 0.66,
+    "render_scale": 0.265,
+    "hull": {
+      "glb": "assets/models_3d/vehicles/aegis_hull_6x6_wheeled.glb",
+      "size": 2.0,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "reuse_body_from": "assets/baked_3d/aegis_bulwark_apc",
+    "turret": {
+      "glb": "assets/models_3d/vehicles/aegis_deck_radar_mast.glb",
+      "size": 1.3,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        -0.02,
+        0,
+        0
+      ],
+      "sink_z": 0.06,
+      "auto_ring_pivot": "bottom"
+    }
+  },
+  "aegis_justicar_cmd": {
+    "unit_id": 92,
+    "mode": "tank",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 1,
+    "world_span": 3.4,
+    "anchor_y_frac": 0.66,
+    "render_scale": 0.27,
+    "hull": {
+      "glb": "assets/models_3d/vehicles/aegis_hull_6x6_wheeled.glb",
+      "size": 2.0,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "reuse_body_from": "assets/baked_3d/aegis_bulwark_apc",
+    "turret": {
+      "glb": "assets/models_3d/vehicles/aegis_turret_ifv_twin40.glb",
+      "size": 1.62,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        0.04,
+        0,
+        0
+      ],
+      "sink_z": 0.1,
+      "auto_ring_pivot": "bottom"
+    },
+    "dorsal": {
+      "glb": "assets/models_3d/vehicles/aegis_deck_radar_mast.glb",
+      "size": 0.68,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        -0.18,
+        0,
+        0
+      ],
+      "sink_z": 0.24
+    }
+  },
+  "aegis_dragoon_rec": {
+    "unit_id": 99,
+    "mode": "tank",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 1,
+    "world_span": 3.4,
+    "anchor_y_frac": 0.66,
+    "render_scale": 0.27,
+    "hull": {
+      "glb": "assets/models_3d/vehicles/aegis_hull_6x6_wheeled.glb",
+      "size": 2.0,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "reuse_body_from": "assets/baked_3d/aegis_bulwark_apc",
+    "turret": {
+      "glb": "assets/models_3d/vehicles/aegis_turret_wedge_mbt.glb",
+      "size": 1.75,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        0.04,
+        0,
+        0
+      ],
+      "sink_z": 0.1,
+      "auto_ring_pivot": "bottom"
+    }
+  },
+  "aegis_whisper_mrt": {
+    "unit_id": 23,
+    "mode": "tank",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 1,
+    "world_span": 3.4,
+    "anchor_y_frac": 0.66,
+    "render_scale": 0.27,
+    "hull": {
+      "glb": "assets/models_3d/vehicles/aegis_hull_6x6_wheeled.glb",
+      "size": 2.0,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "reuse_body_from": "assets/baked_3d/aegis_bulwark_apc",
+    "turret": {
+      "glb": "assets/models_3d/vehicles/aegis_turret_sph155.glb",
+      "size": 1.48,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        -0.08,
+        0,
+        0
+      ],
+      "sink_z": 0.12,
+      "auto_ring_pivot": "bottom"
+    }
+  },
+  "aegis_shroud_smk": {
+    "unit_id": 25,
+    "mode": "tank",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 1,
+    "world_span": 3.4,
+    "anchor_y_frac": 0.66,
+    "render_scale": 0.27,
+    "hull": {
+      "glb": "assets/models_3d/vehicles/aegis_hull_6x6_wheeled.glb",
+      "size": 2.0,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "reuse_body_from": "assets/baked_3d/aegis_bulwark_apc",
+    "turret": {
+      "glb": "assets/models_3d/vehicles/aegis_turret_gmlrs_sam.glb",
+      "size": 1.38,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        -0.06,
+        0,
+        0
+      ],
+      "sink_z": 0.1,
+      "auto_ring_pivot": "bottom"
+    }
+  },
+  "aegis_osam": {
+    "unit_id": 28,
+    "mode": "tank",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 1,
+    "world_span": 3.4,
+    "anchor_y_frac": 0.66,
+    "render_scale": 0.275,
+    "hull": {
+      "glb": "assets/models_3d/vehicles/aegis_hull_6x6_wheeled.glb",
+      "size": 2.0,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "reuse_body_from": "assets/baked_3d/aegis_bulwark_apc",
+    "turret": {
+      "glb": "assets/models_3d/vehicles/aegis_turret_gmlrs_sam.glb",
+      "size": 1.7,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        -0.06,
+        0,
+        0
+      ],
+      "sink_z": 0.08,
+      "auto_ring_pivot": "bottom"
+    }
+  },
+  "aegis_patriot_sam": {
+    "unit_id": 104,
+    "mode": "tank",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 1,
+    "world_span": 3.65,
+    "anchor_y_frac": 0.72,
+    "render_scale": 0.305,
+    "hull": {
+      "glb": "assets/models_3d/vehicles/aegis_hull_6x6_wheeled.glb",
+      "size": 2.0,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "reuse_body_from": "assets/baked_3d/aegis_bulwark_apc",
+    "turret": {
+      "glb": "assets/models_3d/vehicles/aegis_turret_gmlrs_sam.glb",
+      "size": 1.54,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        -0.06,
+        0,
+        0
+      ],
+      "sink_z": 0.12,
+      "auto_ring_pivot": "bottom"
+    },
+    "dorsal": {
+      "glb": "assets/models_3d/vehicles/aegis_deck_radar_mast.glb",
+      "size": 0.66,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        -0.24,
+        0,
+        0
+      ],
+      "sink_z": 0.28
+    }
+  },
+  "aegis_lancer_hover": {
+    "unit_id": 20,
+    "mode": "tank",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 1,
+    "world_span": 3.4,
+    "anchor_y_frac": 0.66,
+    "render_scale": 0.285,
+    "hull": {
+      "glb": "assets/models_3d/vehicles/aegis_hull_hover_skiff.glb",
+      "size": 2.15,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.14
+    },
+    "turret": {
+      "glb": "assets/models_3d/vehicles/aegis_turret_rail_mbt.glb",
+      "size": 2.25,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        0.04,
+        0,
+        0
+      ],
+      "sink_z": 0.08,
+      "auto_ring_pivot": "bottom"
+    }
+  },
+  "aegis_vanguard_mech": {
+    "unit_id": 7,
+    "mode": "walker",
+    "legs_kind": "biped",
+    "frame_w": 176,
+    "frame_h": 176,
+    "facings": 16,
+    "anim_frames": 13,
+    "world_span": 3.6,
+    "anchor_y_frac": 0.76,
+    "render_scale": 0.325,
+    "legs": {
+      "glb": "assets/models_3d/walkers/aegis_legs_strider.glb",
+      "size": 1.18,
+      "size_axis": "z",
+      "yaw_offset_deg": 0.0,
+      "ground_z": 0.0,
+      "auto_ring_pivot": "top"
+    },
+    "torso": {
+      "glb": "assets/models_3d/walkers/aegis_torso_strider.glb",
+      "size": 1.16,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "sink_z": 0.08,
+      "auto_ring_pivot": "bottom"
+    },
+    "pod_l": {
+      "glb": "assets/models_3d/walkers/aegis_pod_autocannon.glb",
+      "size": 1.15,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        0.16,
+        -0.04,
+        -0.02
+      ],
+      "mirror_y": true
+    },
+    "pod_r": {
+      "glb": "assets/models_3d/walkers/aegis_pod_autocannon.glb",
+      "size": 1.15,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        0.16,
+        -0.04,
+        -0.02
+      ]
+    }
+  },
+  "aegis_warden_cmd": {
+    "unit_id": 11,
+    "mode": "walker",
+    "legs_kind": "biped",
+    "frame_w": 176,
+    "frame_h": 176,
+    "facings": 16,
+    "anim_frames": 13,
+    "world_span": 3.6,
+    "anchor_y_frac": 0.76,
+    "render_scale": 0.325,
+    "legs": {
+      "glb": "assets/models_3d/walkers/aegis_legs_strider.glb",
+      "size": 1.18,
+      "size_axis": "z",
+      "yaw_offset_deg": 0.0,
+      "ground_z": 0.0,
+      "auto_ring_pivot": "top"
+    },
+    "torso": {
+      "glb": "assets/models_3d/walkers/aegis_torso_strider.glb",
+      "size": 1.16,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "sink_z": 0.08,
+      "auto_ring_pivot": "bottom"
+    },
+    "reuse_body_from": "assets/baked_3d/aegis_vanguard_mech",
+    "pod_l": {
+      "glb": "assets/models_3d/walkers/aegis_pod_autocannon.glb",
+      "size": 1.15,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        0.16,
+        -0.04,
+        -0.02
+      ],
+      "mirror_y": true
+    },
+    "pod_r": {
+      "glb": "assets/models_3d/walkers/aegis_pod_autocannon.glb",
+      "size": 1.15,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        0.16,
+        -0.04,
+        -0.02
+      ]
+    },
+    "dorsal": {
+      "glb": "assets/models_3d/vehicles/aegis_deck_radar_mast.glb",
+      "size": 0.68,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "sink_z": 0.2
+    }
+  },
+  "aegis_bastion_siege": {
+    "unit_id": 21,
+    "mode": "walker",
+    "legs_kind": "biped",
+    "frame_w": 176,
+    "frame_h": 176,
+    "facings": 16,
+    "anim_frames": 13,
+    "world_span": 3.6,
+    "anchor_y_frac": 0.76,
+    "render_scale": 0.34,
+    "legs": {
+      "glb": "assets/models_3d/walkers/aegis_legs_strider.glb",
+      "size": 1.18,
+      "size_axis": "z",
+      "yaw_offset_deg": 0.0,
+      "ground_z": 0.0,
+      "auto_ring_pivot": "top"
+    },
+    "torso": {
+      "glb": "assets/models_3d/walkers/aegis_torso_strider.glb",
+      "size": 1.16,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "sink_z": 0.08,
+      "auto_ring_pivot": "bottom"
+    },
+    "reuse_body_from": "assets/baked_3d/aegis_vanguard_mech",
+    "pod_l": {
+      "glb": "assets/models_3d/walkers/aegis_pod_autocannon.glb",
+      "size": 1.3,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        0.18,
+        -0.02,
+        -0.02
+      ],
+      "mirror_y": true
+    },
+    "pod_r": {
+      "glb": "assets/models_3d/walkers/aegis_pod_autocannon.glb",
+      "size": 1.3,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        0.18,
+        -0.02,
+        -0.02
+      ]
+    }
+  },
+  "aegis_thor_quad": {
+    "unit_id": 102,
+    "mode": "walker",
+    "legs_kind": "quad",
+    "frame_w": 176,
+    "frame_h": 176,
+    "facings": 16,
+    "anim_frames": 9,
+    "world_span": 3.6,
+    "anchor_y_frac": 0.76,
+    "render_scale": 0.345,
+    "legs": {
+      "glb": "assets/models_3d/walkers/aegis_legs_quad_crawler.glb",
+      "size": 1.05,
+      "size_axis": "z",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0,
+      "auto_ring_pivot": "top"
+    },
+    "torso": {
+      "glb": "assets/models_3d/vehicles/aegis_turret_rail_mbt.glb",
+      "size": 2.25,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        0.04,
+        0,
+        0
+      ],
+      "sink_z": 0.08,
+      "auto_ring_pivot": "bottom"
+    },
+    "dorsal": {
+      "glb": "assets/models_3d/vehicles/aegis_turret_gmlrs_sam.glb",
+      "size": 0.72,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        -0.22,
+        0,
+        0
+      ],
+      "sink_z": 0.14
+    }
+  },
+  "aegis_kestrel_uav": {
+    "unit_id": 4,
+    "mode": "aircraft",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 2,
+    "world_span": 3.6,
+    "anchor_y_frac": 0.58,
+    "render_scale": 0.25,
+    "hover_z": 0.35,
+    "airframe": {
+      "glb": "assets/models_3d/aircraft/aegis_air_kestrel_uav.glb",
+      "size": 1.85,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.35
+    }
+  },
+  "aegis_oracle_awacs": {
+    "unit_id": 100,
+    "mode": "aircraft",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 2,
+    "world_span": 3.6,
+    "anchor_y_frac": 0.58,
+    "render_scale": 0.27,
+    "hover_z": 0.35,
+    "airframe": {
+      "glb": "assets/models_3d/aircraft/aegis_air_kestrel_uav.glb",
+      "size": 2.05,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.35
+    },
+    "dorsal": {
+      "glb": "assets/models_3d/vehicles/aegis_deck_radar_mast.glb",
+      "size": 0.65,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "sink_z": 0.2
+    }
+  },
+  "aegis_valkyrie_gun": {
+    "unit_id": 29,
+    "mode": "aircraft",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 2,
+    "world_span": 3.6,
+    "anchor_y_frac": 0.58,
+    "render_scale": 0.33,
+    "hover_z": 0.35,
+    "airframe": {
+      "glb": "assets/models_3d/aircraft/aegis_air_valkyrie_vtol.glb",
+      "size": 2.4,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.35
+    }
+  },
+  "aegis_seraphim_cas": {
+    "unit_id": 105,
+    "mode": "aircraft",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 2,
+    "world_span": 3.6,
+    "anchor_y_frac": 0.58,
+    "render_scale": 0.345,
+    "hover_z": 0.35,
+    "airframe": {
+      "glb": "assets/models_3d/aircraft/aegis_air_valkyrie_vtol.glb",
+      "size": 2.55,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.35
+    }
+  },
+  "aegis_pelican_supply": {
+    "unit_id": 93,
+    "mode": "aircraft",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 2,
+    "world_span": 3.6,
+    "anchor_y_frac": 0.58,
+    "render_scale": 0.34,
+    "hover_z": 0.35,
+    "airframe": {
+      "glb": "assets/models_3d/aircraft/aegis_air_pelican_cargo.glb",
+      "size": 2.55,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.35
+    }
+  },
+  "aegis_peregrine_sead": {
+    "unit_id": 30,
+    "mode": "aircraft",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 2,
+    "world_span": 3.6,
+    "anchor_y_frac": 0.58,
+    "render_scale": 0.34,
+    "hover_z": 0.35,
+    "airframe": {
+      "glb": "assets/models_3d/aircraft/aegis_air_falcon_jet.glb",
+      "size": 2.55,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.35
+    }
+  },
+  "aegis_falcon_intc": {
+    "unit_id": 106,
+    "mode": "aircraft",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 2,
+    "world_span": 3.6,
+    "anchor_y_frac": 0.58,
+    "render_scale": 0.335,
+    "hover_z": 0.35,
+    "airframe": {
+      "glb": "assets/models_3d/aircraft/aegis_air_falcon_jet.glb",
+      "size": 2.45,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.35
+    }
+  },
+  "ferrum_husk": {
+    "unit_id": 35,
+    "mode": "infantry",
+    "pose_style": "rifle",
+    "frame_w": 96,
+    "frame_h": 96,
+    "facings": 8,
+    "anim_frames": 10,
+    "world_span": 2.1,
+    "anchor_y_frac": 0.78,
+    "render_scale": 0.215,
+    "body": {
+      "glb": "assets/models_3d/infantry/ferrum_body_trooper.glb",
+      "size": 1.25,
+      "size_axis": "z",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "weapon": {
+      "glb": "assets/models_3d/infantry/ferrum_wep_autorifle.glb",
+      "size": 0.88,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": -8.0,
+      "offset_xyz": [
+        0.3,
+        -0.05,
+        0.78
+      ]
+    }
+  },
+  "ferrum_ironguard": {
+    "unit_id": 112,
+    "mode": "infantry",
+    "pose_style": "rifle",
+    "frame_w": 96,
+    "frame_h": 96,
+    "facings": 8,
+    "anim_frames": 10,
+    "world_span": 2.18,
+    "anchor_y_frac": 0.78,
+    "render_scale": 0.222,
+    "body": {
+      "glb": "assets/models_3d/infantry/ferrum_body_trooper.glb",
+      "size": 1.25,
+      "size_axis": "z",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "weapon": {
+      "glb": "assets/models_3d/infantry/ferrum_wep_autorifle.glb",
+      "size": 0.92,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": -8.0,
+      "offset_xyz": [
+        0.3,
+        -0.05,
+        0.78
+      ]
+    },
+    "backpack": {
+      "glb": "assets/models_3d/infantry/ferrum_pack_fuel_tanks.glb",
+      "size": 0.7,
+      "size_axis": "z",
+      "yaw_offset_deg": 270.0,
+      "offset_xyz": [
+        -0.22,
+        0.0,
+        0.78
+      ]
+    }
+  },
+  "ferrum_overseer": {
+    "unit_id": 36,
+    "mode": "infantry",
+    "pose_style": "rifle",
+    "frame_w": 96,
+    "frame_h": 96,
+    "facings": 8,
+    "anim_frames": 10,
+    "world_span": 2.45,
+    "anchor_y_frac": 0.78,
+    "render_scale": 0.25,
+    "body": {
+      "glb": "assets/models_3d/infantry/ferrum_body_exosuit.glb",
+      "size": 1.34,
+      "size_axis": "z",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "weapon": {
+      "glb": "assets/models_3d/infantry/ferrum_wep_autorifle.glb",
+      "size": 0.92,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": -8.0,
+      "offset_xyz": [
+        0.32,
+        -0.05,
+        0.82
+      ]
+    },
+    "backpack": {
+      "glb": "assets/models_3d/infantry/ferrum_pack_banner_spire.glb",
+      "size": 0.92,
+      "size_axis": "z",
+      "yaw_offset_deg": 270.0,
+      "offset_xyz": [
+        -0.22,
+        0.0,
+        0.88
+      ]
+    }
+  },
+  "ferrum_commissar": {
+    "unit_id": 108,
+    "mode": "infantry",
+    "pose_style": "heavy",
+    "frame_w": 96,
+    "frame_h": 96,
+    "facings": 8,
+    "anim_frames": 10,
+    "world_span": 2.5,
+    "anchor_y_frac": 0.78,
+    "render_scale": 0.255,
+    "body": {
+      "glb": "assets/models_3d/infantry/ferrum_body_exosuit.glb",
+      "size": 1.36,
+      "size_axis": "z",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "weapon": {
+      "glb": "assets/models_3d/infantry/ferrum_wep_rotary_hmg.glb",
+      "size": 0.95,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": -8.0,
+      "offset_xyz": [
+        0.32,
+        -0.06,
+        0.72
+      ]
+    },
+    "backpack": {
+      "glb": "assets/models_3d/infantry/ferrum_pack_banner_spire.glb",
+      "size": 0.92,
+      "size_axis": "z",
+      "yaw_offset_deg": 270.0,
+      "offset_xyz": [
+        -0.22,
+        0.0,
+        0.88
+      ]
+    }
+  },
+  "ferrum_slagcutter": {
+    "unit_id": 37,
+    "mode": "infantry",
+    "pose_style": "shield",
+    "frame_w": 96,
+    "frame_h": 96,
+    "facings": 8,
+    "anim_frames": 10,
+    "world_span": 2.25,
+    "anchor_y_frac": 0.78,
+    "render_scale": 0.23,
+    "body": {
+      "glb": "assets/models_3d/infantry/ferrum_body_trooper.glb",
+      "size": 1.25,
+      "size_axis": "z",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "weapon": {
+      "glb": "assets/models_3d/infantry/ferrum_wep_autorifle.glb",
+      "size": 0.84,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": -4.0,
+      "offset_xyz": [
+        0.32,
+        -0.16,
+        0.76
+      ]
+    },
+    "offhand": {
+      "glb": "assets/models_3d/infantry/ferrum_offhand_slag_shield.glb",
+      "size": 0.88,
+      "size_axis": "z",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        0.3,
+        0.22,
+        0.58
+      ]
+    }
+  },
+  "ferrum_furnace": {
+    "unit_id": 38,
+    "mode": "infantry",
+    "pose_style": "flamer",
+    "frame_w": 96,
+    "frame_h": 96,
+    "facings": 8,
+    "anim_frames": 10,
+    "world_span": 2.3,
+    "anchor_y_frac": 0.78,
+    "render_scale": 0.235,
+    "body": {
+      "glb": "assets/models_3d/infantry/ferrum_body_trooper.glb",
+      "size": 1.25,
+      "size_axis": "z",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "weapon": {
+      "glb": "assets/models_3d/infantry/ferrum_wep_thermo_flamer.glb",
+      "size": 0.98,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": -6.0,
+      "offset_xyz": [
+        0.32,
+        -0.06,
+        0.72
+      ]
+    },
+    "backpack": {
+      "glb": "assets/models_3d/infantry/ferrum_pack_fuel_tanks.glb",
+      "size": 0.7,
+      "size_axis": "z",
+      "yaw_offset_deg": 270.0,
+      "offset_xyz": [
+        -0.22,
+        0.0,
+        0.78
+      ]
+    }
+  },
+  "ferrum_hammer_at": {
+    "unit_id": 39,
+    "mode": "infantry",
+    "pose_style": "shoulder",
+    "frame_w": 96,
+    "frame_h": 96,
+    "facings": 8,
+    "anim_frames": 10,
+    "world_span": 2.45,
+    "anchor_y_frac": 0.8,
+    "render_scale": 0.25,
+    "body": {
+      "glb": "assets/models_3d/infantry/ferrum_body_trooper.glb",
+      "size": 1.25,
+      "size_axis": "z",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "weapon": {
+      "glb": "assets/models_3d/infantry/ferrum_wep_rpg_manpads.glb",
+      "size": 1.1,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 0.0,
+      "pitch_offset_deg": -10.0,
+      "offset_xyz": [
+        0.14,
+        -0.18,
+        0.95
+      ]
+    }
+  },
+  "ferrum_igla_aa": {
+    "unit_id": 111,
+    "mode": "infantry",
+    "pose_style": "shoulder",
+    "frame_w": 96,
+    "frame_h": 96,
+    "facings": 8,
+    "anim_frames": 10,
+    "world_span": 2.45,
+    "anchor_y_frac": 0.8,
+    "render_scale": 0.25,
+    "body": {
+      "glb": "assets/models_3d/infantry/ferrum_body_trooper.glb",
+      "size": 1.25,
+      "size_axis": "z",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "weapon": {
+      "glb": "assets/models_3d/infantry/ferrum_wep_rpg_manpads.glb",
+      "size": 1.12,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 0.0,
+      "pitch_offset_deg": -16.0,
+      "offset_xyz": [
+        0.14,
+        -0.18,
+        0.96
+      ]
+    },
+    "backpack": {
+      "glb": "assets/models_3d/infantry/ferrum_pack_droppack.glb",
+      "size": 0.72,
+      "size_axis": "z",
+      "yaw_offset_deg": 270.0,
+      "offset_xyz": [
+        -0.22,
+        0.0,
+        0.8
+      ]
+    }
+  },
+  "ferrum_exosuit": {
+    "unit_id": 40,
+    "mode": "infantry",
+    "pose_style": "heavy",
+    "frame_w": 96,
+    "frame_h": 96,
+    "facings": 8,
+    "anim_frames": 10,
+    "world_span": 2.4,
+    "anchor_y_frac": 0.78,
+    "render_scale": 0.245,
+    "body": {
+      "glb": "assets/models_3d/infantry/ferrum_body_exosuit.glb",
+      "size": 1.38,
+      "size_axis": "z",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "weapon": {
+      "glb": "assets/models_3d/infantry/ferrum_wep_rotary_hmg.glb",
+      "size": 1.02,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": -6.0,
+      "offset_xyz": [
+        0.34,
+        -0.06,
+        0.72
+      ]
+    }
+  },
+  "ferrum_kiln_ags": {
+    "unit_id": 110,
+    "mode": "infantry",
+    "pose_style": "heavy",
+    "frame_w": 96,
+    "frame_h": 96,
+    "facings": 8,
+    "anim_frames": 10,
+    "world_span": 2.25,
+    "anchor_y_frac": 0.78,
+    "render_scale": 0.23,
+    "body": {
+      "glb": "assets/models_3d/infantry/ferrum_body_trooper.glb",
+      "size": 1.25,
+      "size_axis": "z",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "weapon": {
+      "glb": "assets/models_3d/infantry/ferrum_wep_rotary_hmg.glb",
+      "size": 0.94,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": -6.0,
+      "offset_xyz": [
+        0.32,
+        -0.06,
+        0.7
+      ]
+    }
+  },
+  "ferrum_sapper": {
+    "unit_id": 41,
+    "mode": "infantry",
+    "pose_style": "flamer",
+    "frame_w": 96,
+    "frame_h": 96,
+    "facings": 8,
+    "anim_frames": 10,
+    "world_span": 2.2,
+    "anchor_y_frac": 0.78,
+    "render_scale": 0.225,
+    "body": {
+      "glb": "assets/models_3d/infantry/ferrum_body_trooper.glb",
+      "size": 1.25,
+      "size_axis": "z",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "weapon": {
+      "glb": "assets/models_3d/infantry/ferrum_wep_thermo_flamer.glb",
+      "size": 0.92,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": -6.0,
+      "offset_xyz": [
+        0.3,
+        -0.06,
+        0.72
+      ]
+    }
+  },
+  "ferrum_spotter": {
+    "unit_id": 46,
+    "mode": "infantry",
+    "pose_style": "sniper",
+    "frame_w": 96,
+    "frame_h": 96,
+    "facings": 8,
+    "anim_frames": 10,
+    "world_span": 2.45,
+    "anchor_y_frac": 0.78,
+    "render_scale": 0.25,
+    "body": {
+      "glb": "assets/models_3d/infantry/ferrum_body_trooper.glb",
+      "size": 1.25,
+      "size_axis": "z",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "weapon": {
+      "glb": "assets/models_3d/infantry/ferrum_wep_thermal_sniper.glb",
+      "size": 1.16,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": -6.0,
+      "offset_xyz": [
+        0.36,
+        -0.05,
+        0.78
+      ]
+    }
+  },
+  "ferrum_spetsnaz": {
+    "unit_id": 113,
+    "mode": "infantry",
+    "pose_style": "sniper",
+    "frame_w": 96,
+    "frame_h": 96,
+    "facings": 8,
+    "anim_frames": 10,
+    "world_span": 2.45,
+    "anchor_y_frac": 0.78,
+    "render_scale": 0.25,
+    "body": {
+      "glb": "assets/models_3d/infantry/ferrum_body_trooper.glb",
+      "size": 1.25,
+      "size_axis": "z",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "weapon": {
+      "glb": "assets/models_3d/infantry/ferrum_wep_thermal_sniper.glb",
+      "size": 1.12,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": -6.0,
+      "offset_xyz": [
+        0.34,
+        -0.05,
+        0.78
+      ]
+    },
+    "backpack": {
+      "glb": "assets/models_3d/infantry/ferrum_pack_droppack.glb",
+      "size": 0.72,
+      "size_axis": "z",
+      "yaw_offset_deg": 270.0,
+      "offset_xyz": [
+        -0.22,
+        0.0,
+        0.8
+      ]
+    }
+  },
+  "ferrum_vdv": {
+    "unit_id": 109,
+    "mode": "infantry",
+    "pose_style": "rifle",
+    "frame_w": 96,
+    "frame_h": 96,
+    "facings": 8,
+    "anim_frames": 10,
+    "world_span": 2.25,
+    "anchor_y_frac": 0.78,
+    "render_scale": 0.23,
+    "body": {
+      "glb": "assets/models_3d/infantry/ferrum_body_trooper.glb",
+      "size": 1.25,
+      "size_axis": "z",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "weapon": {
+      "glb": "assets/models_3d/infantry/ferrum_wep_autorifle.glb",
+      "size": 0.9,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": -8.0,
+      "offset_xyz": [
+        0.3,
+        -0.05,
+        0.78
+      ]
+    },
+    "backpack": {
+      "glb": "assets/models_3d/infantry/ferrum_pack_droppack.glb",
+      "size": 0.72,
+      "size_axis": "z",
+      "yaw_offset_deg": 270.0,
+      "offset_xyz": [
+        -0.22,
+        0.0,
+        0.8
+      ]
+    }
+  },
+  "ferrum_mbt": {
+    "unit_id": 50,
+    "mode": "tank",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 1,
+    "world_span": 3.4,
+    "anchor_y_frac": 0.66,
+    "render_scale": 0.285,
+    "hull": {
+      "glb": "assets/models_3d/vehicles/ferrum_hull_heavy.glb",
+      "size": 2.1,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "turret": {
+      "glb": "assets/models_3d/vehicles/ferrum_turret_mbt125.glb",
+      "size": 2.25,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        0.06,
+        0,
+        0
+      ],
+      "sink_z": 0.08,
+      "auto_ring_pivot": "bottom"
+    }
+  },
+  "ferrum_bmpt": {
+    "unit_id": 116,
+    "mode": "tank",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 1,
+    "world_span": 3.4,
+    "anchor_y_frac": 0.66,
+    "render_scale": 0.285,
+    "hull": {
+      "glb": "assets/models_3d/vehicles/ferrum_hull_heavy.glb",
+      "size": 2.1,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "reuse_body_from": "assets/baked_3d/ferrum_mbt",
+    "turret": {
+      "glb": "assets/models_3d/vehicles/ferrum_turret_bmpt.glb",
+      "size": 1.68,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        0.06,
+        0,
+        0
+      ],
+      "sink_z": 0.14,
+      "auto_ring_pivot": "bottom"
+    }
+  },
+  "ferrum_t72_mbt": {
+    "unit_id": 49,
+    "mode": "tank",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 1,
+    "world_span": 3.4,
+    "anchor_y_frac": 0.66,
+    "render_scale": 0.285,
+    "hull": {
+      "glb": "assets/models_3d/vehicles/ferrum_hull_heavy.glb",
+      "size": 2.1,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "reuse_body_from": "assets/baked_3d/ferrum_mbt",
+    "turret": {
+      "glb": "assets/models_3d/vehicles/ferrum_turret_t72_dome.glb",
+      "size": 2.18,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        0.06,
+        0,
+        0
+      ],
+      "sink_z": 0.08,
+      "auto_ring_pivot": "bottom"
+    }
+  },
+  "ferrum_tcmd_mbt": {
+    "unit_id": 32,
+    "mode": "tank",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 1,
+    "world_span": 3.4,
+    "anchor_y_frac": 0.66,
+    "render_scale": 0.285,
+    "hull": {
+      "glb": "assets/models_3d/vehicles/ferrum_hull_heavy.glb",
+      "size": 2.1,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "reuse_body_from": "assets/baked_3d/ferrum_mbt",
+    "turret": {
+      "glb": "assets/models_3d/vehicles/ferrum_turret_mbt125.glb",
+      "size": 2.25,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        0.06,
+        0,
+        0
+      ],
+      "sink_z": 0.08,
+      "auto_ring_pivot": "bottom"
+    },
+    "dorsal": {
+      "glb": "assets/models_3d/vehicles/ferrum_deck_drill_jammer.glb",
+      "size": 0.68,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        -0.22,
+        0,
+        0
+      ],
+      "sink_z": 0.22
+    }
+  },
+  "ferrum_kiln_flame": {
+    "unit_id": 52,
+    "mode": "tank",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 1,
+    "world_span": 3.4,
+    "anchor_y_frac": 0.66,
+    "render_scale": 0.285,
+    "hull": {
+      "glb": "assets/models_3d/vehicles/ferrum_hull_heavy.glb",
+      "size": 2.1,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "reuse_body_from": "assets/baked_3d/ferrum_mbt",
+    "turret": {
+      "glb": "assets/models_3d/vehicles/ferrum_turret_kiln_flame.glb",
+      "size": 1.72,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        0.06,
+        0,
+        0
+      ],
+      "sink_z": 0.1,
+      "auto_ring_pivot": "bottom"
+    }
+  },
+  "ferrum_anvil_td": {
+    "unit_id": 53,
+    "mode": "tank",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 1,
+    "world_span": 3.4,
+    "anchor_y_frac": 0.66,
+    "render_scale": 0.285,
+    "hull": {
+      "glb": "assets/models_3d/vehicles/ferrum_hull_heavy.glb",
+      "size": 2.1,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "reuse_body_from": "assets/baked_3d/ferrum_mbt",
+    "turret": {
+      "glb": "assets/models_3d/vehicles/ferrum_turret_203_sph.glb",
+      "size": 2.28,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "pitch_offset_deg": 12.0,
+      "offset_xyz": [
+        0.06,
+        0,
+        0
+      ],
+      "sink_z": 0.14,
+      "auto_ring_pivot": "bottom"
+    }
+  },
+  "ferrum_vulcan_sph": {
+    "unit_id": 55,
+    "mode": "tank",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 1,
+    "world_span": 3.65,
+    "anchor_y_frac": 0.66,
+    "render_scale": 0.305,
+    "hull": {
+      "glb": "assets/models_3d/vehicles/ferrum_hull_heavy.glb",
+      "size": 2.1,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "reuse_body_from": "assets/baked_3d/ferrum_mbt",
+    "turret": {
+      "glb": "assets/models_3d/vehicles/ferrum_turret_203_sph.glb",
+      "size": 2.4,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        -0.06,
+        0,
+        0
+      ],
+      "sink_z": 0.08,
+      "auto_ring_pivot": "bottom"
+    }
+  },
+  "ferrum_pion_203": {
+    "unit_id": 117,
+    "mode": "tank",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 1,
+    "world_span": 3.75,
+    "anchor_y_frac": 0.66,
+    "render_scale": 0.315,
+    "hull": {
+      "glb": "assets/models_3d/vehicles/ferrum_hull_heavy.glb",
+      "size": 2.1,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "reuse_body_from": "assets/baked_3d/ferrum_mbt",
+    "turret": {
+      "glb": "assets/models_3d/vehicles/ferrum_turret_203_sph.glb",
+      "size": 2.58,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        -0.08,
+        0,
+        0
+      ],
+      "sink_z": 0.06,
+      "auto_ring_pivot": "bottom"
+    }
+  },
+  "ferrum_smelter_tos": {
+    "unit_id": 57,
+    "mode": "tank",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 1,
+    "world_span": 3.4,
+    "anchor_y_frac": 0.66,
+    "render_scale": 0.295,
+    "hull": {
+      "glb": "assets/models_3d/vehicles/ferrum_hull_heavy.glb",
+      "size": 2.1,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "reuse_body_from": "assets/baked_3d/ferrum_mbt",
+    "turret": {
+      "glb": "assets/models_3d/vehicles/ferrum_turret_mlrs_tos.glb",
+      "size": 1.78,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        -0.06,
+        0,
+        0
+      ],
+      "sink_z": 0.08,
+      "auto_ring_pivot": "bottom"
+    }
+  },
+  "ferrum_shredder_aa": {
+    "unit_id": 58,
+    "mode": "tank",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 1,
+    "world_span": 3.4,
+    "anchor_y_frac": 0.66,
+    "render_scale": 0.29,
+    "hull": {
+      "glb": "assets/models_3d/vehicles/ferrum_hull_heavy.glb",
+      "size": 2.1,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "reuse_body_from": "assets/baked_3d/ferrum_mbt",
+    "turret": {
+      "glb": "assets/models_3d/vehicles/ferrum_turret_shredder_sam.glb",
+      "size": 1.75,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        0.02,
+        0,
+        0
+      ],
+      "sink_z": 0.08,
+      "auto_ring_pivot": "bottom"
+    }
+  },
+  "ferrum_bxa_apc": {
+    "unit_id": 42,
+    "mode": "tank",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 1,
+    "world_span": 3.4,
+    "anchor_y_frac": 0.66,
+    "render_scale": 0.265,
+    "hull": {
+      "glb": "assets/models_3d/vehicles/ferrum_hull_apc_tracked.glb",
+      "size": 2.0,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "turret": {
+      "glb": "assets/models_3d/vehicles/ferrum_turret_bmpt.glb",
+      "size": 1.15,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        0.04,
+        0,
+        0
+      ],
+      "sink_z": 0.12,
+      "auto_ring_pivot": "bottom"
+    }
+  },
+  "ferrum_boar_ifv": {
+    "unit_id": 43,
+    "mode": "tank",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 1,
+    "world_span": 3.4,
+    "anchor_y_frac": 0.66,
+    "render_scale": 0.275,
+    "hull": {
+      "glb": "assets/models_3d/vehicles/ferrum_hull_apc_tracked.glb",
+      "size": 2.0,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "reuse_body_from": "assets/baked_3d/ferrum_bxa_apc",
+    "turret": {
+      "glb": "assets/models_3d/vehicles/ferrum_turret_bmpt.glb",
+      "size": 1.68,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        0.06,
+        0,
+        0
+      ],
+      "sink_z": 0.14,
+      "auto_ring_pivot": "bottom"
+    }
+  },
+  "ferrum_mole_drill": {
+    "unit_id": 44,
+    "mode": "tank",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 1,
+    "world_span": 3.4,
+    "anchor_y_frac": 0.66,
+    "render_scale": 0.275,
+    "hull": {
+      "glb": "assets/models_3d/vehicles/ferrum_hull_apc_tracked.glb",
+      "size": 2.0,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "reuse_body_from": "assets/baked_3d/ferrum_bxa_apc",
+    "turret": {
+      "glb": "assets/models_3d/vehicles/ferrum_turret_kiln_flame.glb",
+      "size": 1.72,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        0.06,
+        0,
+        0
+      ],
+      "sink_z": 0.1,
+      "auto_ring_pivot": "bottom"
+    }
+  },
+  "ferrum_foreman_cmd": {
+    "unit_id": 31,
+    "mode": "tank",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 1,
+    "world_span": 3.4,
+    "anchor_y_frac": 0.66,
+    "render_scale": 0.27,
+    "hull": {
+      "glb": "assets/models_3d/vehicles/ferrum_hull_apc_tracked.glb",
+      "size": 2.0,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "reuse_body_from": "assets/baked_3d/ferrum_bxa_apc",
+    "turret": {
+      "glb": "assets/models_3d/vehicles/ferrum_deck_drill_jammer.glb",
+      "size": 1.45,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        -0.04,
+        0,
+        0
+      ],
+      "sink_z": 0.08,
+      "auto_ring_pivot": "bottom"
+    }
+  },
+  "ferrum_hound_gsr": {
+    "unit_id": 48,
+    "mode": "tank",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 1,
+    "world_span": 3.4,
+    "anchor_y_frac": 0.66,
+    "render_scale": 0.265,
+    "hull": {
+      "glb": "assets/models_3d/vehicles/ferrum_hull_apc_tracked.glb",
+      "size": 2.0,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "reuse_body_from": "assets/baked_3d/ferrum_bxa_apc",
+    "turret": {
+      "glb": "assets/models_3d/vehicles/ferrum_deck_drill_jammer.glb",
+      "size": 1.32,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        0.0,
+        0,
+        0
+      ],
+      "sink_z": 0.1,
+      "auto_ring_pivot": "bottom"
+    }
+  },
+  "ferrum_jammer_ew": {
+    "unit_id": 60,
+    "mode": "tank",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 1,
+    "world_span": 3.4,
+    "anchor_y_frac": 0.66,
+    "render_scale": 0.275,
+    "hull": {
+      "glb": "assets/models_3d/vehicles/ferrum_hull_apc_tracked.glb",
+      "size": 2.0,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "reuse_body_from": "assets/baked_3d/ferrum_bxa_apc",
+    "turret": {
+      "glb": "assets/models_3d/vehicles/ferrum_deck_drill_jammer.glb",
+      "size": 1.62,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        -0.04,
+        0,
+        0
+      ],
+      "sink_z": 0.08,
+      "auto_ring_pivot": "bottom"
+    }
+  },
+  "ferrum_sledge_mrt": {
+    "unit_id": 54,
+    "mode": "tank",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 1,
+    "world_span": 3.4,
+    "anchor_y_frac": 0.66,
+    "render_scale": 0.27,
+    "hull": {
+      "glb": "assets/models_3d/vehicles/ferrum_hull_apc_tracked.glb",
+      "size": 2.0,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "reuse_body_from": "assets/baked_3d/ferrum_bxa_apc",
+    "turret": {
+      "glb": "assets/models_3d/vehicles/ferrum_turret_203_sph.glb",
+      "size": 1.52,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        -0.06,
+        0,
+        0
+      ],
+      "sink_z": 0.12,
+      "auto_ring_pivot": "bottom"
+    }
+  },
+  "ferrum_pike_sam": {
+    "unit_id": 59,
+    "mode": "tank",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 1,
+    "world_span": 3.4,
+    "anchor_y_frac": 0.66,
+    "render_scale": 0.28,
+    "hull": {
+      "glb": "assets/models_3d/vehicles/ferrum_hull_apc_tracked.glb",
+      "size": 2.0,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "reuse_body_from": "assets/baked_3d/ferrum_bxa_apc",
+    "turret": {
+      "glb": "assets/models_3d/vehicles/ferrum_turret_shredder_sam.glb",
+      "size": 1.75,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        0.02,
+        0,
+        0
+      ],
+      "sink_z": 0.08,
+      "auto_ring_pivot": "bottom"
+    }
+  },
+  "ferrum_arrow_sam": {
+    "unit_id": 118,
+    "mode": "tank",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 1,
+    "world_span": 3.4,
+    "anchor_y_frac": 0.66,
+    "render_scale": 0.275,
+    "hull": {
+      "glb": "assets/models_3d/vehicles/ferrum_hull_apc_tracked.glb",
+      "size": 2.0,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "reuse_body_from": "assets/baked_3d/ferrum_bxa_apc",
+    "turret": {
+      "glb": "assets/models_3d/vehicles/ferrum_turret_mlrs_tos.glb",
+      "size": 1.48,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        -0.04,
+        0,
+        0
+      ],
+      "sink_z": 0.1,
+      "auto_ring_pivot": "bottom"
+    }
+  },
+  "ferrum_viper_atgm": {
+    "unit_id": 115,
+    "mode": "tank",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 1,
+    "world_span": 3.4,
+    "anchor_y_frac": 0.66,
+    "render_scale": 0.27,
+    "hull": {
+      "glb": "assets/models_3d/vehicles/ferrum_hull_apc_tracked.glb",
+      "size": 2.0,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "reuse_body_from": "assets/baked_3d/ferrum_bxa_apc",
+    "turret": {
+      "glb": "assets/models_3d/vehicles/ferrum_turret_bmpt.glb",
+      "size": 1.52,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        0.04,
+        0,
+        0
+      ],
+      "sink_z": 0.12,
+      "auto_ring_pivot": "bottom"
+    }
+  },
+  "ferrum_caiman_pt76": {
+    "unit_id": 114,
+    "mode": "tank",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 1,
+    "world_span": 3.4,
+    "anchor_y_frac": 0.66,
+    "render_scale": 0.27,
+    "hull": {
+      "glb": "assets/models_3d/vehicles/ferrum_hull_apc_tracked.glb",
+      "size": 2.0,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "reuse_body_from": "assets/baked_3d/ferrum_bxa_apc",
+    "turret": {
+      "glb": "assets/models_3d/vehicles/ferrum_turret_t72_dome.glb",
+      "size": 1.78,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        0.06,
+        0,
+        0
+      ],
+      "sink_z": 0.1,
+      "auto_ring_pivot": "bottom"
+    }
+  },
+  "ferrum_hopper_sup": {
+    "unit_id": 33,
+    "mode": "tank",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 1,
+    "world_span": 3.4,
+    "anchor_y_frac": 0.66,
+    "render_scale": 0.285,
+    "hull": {
+      "glb": "assets/models_3d/vehicles/ferrum_hull_8x8_truck.glb",
+      "size": 2.25,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "deck": {
+      "glb": "assets/models_3d/vehicles/ferrum_deck_crane_silo.glb",
+      "size": 1.48,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        -0.34,
+        0,
+        0
+      ],
+      "sink_z": 0.4,
+      "auto_ring_pivot": "bottom"
+    }
+  },
+  "ferrum_salvage_slv": {
+    "unit_id": 34,
+    "mode": "tank",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 1,
+    "world_span": 3.4,
+    "anchor_y_frac": 0.66,
+    "render_scale": 0.295,
+    "hull": {
+      "glb": "assets/models_3d/vehicles/ferrum_hull_8x8_truck.glb",
+      "size": 2.25,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "deck": {
+      "glb": "assets/models_3d/vehicles/ferrum_deck_crane_silo.glb",
+      "size": 1.56,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        -0.34,
+        0,
+        0
+      ],
+      "sink_z": 0.4,
+      "auto_ring_pivot": "bottom"
+    }
+  },
+  "ferrum_fob_depot": {
+    "unit_id": 107,
+    "mode": "tank",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 1,
+    "world_span": 3.4,
+    "anchor_y_frac": 0.66,
+    "render_scale": 0.305,
+    "hull": {
+      "glb": "assets/models_3d/vehicles/ferrum_hull_8x8_truck.glb",
+      "size": 2.25,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "deck": {
+      "glb": "assets/models_3d/vehicles/ferrum_deck_crane_silo.glb",
+      "size": 1.66,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        -0.32,
+        0,
+        0
+      ],
+      "sink_z": 0.38,
+      "auto_ring_pivot": "bottom"
+    }
+  },
+  "ferrum_brimstone_mlrs": {
+    "unit_id": 56,
+    "mode": "tank",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 1,
+    "world_span": 3.4,
+    "anchor_y_frac": 0.66,
+    "render_scale": 0.295,
+    "hull": {
+      "glb": "assets/models_3d/vehicles/ferrum_hull_8x8_truck.glb",
+      "size": 2.25,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "turret": {
+      "glb": "assets/models_3d/vehicles/ferrum_turret_mlrs_tos.glb",
+      "size": 1.48,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        -0.34,
+        0,
+        0
+      ],
+      "sink_z": 0.4,
+      "auto_ring_pivot": "bottom"
+    }
+  },
+  "ferrum_jackal_rec": {
+    "unit_id": 47,
+    "mode": "tank",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 1,
+    "world_span": 3.4,
+    "anchor_y_frac": 0.66,
+    "render_scale": 0.265,
+    "hull": {
+      "glb": "assets/models_3d/vehicles/ferrum_hull_8x8_truck.glb",
+      "size": 2.25,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "turret": {
+      "glb": "assets/models_3d/vehicles/ferrum_turret_bmpt.glb",
+      "size": 1.24,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        -0.3,
+        0,
+        0
+      ],
+      "sink_z": 0.4,
+      "auto_ring_pivot": "bottom"
+    }
+  },
+  "ferrum_goliath_quad": {
+    "unit_id": 51,
+    "mode": "walker",
+    "legs_kind": "quad",
+    "frame_w": 176,
+    "frame_h": 176,
+    "facings": 16,
+    "anim_frames": 9,
+    "world_span": 3.6,
+    "anchor_y_frac": 0.76,
+    "render_scale": 0.35,
+    "legs": {
+      "glb": "assets/models_3d/walkers/ferrum_legs_goliath_quad.glb",
+      "size": 1.12,
+      "size_axis": "z",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0,
+      "auto_ring_pivot": "top"
+    },
+    "torso": {
+      "glb": "assets/models_3d/walkers/ferrum_torso_goliath.glb",
+      "size": 1.22,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "sink_z": 0.1,
+      "auto_ring_pivot": "bottom"
+    },
+    "pod_l": {
+      "glb": "assets/models_3d/vehicles/ferrum_turret_mlrs_tos.glb",
+      "size": 0.78,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        0.06,
+        -0.02,
+        0.06
+      ]
+    },
+    "pod_r": {
+      "glb": "assets/models_3d/vehicles/ferrum_turret_bmpt.glb",
+      "size": 0.92,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        0.14,
+        -0.04,
+        0.0
+      ]
+    }
+  },
+  "ferrum_moth_uav": {
+    "unit_id": 45,
+    "mode": "aircraft",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 2,
+    "world_span": 3.6,
+    "anchor_y_frac": 0.58,
+    "render_scale": 0.255,
+    "hover_z": 0.35,
+    "airframe": {
+      "glb": "assets/models_3d/aircraft/ferrum_air_moth_drone.glb",
+      "size": 1.85,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.35
+    }
+  },
+  "ferrum_wasp_hind": {
+    "unit_id": 61,
+    "mode": "aircraft",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 2,
+    "world_span": 3.6,
+    "anchor_y_frac": 0.58,
+    "render_scale": 0.335,
+    "hover_z": 0.35,
+    "airframe": {
+      "glb": "assets/models_3d/aircraft/ferrum_air_hind_vtol.glb",
+      "size": 2.45,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.35
+    }
+  },
+  "ferrum_ka50_shark": {
+    "unit_id": 119,
+    "mode": "aircraft",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 2,
+    "world_span": 3.6,
+    "anchor_y_frac": 0.58,
+    "render_scale": 0.325,
+    "hover_z": 0.35,
+    "airframe": {
+      "glb": "assets/models_3d/aircraft/ferrum_air_hind_vtol.glb",
+      "size": 2.35,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.35
+    }
+  },
+  "ferrum_hornet_rkt": {
+    "unit_id": 121,
+    "mode": "aircraft",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 2,
+    "world_span": 3.6,
+    "anchor_y_frac": 0.58,
+    "render_scale": 0.315,
+    "hover_z": 0.35,
+    "airframe": {
+      "glb": "assets/models_3d/aircraft/ferrum_air_hind_vtol.glb",
+      "size": 2.25,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.35
+    }
+  },
+  "ferrum_frog_sead": {
+    "unit_id": 120,
+    "mode": "aircraft",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 2,
+    "world_span": 3.6,
+    "anchor_y_frac": 0.58,
+    "render_scale": 0.34,
+    "hover_z": 0.35,
+    "airframe": {
+      "glb": "assets/models_3d/aircraft/ferrum_air_frog_sead.glb",
+      "size": 2.55,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.35
+    }
+  },
+  "chimera_replicant": {
+    "unit_id": 66,
+    "mode": "infantry",
+    "pose_style": "rifle",
+    "frame_w": 96,
+    "frame_h": 96,
+    "facings": 8,
+    "anim_frames": 10,
+    "world_span": 2.1,
+    "anchor_y_frac": 0.78,
+    "render_scale": 0.215,
+    "body": {
+      "glb": "assets/models_3d/infantry/chimera_body_stalker.glb",
+      "size": 1.25,
+      "size_axis": "z",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "weapon": {
+      "glb": "assets/models_3d/infantry/chimera_wep_flechette.glb",
+      "size": 0.88,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": -8.0,
+      "offset_xyz": [
+        0.3,
+        -0.05,
+        0.78
+      ]
+    }
+  },
+  "chimera_chitin_inf": {
+    "unit_id": 124,
+    "mode": "infantry",
+    "pose_style": "rifle",
+    "frame_w": 96,
+    "frame_h": 96,
+    "facings": 8,
+    "anim_frames": 10,
+    "world_span": 2.25,
+    "anchor_y_frac": 0.78,
+    "render_scale": 0.23,
+    "body": {
+      "glb": "assets/models_3d/infantry/chimera_body_chitin_exo.glb",
+      "size": 1.34,
+      "size_axis": "z",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "weapon": {
+      "glb": "assets/models_3d/infantry/chimera_wep_flechette.glb",
+      "size": 0.92,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": -8.0,
+      "offset_xyz": [
+        0.32,
+        -0.05,
+        0.8
+      ]
+    }
+  },
+  "chimera_scalpel_mg": {
+    "unit_id": 125,
+    "mode": "infantry",
+    "pose_style": "heavy",
+    "frame_w": 96,
+    "frame_h": 96,
+    "facings": 8,
+    "anim_frames": 10,
+    "world_span": 2.25,
+    "anchor_y_frac": 0.78,
+    "render_scale": 0.23,
+    "body": {
+      "glb": "assets/models_3d/infantry/chimera_body_stalker.glb",
+      "size": 1.25,
+      "size_axis": "z",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "weapon": {
+      "glb": "assets/models_3d/infantry/chimera_wep_flechette.glb",
+      "size": 0.98,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": -6.0,
+      "offset_xyz": [
+        0.32,
+        -0.06,
+        0.7
+      ]
+    }
+  },
+  "chimera_banshee": {
+    "unit_id": 67,
+    "mode": "infantry",
+    "pose_style": "staff",
+    "frame_w": 96,
+    "frame_h": 96,
+    "facings": 8,
+    "anim_frames": 10,
+    "world_span": 2.5,
+    "anchor_y_frac": 0.78,
+    "render_scale": 0.255,
+    "body": {
+      "glb": "assets/models_3d/infantry/chimera_body_chitin_exo.glb",
+      "size": 1.32,
+      "size_axis": "z",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "weapon": {
+      "glb": "assets/models_3d/infantry/chimera_wep_psy_staff.glb",
+      "size": 1.18,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 0.0,
+      "pitch_offset_deg": -58.0,
+      "offset_xyz": [
+        0.24,
+        -0.14,
+        0.78
+      ]
+    },
+    "backpack": {
+      "glb": "assets/models_3d/infantry/chimera_pack_holo_halo.glb",
+      "size": 0.88,
+      "size_axis": "z",
+      "yaw_offset_deg": 270.0,
+      "offset_xyz": [
+        -0.22,
+        0.0,
+        0.84
+      ]
+    }
+  },
+  "chimera_veil_cmd": {
+    "unit_id": 122,
+    "mode": "infantry",
+    "pose_style": "staff",
+    "frame_w": 96,
+    "frame_h": 96,
+    "facings": 8,
+    "anim_frames": 10,
+    "world_span": 2.45,
+    "anchor_y_frac": 0.78,
+    "render_scale": 0.25,
+    "body": {
+      "glb": "assets/models_3d/infantry/chimera_body_stalker.glb",
+      "size": 1.25,
+      "size_axis": "z",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "weapon": {
+      "glb": "assets/models_3d/infantry/chimera_wep_psy_staff.glb",
+      "size": 1.15,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 0.0,
+      "pitch_offset_deg": -58.0,
+      "offset_xyz": [
+        0.24,
+        -0.14,
+        0.76
+      ]
+    },
+    "backpack": {
+      "glb": "assets/models_3d/infantry/chimera_pack_holo_halo.glb",
+      "size": 0.88,
+      "size_axis": "z",
+      "yaw_offset_deg": 270.0,
+      "offset_xyz": [
+        -0.22,
+        0.0,
+        0.84
+      ]
+    }
+  },
+  "chimera_mantis": {
+    "unit_id": 68,
+    "mode": "infantry",
+    "pose_style": "rifle",
+    "frame_w": 96,
+    "frame_h": 96,
+    "facings": 8,
+    "anim_frames": 10,
+    "world_span": 2.25,
+    "anchor_y_frac": 0.78,
+    "render_scale": 0.23,
+    "body": {
+      "glb": "assets/models_3d/infantry/chimera_body_stalker.glb",
+      "size": 1.25,
+      "size_axis": "z",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "weapon": {
+      "glb": "assets/models_3d/infantry/chimera_wep_flechette.glb",
+      "size": 0.86,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": -8.0,
+      "offset_xyz": [
+        0.3,
+        -0.05,
+        0.78
+      ]
+    },
+    "backpack": {
+      "glb": "assets/models_3d/infantry/chimera_pack_wing_thrusters.glb",
+      "size": 0.86,
+      "size_axis": "z",
+      "yaw_offset_deg": 270.0,
+      "offset_xyz": [
+        -0.22,
+        0.0,
+        0.8
+      ]
+    }
+  },
+  "chimera_viper_tox": {
+    "unit_id": 69,
+    "mode": "infantry",
+    "pose_style": "flamer",
+    "frame_w": 96,
+    "frame_h": 96,
+    "facings": 8,
+    "anim_frames": 10,
+    "world_span": 2.3,
+    "anchor_y_frac": 0.78,
+    "render_scale": 0.235,
+    "body": {
+      "glb": "assets/models_3d/infantry/chimera_body_chitin_exo.glb",
+      "size": 1.3,
+      "size_axis": "z",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "weapon": {
+      "glb": "assets/models_3d/infantry/chimera_wep_toxin_proj.glb",
+      "size": 0.96,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": -6.0,
+      "offset_xyz": [
+        0.32,
+        -0.06,
+        0.72
+      ]
+    }
+  },
+  "chimera_razor_atgm": {
+    "unit_id": 70,
+    "mode": "infantry",
+    "pose_style": "shoulder",
+    "frame_w": 96,
+    "frame_h": 96,
+    "facings": 8,
+    "anim_frames": 10,
+    "world_span": 2.45,
+    "anchor_y_frac": 0.8,
+    "render_scale": 0.25,
+    "body": {
+      "glb": "assets/models_3d/infantry/chimera_body_stalker.glb",
+      "size": 1.25,
+      "size_axis": "z",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "weapon": {
+      "glb": "assets/models_3d/infantry/chimera_wep_twin_rail_at.glb",
+      "size": 1.08,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 180.0,
+      "pitch_offset_deg": -10.0,
+      "offset_xyz": [
+        0.18,
+        -0.16,
+        0.92
+      ]
+    }
+  },
+  "chimera_kraken_at": {
+    "unit_id": 126,
+    "mode": "infantry",
+    "pose_style": "heavy",
+    "frame_w": 96,
+    "frame_h": 96,
+    "facings": 8,
+    "anim_frames": 10,
+    "world_span": 2.4,
+    "anchor_y_frac": 0.78,
+    "render_scale": 0.245,
+    "body": {
+      "glb": "assets/models_3d/infantry/chimera_body_chitin_exo.glb",
+      "size": 1.34,
+      "size_axis": "z",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "weapon": {
+      "glb": "assets/models_3d/infantry/chimera_wep_twin_rail_at.glb",
+      "size": 1.06,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 180.0,
+      "offset_xyz": [
+        0.32,
+        -0.06,
+        0.72
+      ]
+    }
+  },
+  "chimera_vespa_aa": {
+    "unit_id": 127,
+    "mode": "infantry",
+    "pose_style": "shoulder",
+    "frame_w": 96,
+    "frame_h": 96,
+    "facings": 8,
+    "anim_frames": 10,
+    "world_span": 2.45,
+    "anchor_y_frac": 0.8,
+    "render_scale": 0.25,
+    "body": {
+      "glb": "assets/models_3d/infantry/chimera_body_stalker.glb",
+      "size": 1.25,
+      "size_axis": "z",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "weapon": {
+      "glb": "assets/models_3d/infantry/chimera_wep_twin_rail_at.glb",
+      "size": 1.08,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 180.0,
+      "pitch_offset_deg": -16.0,
+      "offset_xyz": [
+        0.16,
+        -0.16,
+        0.94
+      ]
+    },
+    "backpack": {
+      "glb": "assets/models_3d/infantry/chimera_pack_wing_thrusters.glb",
+      "size": 0.86,
+      "size_axis": "z",
+      "yaw_offset_deg": 270.0,
+      "offset_xyz": [
+        -0.22,
+        0.0,
+        0.8
+      ]
+    }
+  },
+  "chimera_harpy_jmp": {
+    "unit_id": 71,
+    "mode": "infantry",
+    "pose_style": "rifle",
+    "frame_w": 96,
+    "frame_h": 96,
+    "facings": 8,
+    "anim_frames": 10,
+    "world_span": 2.3,
+    "anchor_y_frac": 0.78,
+    "render_scale": 0.235,
+    "body": {
+      "glb": "assets/models_3d/infantry/chimera_body_stalker.glb",
+      "size": 1.25,
+      "size_axis": "z",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "weapon": {
+      "glb": "assets/models_3d/infantry/chimera_wep_flechette.glb",
+      "size": 0.86,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": -8.0,
+      "offset_xyz": [
+        0.3,
+        -0.05,
+        0.78
+      ]
+    },
+    "backpack": {
+      "glb": "assets/models_3d/infantry/chimera_pack_wing_thrusters.glb",
+      "size": 0.86,
+      "size_axis": "z",
+      "yaw_offset_deg": 270.0,
+      "offset_xyz": [
+        -0.22,
+        0.0,
+        0.8
+      ]
+    }
+  },
+  "chimera_mirage_ew": {
+    "unit_id": 72,
+    "mode": "infantry",
+    "pose_style": "rifle",
+    "frame_w": 96,
+    "frame_h": 96,
+    "facings": 8,
+    "anim_frames": 10,
+    "world_span": 2.35,
+    "anchor_y_frac": 0.78,
+    "render_scale": 0.24,
+    "body": {
+      "glb": "assets/models_3d/infantry/chimera_body_stalker.glb",
+      "size": 1.25,
+      "size_axis": "z",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "weapon": {
+      "glb": "assets/models_3d/infantry/chimera_wep_flechette.glb",
+      "size": 0.84,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": -8.0,
+      "offset_xyz": [
+        0.28,
+        -0.05,
+        0.78
+      ]
+    },
+    "backpack": {
+      "glb": "assets/models_3d/infantry/chimera_pack_holo_halo.glb",
+      "size": 0.88,
+      "size_axis": "z",
+      "yaw_offset_deg": 270.0,
+      "offset_xyz": [
+        -0.22,
+        0.0,
+        0.84
+      ]
+    }
+  },
+  "chimera_widow_snp": {
+    "unit_id": 76,
+    "mode": "infantry",
+    "pose_style": "sniper",
+    "frame_w": 96,
+    "frame_h": 96,
+    "facings": 8,
+    "anim_frames": 10,
+    "world_span": 2.45,
+    "anchor_y_frac": 0.78,
+    "render_scale": 0.25,
+    "body": {
+      "glb": "assets/models_3d/infantry/chimera_body_stalker.glb",
+      "size": 1.25,
+      "size_axis": "z",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "weapon": {
+      "glb": "assets/models_3d/infantry/chimera_wep_needle_sniper.glb",
+      "size": 1.2,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 180.0,
+      "offset_xyz": [
+        0.36,
+        -0.05,
+        0.78
+      ]
+    }
+  },
+  "chimera_phantom": {
+    "unit_id": 78,
+    "mode": "infantry",
+    "pose_style": "rifle",
+    "frame_w": 96,
+    "frame_h": 96,
+    "facings": 8,
+    "anim_frames": 10,
+    "world_span": 2.15,
+    "anchor_y_frac": 0.78,
+    "render_scale": 0.22,
+    "body": {
+      "glb": "assets/models_3d/infantry/chimera_body_stalker.glb",
+      "size": 1.25,
+      "size_axis": "z",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "weapon": {
+      "glb": "assets/models_3d/infantry/chimera_wep_toxin_proj.glb",
+      "size": 0.88,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": -8.0,
+      "offset_xyz": [
+        0.3,
+        -0.05,
+        0.76
+      ]
+    }
+  },
+  "chimera_hydra_mbt": {
+    "unit_id": 132,
+    "mode": "tank",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 1,
+    "world_span": 3.4,
+    "anchor_y_frac": 0.66,
+    "render_scale": 0.295,
+    "hull": {
+      "glb": "assets/models_3d/vehicles/chimera_hull_hover_heavy.glb",
+      "size": 2.15,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.14
+    },
+    "turret": {
+      "glb": "assets/models_3d/vehicles/chimera_turret_twin_rail.glb",
+      "size": 2.25,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        0.04,
+        0,
+        0
+      ],
+      "sink_z": 0.08,
+      "auto_ring_pivot": "bottom"
+    }
+  },
+  "chimera_scorpion_mbt": {
+    "unit_id": 81,
+    "mode": "tank",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 1,
+    "world_span": 3.4,
+    "anchor_y_frac": 0.66,
+    "render_scale": 0.285,
+    "hull": {
+      "glb": "assets/models_3d/vehicles/chimera_hull_hover_heavy.glb",
+      "size": 2.15,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.14
+    },
+    "reuse_body_from": "assets/baked_3d/chimera_hydra_mbt",
+    "turret": {
+      "glb": "assets/models_3d/vehicles/chimera_turret_twin_rail.glb",
+      "size": 2.05,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        0.04,
+        0,
+        0
+      ],
+      "sink_z": 0.1,
+      "auto_ring_pivot": "bottom"
+    }
+  },
+  "chimera_shade_ifv": {
+    "unit_id": 74,
+    "mode": "tank",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 1,
+    "world_span": 3.4,
+    "anchor_y_frac": 0.66,
+    "render_scale": 0.275,
+    "hull": {
+      "glb": "assets/models_3d/vehicles/chimera_hull_hover_heavy.glb",
+      "size": 2.15,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.14
+    },
+    "reuse_body_from": "assets/baked_3d/chimera_hydra_mbt",
+    "turret": {
+      "glb": "assets/models_3d/vehicles/chimera_turret_ifv_light.glb",
+      "size": 1.65,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        0.04,
+        0,
+        0
+      ],
+      "sink_z": 0.08,
+      "auto_ring_pivot": "bottom"
+    }
+  },
+  "chimera_carapace_apc": {
+    "unit_id": 128,
+    "mode": "tank",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 1,
+    "world_span": 3.4,
+    "anchor_y_frac": 0.66,
+    "render_scale": 0.27,
+    "hull": {
+      "glb": "assets/models_3d/vehicles/chimera_hull_hover_heavy.glb",
+      "size": 2.15,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.14
+    },
+    "reuse_body_from": "assets/baked_3d/chimera_hydra_mbt",
+    "turret": {
+      "glb": "assets/models_3d/vehicles/chimera_turret_ifv_light.glb",
+      "size": 1.28,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        0.04,
+        0,
+        0
+      ],
+      "sink_z": 0.1,
+      "auto_ring_pivot": "bottom"
+    }
+  },
+  "chimera_lynx_cav": {
+    "unit_id": 129,
+    "mode": "tank",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 1,
+    "world_span": 3.4,
+    "anchor_y_frac": 0.66,
+    "render_scale": 0.265,
+    "hull": {
+      "glb": "assets/models_3d/vehicles/chimera_hull_hover_heavy.glb",
+      "size": 2.15,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.14
+    },
+    "reuse_body_from": "assets/baked_3d/chimera_hydra_mbt",
+    "turret": {
+      "glb": "assets/models_3d/vehicles/chimera_turret_ifv_light.glb",
+      "size": 1.52,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        0.06,
+        0,
+        0
+      ],
+      "sink_z": 0.1,
+      "auto_ring_pivot": "bottom"
+    }
+  },
+  "chimera_nightmare_ew": {
+    "unit_id": 88,
+    "mode": "tank",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 1,
+    "world_span": 3.4,
+    "anchor_y_frac": 0.66,
+    "render_scale": 0.28,
+    "hull": {
+      "glb": "assets/models_3d/vehicles/chimera_hull_hover_heavy.glb",
+      "size": 2.15,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.14
+    },
+    "reuse_body_from": "assets/baked_3d/chimera_hydra_mbt",
+    "turret": {
+      "glb": "assets/models_3d/vehicles/chimera_deck_cyber_ew.glb",
+      "size": 1.45,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        0.0,
+        0,
+        0
+      ],
+      "sink_z": 0.08,
+      "auto_ring_pivot": "bottom"
+    }
+  },
+  "chimera_siphon_sup": {
+    "unit_id": 64,
+    "mode": "tank",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 1,
+    "world_span": 3.4,
+    "anchor_y_frac": 0.66,
+    "render_scale": 0.28,
+    "hull": {
+      "glb": "assets/models_3d/vehicles/chimera_hull_hover_heavy.glb",
+      "size": 2.15,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.14
+    },
+    "deck": {
+      "glb": "assets/models_3d/vehicles/chimera_deck_cocoon_supply.glb",
+      "size": 1.75,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        -0.08,
+        0,
+        0
+      ],
+      "sink_z": 0.08,
+      "auto_ring_pivot": "bottom"
+    }
+  },
+  "chimera_cocoon_fob": {
+    "unit_id": 123,
+    "mode": "tank",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 1,
+    "world_span": 3.6,
+    "anchor_y_frac": 0.66,
+    "render_scale": 0.3,
+    "hull": {
+      "glb": "assets/models_3d/vehicles/chimera_hull_hover_heavy.glb",
+      "size": 2.15,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.14
+    },
+    "deck": {
+      "glb": "assets/models_3d/vehicles/chimera_deck_cocoon_supply.glb",
+      "size": 1.84,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        -0.06,
+        0,
+        0
+      ],
+      "sink_z": 0.14,
+      "auto_ring_pivot": "bottom"
+    }
+  },
+  "chimera_fang_rec": {
+    "unit_id": 73,
+    "mode": "tank",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 1,
+    "world_span": 3.4,
+    "anchor_y_frac": 0.66,
+    "render_scale": 0.255,
+    "hull": {
+      "glb": "assets/models_3d/vehicles/chimera_hull_stealth_6x6.glb",
+      "size": 1.98,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "turret": {
+      "glb": "assets/models_3d/vehicles/chimera_turret_ifv_light.glb",
+      "size": 1.38,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        0.04,
+        0,
+        0
+      ],
+      "sink_z": 0.1,
+      "auto_ring_pivot": "bottom"
+    }
+  },
+  "chimera_wraith_cmd": {
+    "unit_id": 62,
+    "mode": "tank",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 1,
+    "world_span": 3.4,
+    "anchor_y_frac": 0.66,
+    "render_scale": 0.26,
+    "hull": {
+      "glb": "assets/models_3d/vehicles/chimera_hull_stealth_6x6.glb",
+      "size": 1.98,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "reuse_body_from": "assets/baked_3d/chimera_fang_rec",
+    "turret": {
+      "glb": "assets/models_3d/vehicles/chimera_deck_cyber_ew.glb",
+      "size": 1.45,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        0.0,
+        0,
+        0
+      ],
+      "sink_z": 0.08,
+      "auto_ring_pivot": "bottom"
+    }
+  },
+  "chimera_stinger_mrt": {
+    "unit_id": 83,
+    "mode": "tank",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 1,
+    "world_span": 3.4,
+    "anchor_y_frac": 0.66,
+    "render_scale": 0.265,
+    "hull": {
+      "glb": "assets/models_3d/vehicles/chimera_hull_stealth_6x6.glb",
+      "size": 1.98,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "reuse_body_from": "assets/baked_3d/chimera_fang_rec",
+    "turret": {
+      "glb": "assets/models_3d/vehicles/chimera_turret_bio_mlrs.glb",
+      "size": 1.45,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        -0.04,
+        0,
+        0
+      ],
+      "sink_z": 0.1,
+      "auto_ring_pivot": "bottom"
+    }
+  },
+  "chimera_venom_arty": {
+    "unit_id": 84,
+    "mode": "tank",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 1,
+    "world_span": 3.4,
+    "anchor_y_frac": 0.66,
+    "render_scale": 0.28,
+    "hull": {
+      "glb": "assets/models_3d/vehicles/chimera_hull_stealth_6x6.glb",
+      "size": 1.98,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "reuse_body_from": "assets/baked_3d/chimera_fang_rec",
+    "turret": {
+      "glb": "assets/models_3d/vehicles/chimera_turret_bio_mlrs.glb",
+      "size": 1.46,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        -0.04,
+        0,
+        0
+      ],
+      "sink_z": 0.16,
+      "auto_ring_pivot": "bottom"
+    }
+  },
+  "chimera_shriek_mlrs": {
+    "unit_id": 85,
+    "mode": "tank",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 1,
+    "world_span": 3.55,
+    "anchor_y_frac": 0.66,
+    "render_scale": 0.285,
+    "hull": {
+      "glb": "assets/models_3d/vehicles/chimera_hull_stealth_6x6.glb",
+      "size": 1.98,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "reuse_body_from": "assets/baked_3d/chimera_fang_rec",
+    "turret": {
+      "glb": "assets/models_3d/vehicles/chimera_turret_bio_mlrs.glb",
+      "size": 1.54,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        -0.04,
+        0,
+        0
+      ],
+      "sink_z": 0.16,
+      "auto_ring_pivot": "bottom"
+    }
+  },
+  "chimera_reaper_sph": {
+    "unit_id": 133,
+    "mode": "tank",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 1,
+    "world_span": 3.6,
+    "anchor_y_frac": 0.66,
+    "render_scale": 0.3,
+    "hull": {
+      "glb": "assets/models_3d/vehicles/chimera_hull_stealth_6x6.glb",
+      "size": 1.98,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "reuse_body_from": "assets/baked_3d/chimera_fang_rec",
+    "turret": {
+      "glb": "assets/models_3d/vehicles/chimera_turret_twin_rail.glb",
+      "size": 2.38,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "pitch_offset_deg": -16.0,
+      "offset_xyz": [
+        -0.04,
+        0,
+        0
+      ],
+      "sink_z": 0.08,
+      "auto_ring_pivot": "bottom"
+    }
+  },
+  "chimera_needle_sam": {
+    "unit_id": 86,
+    "mode": "tank",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 1,
+    "world_span": 3.4,
+    "anchor_y_frac": 0.66,
+    "render_scale": 0.27,
+    "hull": {
+      "glb": "assets/models_3d/vehicles/chimera_hull_stealth_6x6.glb",
+      "size": 1.98,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "reuse_body_from": "assets/baked_3d/chimera_fang_rec",
+    "turret": {
+      "glb": "assets/models_3d/vehicles/chimera_turret_laser_sam.glb",
+      "size": 1.58,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        0.0,
+        0,
+        0
+      ],
+      "sink_z": 0.1,
+      "auto_ring_pivot": "bottom"
+    }
+  },
+  "chimera_basilisk_aa": {
+    "unit_id": 87,
+    "mode": "tank",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 1,
+    "world_span": 3.4,
+    "anchor_y_frac": 0.66,
+    "render_scale": 0.28,
+    "hull": {
+      "glb": "assets/models_3d/vehicles/chimera_hull_stealth_6x6.glb",
+      "size": 1.98,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "reuse_body_from": "assets/baked_3d/chimera_fang_rec",
+    "turret": {
+      "glb": "assets/models_3d/vehicles/chimera_turret_laser_sam.glb",
+      "size": 1.72,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        0.02,
+        0,
+        0
+      ],
+      "sink_z": 0.08,
+      "auto_ring_pivot": "bottom"
+    }
+  },
+  "chimera_medusa_sam": {
+    "unit_id": 134,
+    "mode": "tank",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 1,
+    "world_span": 3.4,
+    "anchor_y_frac": 0.66,
+    "render_scale": 0.285,
+    "hull": {
+      "glb": "assets/models_3d/vehicles/chimera_hull_stealth_6x6.glb",
+      "size": 1.98,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0
+    },
+    "reuse_body_from": "assets/baked_3d/chimera_fang_rec",
+    "turret": {
+      "glb": "assets/models_3d/vehicles/chimera_turret_laser_sam.glb",
+      "size": 1.44,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        0.02,
+        0,
+        0
+      ],
+      "sink_z": 0.16,
+      "auto_ring_pivot": "bottom"
+    },
+    "dorsal": {
+      "glb": "assets/models_3d/vehicles/chimera_deck_cyber_ew.glb",
+      "size": 0.5,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        -0.16,
+        0,
+        0
+      ],
+      "sink_z": 0.28
+    }
+  },
+  "chimera_gorgon": {
+    "unit_id": 131,
+    "mode": "walker",
+    "legs_kind": "biped",
+    "frame_w": 176,
+    "frame_h": 176,
+    "facings": 16,
+    "anim_frames": 13,
+    "world_span": 3.6,
+    "anchor_y_frac": 0.76,
+    "render_scale": 0.325,
+    "legs": {
+      "glb": "assets/models_3d/walkers/chimera_legs_heavy.glb",
+      "size": 1.18,
+      "size_axis": "z",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0,
+      "auto_ring_pivot": "top"
+    },
+    "torso": {
+      "glb": "assets/models_3d/walkers/chimera_torso_heavy.glb",
+      "size": 1.18,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "sink_z": 0.1,
+      "auto_ring_pivot": "bottom"
+    },
+    "pod_l": {
+      "glb": "assets/models_3d/walkers/chimera_pod_missile6.glb",
+      "size": 0.84,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        0.02,
+        -0.04,
+        0.02
+      ]
+    },
+    "pod_r": {
+      "glb": "assets/models_3d/walkers/chimera_pod_railgun.glb",
+      "size": 1.24,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        0.2,
+        -0.04,
+        -0.02
+      ]
+    }
+  },
+  "chimera_mantis_prime": {
+    "unit_id": 80,
+    "mode": "walker",
+    "legs_kind": "biped",
+    "frame_w": 176,
+    "frame_h": 176,
+    "facings": 16,
+    "anim_frames": 13,
+    "world_span": 3.6,
+    "anchor_y_frac": 0.76,
+    "render_scale": 0.335,
+    "legs": {
+      "glb": "assets/models_3d/walkers/chimera_legs_heavy.glb",
+      "size": 1.18,
+      "size_axis": "z",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0,
+      "auto_ring_pivot": "top"
+    },
+    "torso": {
+      "glb": "assets/models_3d/walkers/chimera_torso_heavy.glb",
+      "size": 1.18,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "sink_z": 0.1,
+      "auto_ring_pivot": "bottom"
+    },
+    "reuse_body_from": "assets/baked_3d/chimera_gorgon",
+    "pod_l": {
+      "glb": "assets/models_3d/walkers/chimera_pod_sonic_needle.glb",
+      "size": 1.05,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        0.12,
+        -0.04,
+        0.0
+      ]
+    },
+    "pod_r": {
+      "glb": "assets/models_3d/walkers/chimera_pod_railgun.glb",
+      "size": 1.24,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        0.2,
+        -0.04,
+        -0.02
+      ]
+    }
+  },
+  "chimera_sovereign_cv": {
+    "unit_id": 63,
+    "mode": "walker",
+    "legs_kind": "quad",
+    "frame_w": 176,
+    "frame_h": 176,
+    "facings": 16,
+    "anim_frames": 9,
+    "world_span": 3.6,
+    "anchor_y_frac": 0.76,
+    "render_scale": 0.31,
+    "legs": {
+      "glb": "assets/models_3d/walkers/chimera_legs_spider4.glb",
+      "size": 1.06,
+      "size_axis": "z",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0,
+      "auto_ring_pivot": "top"
+    },
+    "torso": {
+      "glb": "assets/models_3d/vehicles/chimera_deck_cyber_ew.glb",
+      "size": 1.45,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        0.0,
+        0,
+        0
+      ],
+      "sink_z": 0.08,
+      "auto_ring_pivot": "bottom"
+    },
+    "dorsal": {
+      "glb": "assets/models_3d/walkers/chimera_pod_sonic_needle.glb",
+      "size": 0.54,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        0.14,
+        0,
+        0
+      ],
+      "sink_z": 0.26
+    }
+  },
+  "chimera_tachikoma_gsr": {
+    "unit_id": 77,
+    "mode": "walker",
+    "legs_kind": "quad",
+    "frame_w": 176,
+    "frame_h": 176,
+    "facings": 16,
+    "anim_frames": 9,
+    "world_span": 3.6,
+    "anchor_y_frac": 0.76,
+    "render_scale": 0.295,
+    "legs": {
+      "glb": "assets/models_3d/walkers/chimera_legs_spider4.glb",
+      "size": 1.06,
+      "size_axis": "z",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0,
+      "auto_ring_pivot": "top"
+    },
+    "torso": {
+      "glb": "assets/models_3d/vehicles/chimera_turret_ifv_light.glb",
+      "size": 1.65,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        0.04,
+        0,
+        0
+      ],
+      "sink_z": 0.08,
+      "auto_ring_pivot": "bottom"
+    },
+    "reuse_body_from": "assets/baked_3d/chimera_sovereign_cv"
+  },
+  "chimera_stalker_td": {
+    "unit_id": 79,
+    "mode": "walker",
+    "legs_kind": "quad",
+    "frame_w": 176,
+    "frame_h": 176,
+    "facings": 16,
+    "anim_frames": 9,
+    "world_span": 3.6,
+    "anchor_y_frac": 0.76,
+    "render_scale": 0.315,
+    "legs": {
+      "glb": "assets/models_3d/walkers/chimera_legs_spider4.glb",
+      "size": 1.06,
+      "size_axis": "z",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0,
+      "auto_ring_pivot": "top"
+    },
+    "torso": {
+      "glb": "assets/models_3d/vehicles/chimera_turret_twin_rail.glb",
+      "size": 2.25,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        0.04,
+        0,
+        0
+      ],
+      "sink_z": 0.08,
+      "auto_ring_pivot": "bottom"
+    },
+    "reuse_body_from": "assets/baked_3d/chimera_sovereign_cv"
+  },
+  "chimera_flayer_sonic": {
+    "unit_id": 82,
+    "mode": "walker",
+    "legs_kind": "quad",
+    "frame_w": 176,
+    "frame_h": 176,
+    "facings": 16,
+    "anim_frames": 9,
+    "world_span": 3.6,
+    "anchor_y_frac": 0.76,
+    "render_scale": 0.32,
+    "legs": {
+      "glb": "assets/models_3d/walkers/chimera_legs_spider4.glb",
+      "size": 1.06,
+      "size_axis": "z",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.0,
+      "auto_ring_pivot": "top"
+    },
+    "torso": {
+      "glb": "assets/models_3d/walkers/chimera_torso_heavy.glb",
+      "size": 1.18,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "sink_z": 0.1,
+      "auto_ring_pivot": "bottom"
+    },
+    "reuse_body_from": "assets/baked_3d/chimera_sovereign_cv",
+    "pod_l": {
+      "glb": "assets/models_3d/walkers/chimera_pod_sonic_needle.glb",
+      "size": 1.05,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        0.12,
+        -0.04,
+        0.0
+      ]
+    },
+    "pod_r": {
+      "glb": "assets/models_3d/walkers/chimera_pod_sonic_needle.glb",
+      "size": 1.05,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "offset_xyz": [
+        0.12,
+        -0.04,
+        0.0
+      ],
+      "mirror_y": true
+    }
+  },
+  "chimera_owl_uav": {
+    "unit_id": 75,
+    "mode": "aircraft",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 2,
+    "world_span": 3.6,
+    "anchor_y_frac": 0.58,
+    "render_scale": 0.25,
+    "hover_z": 0.35,
+    "airframe": {
+      "glb": "assets/models_3d/aircraft/chimera_air_stealth_drone.glb",
+      "size": 1.85,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.35
+    }
+  },
+  "chimera_echo_sonar": {
+    "unit_id": 130,
+    "mode": "aircraft",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 2,
+    "world_span": 3.6,
+    "anchor_y_frac": 0.58,
+    "render_scale": 0.265,
+    "hover_z": 0.35,
+    "airframe": {
+      "glb": "assets/models_3d/aircraft/chimera_air_stealth_drone.glb",
+      "size": 2.0,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.35
+    },
+    "dorsal": {
+      "glb": "assets/models_3d/vehicles/chimera_deck_cyber_ew.glb",
+      "size": 0.65,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "sink_z": 0.2
+    }
+  },
+  "chimera_parasite_drop": {
+    "unit_id": 65,
+    "mode": "aircraft",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 2,
+    "world_span": 3.6,
+    "anchor_y_frac": 0.58,
+    "render_scale": 0.295,
+    "hover_z": 0.35,
+    "airframe": {
+      "glb": "assets/models_3d/aircraft/chimera_air_stealth_drone.glb",
+      "size": 2.25,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.35
+    },
+    "dorsal": {
+      "glb": "assets/models_3d/vehicles/chimera_deck_cocoon_supply.glb",
+      "size": 0.82,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "sink_z": 0.22
+    }
+  },
+  "chimera_locust_swarm": {
+    "unit_id": 90,
+    "mode": "aircraft",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 2,
+    "world_span": 3.6,
+    "anchor_y_frac": 0.58,
+    "render_scale": 0.235,
+    "hover_z": 0.35,
+    "airframe": {
+      "glb": "assets/models_3d/aircraft/chimera_air_stealth_drone.glb",
+      "size": 1.65,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.35
+    }
+  },
+  "chimera_nightjar_vtol": {
+    "unit_id": 89,
+    "mode": "aircraft",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 2,
+    "world_span": 3.6,
+    "anchor_y_frac": 0.58,
+    "render_scale": 0.335,
+    "hover_z": 0.35,
+    "airframe": {
+      "glb": "assets/models_3d/aircraft/chimera_air_nightjar_vtol.glb",
+      "size": 2.45,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.35
+    }
+  },
+  "chimera_serpent_vtol": {
+    "unit_id": 136,
+    "mode": "aircraft",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 2,
+    "world_span": 3.6,
+    "anchor_y_frac": 0.58,
+    "render_scale": 0.345,
+    "hover_z": 0.35,
+    "airframe": {
+      "glb": "assets/models_3d/aircraft/chimera_air_nightjar_vtol.glb",
+      "size": 2.55,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.35
+    }
+  },
+  "chimera_harbinger_sead": {
+    "unit_id": 91,
+    "mode": "aircraft",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 2,
+    "world_span": 3.6,
+    "anchor_y_frac": 0.58,
+    "render_scale": 0.34,
+    "hover_z": 0.35,
+    "airframe": {
+      "glb": "assets/models_3d/aircraft/chimera_air_raven_jet.glb",
+      "size": 2.55,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.35
+    }
+  },
+  "chimera_raven_intc": {
+    "unit_id": 135,
+    "mode": "aircraft",
+    "frame_w": 160,
+    "frame_h": 160,
+    "facings": 16,
+    "anim_frames": 2,
+    "world_span": 3.6,
+    "anchor_y_frac": 0.58,
+    "render_scale": 0.335,
+    "hover_z": 0.35,
+    "airframe": {
+      "glb": "assets/models_3d/aircraft/chimera_air_raven_jet.glb",
+      "size": 2.45,
+      "size_axis": "max_xy",
+      "yaw_offset_deg": 90.0,
+      "ground_z": 0.35
+    }
+  }
+}

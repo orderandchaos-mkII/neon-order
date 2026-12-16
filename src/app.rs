@@ -26,13 +26,17 @@ use crate::audio::music::MusicTrack;
 use crate::audio::synth::SfxId;
 use crate::audio::SoundEngine;
 use crate::engine::actions::{action_def, unit_supports_action, ActionId};
+use crate::engine::deck::save_army;
 use crate::engine::factions::NUM_UNIT_TYPES;
 use crate::engine::maps::MAPS;
 use crate::engine::math::{atan2_256, FP_SHIFT};
 use crate::engine::replay::{GameSession, SessionMode};
+use crate::engine::settings::{scan_saved_replays, UserSettings};
 use crate::engine::sim::Simulation;
 use crate::engine::types::*;
+use crate::render::armory_ui::{apply_armory_extra_action, ArmoryExtraAction};
 use crate::render::framebuffer::*;
+use crate::render::menu_ui::{MenuAction, MenuScreen, OptionsTab, SkirmishStep, SliderKind};
 
 #[cfg(not(target_arch = "wasm32"))]
 const REPLAY_PATH: &str = "neon_order_replay.nor";
@@ -88,7 +92,25 @@ impl App {
         let audio = SoundEngine::new(true);
         #[cfg(not(target_arch = "wasm32"))]
         println!("NEON ORDER Audio Engine: {}", audio.backend_label);
-        let renderer = PixelRenderer::new();
+        let mut renderer = PixelRenderer::new();
+        let mut display = DisplaySettings::default();
+        // Hydrate Display, Audio & Renderer settings from persisted UserSettings!
+        let us = renderer.user_settings.clone();
+        display.preset = ALL_RES_PRESETS[(us.res_preset as usize).min(ALL_RES_PRESETS.len() - 1)];
+        display.pixel_scale = ALL_PIXEL_SCALES[(us.pixel_scale as usize).min(ALL_PIXEL_SCALES.len() - 1)];
+        display.fit_mode = if us.fit_mode == 1 { FitMode::Integer } else { FitMode::AspectFit };
+        display.fullscreen = us.fullscreen;
+        display.edge_pan = us.edge_pan;
+        renderer.rain_fx = us.rain_fx;
+        renderer.zone_fill_on = us.zone_fill;
+        audio.set_master_volume(us.master_vol);
+        audio.set_music_volume(us.music_vol);
+        audio.set_sfx_volume(us.sfx_vol);
+        audio.set_rain_volume(us.rain_vol);
+        audio.set_music_enabled(us.music_enabled);
+        audio.set_muted(us.master_muted);
+        renderer.menu.replays = scan_saved_replays();
+
         let mut session = GameSession::new_on_map(0x51a7_c0de, 1, 0);
         session.init_custom_match_with_diff(
             0x51a7_c0de,
@@ -105,7 +127,7 @@ impl App {
             surf_h: 0,
             session,
             renderer,
-            display: DisplaySettings::default(),
+            display,
             audio,
             selected: BTreeSet::new(),
             control_groups: std::array::from_fn(|_| Vec::new()),
@@ -218,9 +240,381 @@ impl App {
 
     #[inline]
     fn is_endgame_overlay_open(&self) -> bool {
-        self.session.state.winner != -1
-            && self.session.mode == SessionMode::Live
-            && !self.renderer.show_launch_menu
+        self.renderer.menu.screen == MenuScreen::EndGame
+            || (self.session.state.winner != -1
+                && self.session.mode == SessionMode::Live
+                && !self.renderer.show_launch_menu)
+    }
+
+    fn persist_user_settings(&mut self) {
+        let us = &mut self.renderer.user_settings;
+        us.res_preset = ALL_RES_PRESETS.iter().position(|&p| p == self.display.preset).unwrap_or(0) as u8;
+        us.pixel_scale = ALL_PIXEL_SCALES.iter().position(|&p| p == self.display.pixel_scale).unwrap_or(0) as u8;
+        us.fit_mode = if self.display.fit_mode == FitMode::Integer { 1 } else { 0 };
+        us.fullscreen = self.display.fullscreen;
+        us.edge_pan = self.display.edge_pan;
+        us.rain_fx = self.renderer.rain_fx;
+        us.zone_fill = self.renderer.zone_fill_on;
+        us.master_vol = self.audio.master_volume();
+        us.music_vol = self.audio.music_volume();
+        us.sfx_vol = self.audio.sfx_volume();
+        us.rain_vol = self.audio.rain_volume();
+        us.music_enabled = self.audio.is_music_on();
+        us.master_muted = self.audio.is_muted();
+        us.save();
+    }
+
+    fn apply_slider_at_x(&mut self, kind: SliderKind, sr: Rect, fx: i32) {
+        let norm = ((fx - sr.x) as f32 / sr.w.max(1) as f32).clamp(0.0, 1.0);
+        match kind {
+            SliderKind::MasterVol => {
+                self.renderer.user_settings.master_vol = norm;
+                self.audio.set_master_volume(norm);
+            }
+            SliderKind::MusicVol => {
+                self.renderer.user_settings.music_vol = norm;
+                self.audio.set_music_volume(norm);
+            }
+            SliderKind::SfxVol => {
+                self.renderer.user_settings.sfx_vol = norm;
+                self.audio.set_sfx_volume(norm);
+            }
+            SliderKind::RainVol => {
+                self.renderer.user_settings.rain_vol = norm;
+                self.audio.set_rain_volume(norm);
+            }
+            SliderKind::CamPanSpeed => {
+                self.renderer.user_settings.cam_pan_speed = 0.5 + norm * 1.5;
+            }
+            SliderKind::ZoomSpeed => {
+                self.renderer.user_settings.zoom_speed = 0.5 + norm * 1.5;
+            }
+        }
+        self.persist_user_settings();
+    }
+
+    fn save_replay_to_archive(&mut self) {
+        let bin = self.session.export_binary_replay();
+        self.audio.play_ui(SfxId::UiAlert);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let dir = crate::engine::settings::replays_dir();
+            let _ = std::fs::create_dir_all(&dir);
+            let mcode = MAPS[(self.session.state.map_id as usize) % NUM_MAPS].code.replace(' ', "_").to_lowercase();
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let path = dir.join(format!("{mcode}_{stamp}.nor"));
+            let _ = std::fs::write(&path, &bin);
+            match std::fs::write(REPLAY_PATH, &bin) {
+                Ok(_) => {
+                    self.renderer.menu.replays = scan_saved_replays();
+                    self.renderer.toast("REPLAY ARCHIVED", 140);
+                }
+                Err(e) => self.renderer.toast(format!("SAVE FAILED: {e}"), 180),
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.web_replay_slot = Some(bin.clone());
+            if let Some(ent) = crate::engine::settings::parse_replay_header(&bin, "LAST MATCH REPLAY".to_string(), None, true) {
+                self.renderer.menu.replays = vec![ent];
+            }
+            self.renderer.toast("REPLAY SAVED", 140);
+        }
+    }
+
+    fn dispatch_menu_action(&mut self, act: MenuAction, fx: i32, quit_req: &mut bool) {
+        match act {
+            MenuAction::None => {}
+            MenuAction::GoScreen(sc) => {
+                if sc == MenuScreen::Replays {
+                    self.renderer.menu.replays = scan_saved_replays();
+                }
+                self.renderer.menu.open_screen(sc);
+                self.renderer.show_launch_menu = self.renderer.menu.is_full_menu();
+                self.audio.play_ui(SfxId::UiSelect);
+            }
+            MenuAction::GoBack => {
+                let target = self.renderer.menu.return_screen;
+                self.renderer.menu.screen = target;
+                self.renderer.menu.active_slider = None;
+                self.renderer.show_launch_menu = matches!(
+                    target,
+                    MenuScreen::Title | MenuScreen::SkirmishSetup | MenuScreen::RegimentPicker | MenuScreen::Replays
+                );
+                if target == MenuScreen::InGame {
+                    self.paused = false;
+                }
+                self.audio.play_ui(SfxId::UiSelect);
+            }
+            MenuAction::OpenSkirmish(ai_vs_ai) => {
+                self.renderer.launch_ai_vs_ai = ai_vs_ai;
+                self.renderer.menu.skirmish_step = SkirmishStep::Theater;
+                self.renderer.menu.open_screen(MenuScreen::SkirmishSetup);
+                self.renderer.show_launch_menu = true;
+                self.audio.play_ui(SfxId::UiSelect);
+            }
+            MenuAction::OpenArmory(team) => {
+                self.renderer.armory.open_for_launch_team(team);
+                self.renderer.armory.editing_army_name = false;
+                self.renderer.armory.editing_platoon = None;
+                self.renderer.armory.show_code_modal = false;
+                self.renderer.show_armory = true;
+                self.renderer.show_launch_menu = false;
+                self.audio.play_ui(SfxId::UiSelect);
+            }
+            MenuAction::OpenRegimentPicker(team) => {
+                let (fac, rel_idx) = if team == 0 {
+                    (self.renderer.armory.blue_faction, self.renderer.armory.blue_army_idx)
+                } else {
+                    (self.renderer.armory.red_faction, self.renderer.armory.red_army_idx)
+                };
+                self.renderer.menu.open_regiment_picker(team, fac, rel_idx);
+                self.renderer.show_armory = false;
+                self.renderer.show_launch_menu = true;
+                self.audio.play_ui(SfxId::UiSelect);
+            }
+            MenuAction::QuitApp => {
+                *quit_req = true;
+            }
+            MenuAction::SetSkirmishStep(st) => {
+                self.renderer.menu.skirmish_step = st;
+                self.audio.play_ui(SfxId::UiSelect);
+            }
+            MenuAction::SelectTheater(mid) => {
+                self.select_preview_map(mid);
+            }
+            MenuAction::SetTeamFaction(team, fid) => {
+                self.renderer.armory.set_launch_faction(team, fid);
+                self.sync_launch_preview(false);
+                self.audio.play_ui(SfxId::UiSelect);
+            }
+            MenuAction::CycleTeamArmy(team, delta) => {
+                self.renderer.armory.cycle_launch_army(team, delta as isize);
+                self.sync_launch_preview(false);
+                self.audio.play_ui(SfxId::UiSelect);
+            }
+            MenuAction::SetAiDiff(d) => {
+                self.renderer.selected_ai_diff = d;
+                self.audio.play_ui(SfxId::UiSelect);
+            }
+            MenuAction::SetMatchAiVsAi(ai) => {
+                self.renderer.launch_ai_vs_ai = ai;
+                self.audio.play_ui(SfxId::UiSelect);
+            }
+            MenuAction::LaunchSkirmish => {
+                let ai_vs_ai = self.renderer.launch_ai_vs_ai;
+                self.start_skirmish(ai_vs_ai);
+            }
+            MenuAction::RegFilterFaction(f) => {
+                self.renderer.menu.reg_filter_faction = f;
+                self.renderer.menu.reg_scroll = 0;
+                self.audio.play_ui(SfxId::UiSelect);
+            }
+            MenuAction::RegFilterSource(s) => {
+                self.renderer.menu.reg_filter_source = s;
+                self.renderer.menu.reg_scroll = 0;
+                self.audio.play_ui(SfxId::UiSelect);
+            }
+            MenuAction::RegSelectEntry(fid, rel_idx) => {
+                self.renderer.menu.reg_selected_fac = fid;
+                self.renderer.menu.reg_selected_idx = rel_idx;
+                self.audio.play_ui(SfxId::UiSelect);
+            }
+            MenuAction::RegScroll(d) => {
+                let cur = self.renderer.menu.reg_scroll as i32 + d;
+                self.renderer.menu.reg_scroll = cur.max(0) as usize;
+            }
+            MenuAction::RegConfirm => {
+                let team = self.renderer.menu.reg_team;
+                let fid = self.renderer.menu.reg_selected_fac;
+                let ridx = self.renderer.menu.reg_selected_idx;
+                if team == 0 {
+                    self.renderer.armory.blue_faction = fid;
+                    self.renderer.armory.blue_army_idx = ridx;
+                } else {
+                    self.renderer.armory.red_faction = fid;
+                    self.renderer.armory.red_army_idx = ridx;
+                }
+                self.renderer.armory.clamp_launch_indices();
+                self.sync_launch_preview(false);
+                self.renderer.menu.screen = MenuScreen::SkirmishSetup;
+                self.renderer.menu.skirmish_step = SkirmishStep::Battlegroups;
+                self.renderer.show_launch_menu = true;
+                self.audio.play_ui(SfxId::UiSpawn);
+            }
+            MenuAction::RegEditInArmory => {
+                let fid = self.renderer.menu.reg_selected_fac;
+                let ridx = self.renderer.menu.reg_selected_idx;
+                let list = self.renderer.armory.armies_for_faction(fid);
+                if let Some(&gidx) = list.get(ridx) {
+                    self.renderer.armory.active_army_idx = gidx;
+                    self.renderer.armory.active_deck = self.renderer.armory.saved_armies[gidx].clone();
+                    self.renderer.armory.selected_card_idx = if self.renderer.armory.active_deck.cards.is_empty() { None } else { Some(0) };
+                }
+                self.renderer.show_armory = true;
+                self.renderer.show_launch_menu = false;
+                self.audio.play_ui(SfxId::UiSelect);
+            }
+            MenuAction::RegNewCustom => {
+                let fid = if self.renderer.menu.reg_filter_faction >= 0 {
+                    self.renderer.menu.reg_filter_faction as u8
+                } else {
+                    self.renderer.menu.reg_selected_fac
+                };
+                self.renderer.armory.select_faction(fid);
+                self.renderer.apply_armory_action(ArmoryAction::NewArmy);
+                self.renderer.show_armory = true;
+                self.renderer.show_launch_menu = false;
+                self.audio.play_ui(SfxId::UiSelect);
+            }
+            MenuAction::ResumeGame => {
+                self.renderer.menu.screen = MenuScreen::InGame;
+                self.renderer.show_launch_menu = false;
+                self.paused = false;
+                self.audio.play_ui(SfxId::UiSelect);
+            }
+            MenuAction::RestartMatch => {
+                self.rematch_current();
+            }
+            MenuAction::SaveReplay => {
+                self.save_replay_to_archive();
+            }
+            MenuAction::QuitToTitle => {
+                self.renderer.menu.screen = MenuScreen::Title;
+                self.renderer.show_launch_menu = true;
+                self.renderer.show_armory = false;
+                self.paused = true;
+                self.audio.play_ui(SfxId::UiSelect);
+            }
+            MenuAction::WatchReplay => {
+                self.renderer.menu.screen = MenuScreen::InGame;
+                self.renderer.show_launch_menu = false;
+                self.start_watch_replay();
+            }
+            MenuAction::Rematch => {
+                self.rematch_current();
+            }
+            MenuAction::SetOptionsTab(t) => {
+                self.renderer.menu.options_tab = t;
+                self.audio.play_ui(SfxId::UiSelect);
+            }
+            MenuAction::CycleResPreset => {
+                let cur = ALL_RES_PRESETS.iter().position(|&p| p == self.display.preset).unwrap_or(0);
+                self.display.preset = ALL_RES_PRESETS[(cur + 1) % ALL_RES_PRESETS.len()];
+                self.apply_display_settings();
+                self.persist_user_settings();
+                self.audio.play_ui(SfxId::UiSelect);
+            }
+            MenuAction::CyclePixelScale => {
+                let cur = ALL_PIXEL_SCALES.iter().position(|&p| p == self.display.pixel_scale).unwrap_or(0);
+                self.display.pixel_scale = ALL_PIXEL_SCALES[(cur + 1) % ALL_PIXEL_SCALES.len()];
+                self.display.preset = ResolutionPreset::AutoWindow;
+                self.apply_display_settings();
+                self.persist_user_settings();
+                self.audio.play_ui(SfxId::UiSelect);
+            }
+            MenuAction::CycleFitMode => {
+                self.display.fit_mode = if self.display.fit_mode == FitMode::AspectFit { FitMode::Integer } else { FitMode::AspectFit };
+                self.persist_user_settings();
+                self.audio.play_ui(SfxId::UiSelect);
+            }
+            MenuAction::ToggleFullscreen => {
+                self.toggle_fullscreen_mode();
+                self.persist_user_settings();
+                self.audio.play_ui(SfxId::UiSelect);
+            }
+            MenuAction::ToggleRainFx => {
+                self.renderer.rain_fx = !self.renderer.rain_fx;
+                self.persist_user_settings();
+                self.audio.play_ui(SfxId::UiSelect);
+            }
+            MenuAction::ToggleZoneFill => {
+                self.renderer.zone_fill_on = !self.renderer.zone_fill_on;
+                self.persist_user_settings();
+                self.audio.play_ui(SfxId::UiSelect);
+            }
+            MenuAction::ToggleMusic => {
+                self.audio.toggle_music();
+                self.persist_user_settings();
+                self.audio.play_ui(SfxId::UiSelect);
+            }
+            MenuAction::ToggleMute => {
+                self.audio.toggle_mute();
+                self.persist_user_settings();
+            }
+            MenuAction::ToggleEdgePan => {
+                self.display.edge_pan = !self.display.edge_pan;
+                self.persist_user_settings();
+                self.audio.play_ui(SfxId::UiSelect);
+            }
+            MenuAction::ToggleCompactHud => {
+                self.renderer.user_settings.compact_hud = !self.renderer.user_settings.compact_hud;
+                self.persist_user_settings();
+                self.audio.play_ui(SfxId::UiSelect);
+            }
+            MenuAction::ToggleDeployGuides => {
+                self.renderer.user_settings.show_deploy_guides = !self.renderer.user_settings.show_deploy_guides;
+                self.persist_user_settings();
+                self.audio.play_ui(SfxId::UiSelect);
+            }
+            MenuAction::DragSlider(kind, sr) => {
+                self.renderer.menu.active_slider = Some((kind, sr));
+                self.apply_slider_at_x(kind, sr, fx);
+            }
+            MenuAction::RestoreDefaults => {
+                let def = UserSettings::default();
+                self.renderer.user_settings = def.clone();
+                self.display.preset = ResolutionPreset::AutoWindow;
+                self.display.pixel_scale = PixelScale::Full;
+                self.display.fit_mode = FitMode::AspectFit;
+                self.display.edge_pan = def.edge_pan;
+                self.renderer.rain_fx = def.rain_fx;
+                self.renderer.zone_fill_on = def.zone_fill;
+                self.audio.set_master_volume(def.master_vol);
+                self.audio.set_music_volume(def.music_vol);
+                self.audio.set_sfx_volume(def.sfx_vol);
+                self.audio.set_rain_volume(def.rain_vol);
+                self.audio.set_music_enabled(def.music_enabled);
+                self.audio.set_muted(def.master_muted);
+                self.apply_display_settings();
+                self.persist_user_settings();
+                self.audio.play_ui(SfxId::UiSelect);
+            }
+            MenuAction::SetGuideChapter(ch) => {
+                self.renderer.menu.guide_chapter = ch;
+                self.audio.play_ui(SfxId::UiSelect);
+            }
+            MenuAction::SelectReplayIdx(i) => {
+                self.renderer.menu.selected_replay = i;
+                self.audio.play_ui(SfxId::UiSelect);
+            }
+            MenuAction::PlaySelectedReplay => {
+                let Some(entry) = self.renderer.menu.replays.get(self.renderer.menu.selected_replay).cloned() else { return };
+                #[cfg(not(target_arch = "wasm32"))]
+                let bytes = entry.path.as_ref().and_then(|p| std::fs::read(p).ok());
+                #[cfg(target_arch = "wasm32")]
+                let bytes = if entry.is_memory_slot { self.web_replay_slot.clone() } else { None };
+                if let Some(data) = bytes {
+                    if let Ok((et, _, _, _)) = self.session.load_binary_replay(&data) {
+                        self.renderer.clear_cosmetics();
+                        self.renderer.menu.screen = MenuScreen::InGame;
+                        self.renderer.show_launch_menu = false;
+                        self.renderer.fog_of_war = false;
+                        self.paused = false;
+                        self.audio.play_ui(SfxId::UiAlert);
+                        let s = (et / (TICK_RATE as i32)).max(0);
+                        self.renderer.toast(format!("REPLAY LOADED ({:02}:{:02})", s / 60, s % 60), 160);
+                    }
+                }
+            }
+            MenuAction::RefreshReplays => {
+                self.renderer.menu.replays = scan_saved_replays();
+                self.audio.play_ui(SfxId::UiSelect);
+            }
+        }
     }
 
     fn start_watch_replay(&mut self) {
@@ -233,7 +627,8 @@ impl App {
         self.renderer.drag_box_fb = None;
         self.paused = false;
         self.audio.play_ui(SfxId::UiAlert);
-        self.renderer.toast(format!("WATCHING BATTLE REPLAY (0..{}T)", self.session.max_recorded_tick), 160);
+        let max_s = (self.session.max_recorded_tick / (TICK_RATE as i32)).max(0);
+        self.renderer.toast(format!("WATCHING BATTLE REPLAY ({:02}:{:02})", max_s / 60, max_s % 60), 160);
     }
 
     fn rematch_current(&mut self) {
@@ -709,6 +1104,9 @@ impl App {
         }
         if matches!(action, ArmoryAction::LaunchWithDeck | ArmoryAction::LaunchWithRedDeck | ArmoryAction::BackToMenu) {
             self.sync_launch_preview(false);
+            self.renderer.menu.screen = MenuScreen::SkirmishSetup;
+            self.renderer.menu.skirmish_step = SkirmishStep::Battlegroups;
+            self.renderer.show_launch_menu = true;
         }
         if !self.renderer.show_armory
             && let Some(m) = msg
@@ -926,6 +1324,7 @@ impl App {
         self.renderer.show_launch_menu = false;
         self.renderer.show_video_menu = false;
         self.renderer.show_objectives = false;
+        self.renderer.menu.screen = MenuScreen::InGame;
         self.audio.play_ui(SfxId::UiSpawn);
 
         let mname = MAPS[(map_id as usize) % NUM_MAPS].code;
@@ -990,7 +1389,8 @@ impl App {
         self.session.mode = SessionMode::Replay;
         self.paused = true;
         let res = self.session.seek_to_tick(target);
-        self.renderer.toast(format!("SEEK T={} (MEMENTO + {}T IN {:.0}US)", res.tick, res.steps_resimulated, res.micros), 90);
+        let s = (res.tick / (TICK_RATE as i32)).max(0);
+        self.renderer.toast(format!("SEEK {:02}:{:02}", s / 60, s % 60), 90);
     }
 
     fn pan_minimap(&mut self, fx: i32, fy: i32, smooth: bool) {
@@ -1006,202 +1406,38 @@ impl App {
         }
     }
 
-    fn handle_left_click_ui(&mut self, fx: i32, fy: i32) -> bool {
+    fn handle_left_click_ui(&mut self, fx: i32, fy: i32, quit_req: &mut bool) -> bool {
         let lay = self.renderer.layout;
 
-        // 1. [VIDEO] Display & Resolution Modal (highest z-priority!)
-        if self.renderer.show_video_menu {
-            for (i, r) in lay.video_res_btns.iter().enumerate() {
-                if r.contains(fx, fy) {
-                    self.display.preset = ALL_RES_PRESETS[i];
-                    self.apply_display_settings();
-                    self.audio.play_ui(SfxId::UiSelect);
-                    self.renderer.toast(format!("RESOLUTION: {} ({}X{})", self.display.preset.label(), self.renderer.fb_w, self.renderer.fb_h), 120);
-                    return true;
-                }
-            }
-            for (i, r) in lay.video_scale_btns.iter().enumerate() {
-                if r.contains(fx, fy) {
-                    self.display.pixel_scale = ALL_PIXEL_SCALES[i];
-                    self.display.preset = ResolutionPreset::AutoWindow;
-                    self.apply_display_settings();
-                    self.audio.play_ui(SfxId::UiSelect);
-                    self.renderer.toast(format!("PIXEL SCALE: {} ({}X{})", self.display.pixel_scale.label(), self.renderer.fb_w, self.renderer.fb_h), 120);
-                    return true;
-                }
-            }
-            if lay.video_fit_btns[0].contains(fx, fy) {
-                self.display.fit_mode = FitMode::AspectFit;
-                self.audio.play_ui(SfxId::UiSelect);
-                return true;
-            }
-            if lay.video_fit_btns[1].contains(fx, fy) {
-                self.display.fit_mode = FitMode::Integer;
-                self.audio.play_ui(SfxId::UiSelect);
-                return true;
-            }
-            if lay.video_fullscreen_btn.contains(fx, fy) {
-                self.toggle_fullscreen_mode();
-                self.audio.play_ui(SfxId::UiSelect);
-                return true;
-            }
-            if lay.video_edgepan_btn.contains(fx, fy) {
-                self.display.edge_pan = !self.display.edge_pan;
-                self.audio.play_ui(SfxId::UiSelect);
-                return true;
-            }
-            if lay.video_close_btn.contains(fx, fy) || !lay.video_card.contains(fx, fy) {
-                self.renderer.show_video_menu = false;
-                self.audio.play_ui(SfxId::UiSelect);
-                return true;
-            }
-            return true;
-        }
-
-        // 1b. [KEYS] Keyboard & Mouse Reference Overlay
-        if self.renderer.show_keys_overlay {
-            if lay.keys_close_btn.contains(fx, fy) || !lay.keys_card.contains(fx, fy) {
-                self.renderer.show_keys_overlay = false;
-                self.audio.play_ui(SfxId::UiSelect);
-            }
-            return true;
-        }
-
-        // 1c. Full-Screen 50-AP Battlegroup Armory
+        // 1. Full-Screen Studio Armory (check Studio extra hits first: Regiments / Rename / Code / Trait Filter!)
         if self.renderer.show_armory {
+            let extra = self.renderer.armory.hit_extra(fx, fy);
+            if extra != ArmoryExtraAction::None {
+                if extra == ArmoryExtraAction::OpenRegimentBrowser {
+                    self.dispatch_menu_action(MenuAction::OpenRegimentPicker(0), fx, quit_req);
+                } else {
+                    if let Some(msg) = apply_armory_extra_action(&mut self.renderer.armory, extra) {
+                        self.renderer.toast(msg, 140);
+                    }
+                    self.audio.play_ui(SfxId::UiSelect);
+                }
+                return true;
+            }
+            if self.renderer.armory.show_code_modal {
+                return true;
+            }
+            self.renderer.armory.editing_army_name = false;
+            self.renderer.armory.editing_platoon = None;
             let act = self.renderer.armory_hit_test(fx, fy, false);
             self.dispatch_armory_action(act);
             return true;
         }
 
-        // 2. Launch Overlay
-        if self.renderer.show_launch_menu {
-            if lay.launch_btn_armory.contains(fx, fy) {
-                self.renderer.armory.open_for_launch_team(0);
-                self.renderer.show_armory = true;
-                self.renderer.show_launch_menu = false;
-                self.audio.play_ui(SfxId::UiSelect);
-                return true;
-            }
-            if lay.launch_btn_keys.contains(fx, fy) {
-                self.renderer.show_keys_overlay = true;
-                self.audio.play_ui(SfxId::UiSelect);
-                return true;
-            }
-            if lay.launch_btn_video.contains(fx, fy) {
-                self.renderer.show_video_menu = true;
-                self.audio.play_ui(SfxId::UiSelect);
-                return true;
-            }
-            for (idx, r) in lay.launch_map_tabs.iter().enumerate() {
-                if r.contains(fx, fy) {
-                    self.select_preview_map(idx as i32);
-                    return true;
-                }
-            }
-            // Blue & Red Faction + Saved Army Selectors (sync preview immediately!)
-            for (fi, r) in lay.launch_blue_fac_btns.iter().enumerate() {
-                if r.contains(fx, fy) {
-                    self.renderer.armory.set_launch_faction(0, fi as u8);
-                    self.sync_launch_preview(false);
-                    self.audio.play_ui(SfxId::UiSelect);
-                    return true;
-                }
-            }
-            if lay.launch_blue_army_prev.contains(fx, fy) {
-                self.renderer.armory.cycle_launch_army(0, -1);
-                self.sync_launch_preview(false);
-                self.audio.play_ui(SfxId::UiSelect);
-                return true;
-            }
-            if lay.launch_blue_army_next.contains(fx, fy) {
-                self.renderer.armory.cycle_launch_army(0, 1);
-                self.sync_launch_preview(false);
-                self.audio.play_ui(SfxId::UiSelect);
-                return true;
-            }
-            if lay.launch_blue_army_box.contains(fx, fy) {
-                self.renderer.armory.open_for_launch_team(0);
-                self.renderer.show_armory = true;
-                self.renderer.show_launch_menu = false;
-                self.audio.play_ui(SfxId::UiSelect);
-                return true;
-            }
-            for (fi, r) in lay.launch_red_fac_btns.iter().enumerate() {
-                if r.contains(fx, fy) {
-                    self.renderer.armory.set_launch_faction(1, fi as u8);
-                    self.sync_launch_preview(false);
-                    self.audio.play_ui(SfxId::UiSelect);
-                    return true;
-                }
-            }
-            if lay.launch_red_army_prev.contains(fx, fy) {
-                self.renderer.armory.cycle_launch_army(1, -1);
-                self.sync_launch_preview(false);
-                self.audio.play_ui(SfxId::UiSelect);
-                return true;
-            }
-            if lay.launch_red_army_next.contains(fx, fy) {
-                self.renderer.armory.cycle_launch_army(1, 1);
-                self.sync_launch_preview(false);
-                self.audio.play_ui(SfxId::UiSelect);
-                return true;
-            }
-            if lay.launch_red_army_box.contains(fx, fy) {
-                self.renderer.armory.open_for_launch_team(1);
-                self.renderer.show_armory = true;
-                self.renderer.show_launch_menu = false;
-                self.audio.play_ui(SfxId::UiSelect);
-                return true;
-            }
-            for (di, r) in lay.launch_diff_btns.iter().enumerate() {
-                if r.contains(fx, fy) {
-                    self.renderer.selected_ai_diff = di as u8;
-                    self.audio.play_ui(SfxId::UiSelect);
-                    self.renderer.toast(
-                        format!("AI DIFFICULTY: {} ({}) — ZERO MAPHACK", AI_DIFF_NAMES[di], AI_DIFF_SUBS[di]),
-                        130,
-                    );
-                    return true;
-                }
-            }
-            if lay.launch_match_type_btns[0].contains(fx, fy) {
-                self.renderer.launch_ai_vs_ai = false;
-                self.audio.play_ui(SfxId::UiSelect);
-                return true;
-            }
-            if lay.launch_match_type_btns[1].contains(fx, fy) {
-                self.renderer.launch_ai_vs_ai = true;
-                self.audio.play_ui(SfxId::UiSelect);
-                return true;
-            }
-            if lay.launch_start_btn.contains(fx, fy) {
-                let ai_vs_ai = self.renderer.launch_ai_vs_ai;
-                self.start_skirmish(ai_vs_ai);
-                return true;
-            }
+        // 2. Active Studio Menu Screen (Title, SkirmishSetup, RegimentPicker, Options, FieldManual, Replays, Paused, EndGame)
+        if self.renderer.menu.screen != MenuScreen::InGame {
+            let act = self.renderer.menu.hit_test(fx, fy);
+            self.dispatch_menu_action(act, fx, quit_req);
             return true;
-        }
-
-        // 2b. Victory / Defeat End-Game Overlay (absorbs all map clicks while letting Replay/Dock bar work!)
-        if self.is_endgame_overlay_open() {
-            if lay.btn_end_replay.contains(fx, fy) {
-                self.start_watch_replay();
-                return true;
-            }
-            if lay.btn_end_rematch.contains(fx, fy) {
-                self.rematch_current();
-                return true;
-            }
-            if lay.btn_end_menu.contains(fx, fy) {
-                self.renderer.show_launch_menu = true;
-                self.paused = true;
-                self.audio.play_ui(SfxId::UiSelect);
-                return true;
-            }
-            if fy >= lay.map_y0 && fy < lay.map_y1 {
-                return true;
-            }
         }
 
         // 3. Pre-Game Deploy Launch Banner
@@ -1223,7 +1459,7 @@ impl App {
             if self.session.mode == SessionMode::Live {
                 self.session.mode = SessionMode::Replay;
                 self.paused = true;
-                self.renderer.toast(format!("REPLAY THEATER ({} MEMENTO KEYFRAMES)", self.session.keyframes.len()), 140);
+                self.renderer.toast("REPLAY MODE", 120);
             } else {
                 self.session.seek_to_tick(self.session.max_recorded_tick);
                 self.session.mode = SessionMode::Live;
@@ -1242,45 +1478,12 @@ impl App {
             self.scrub_to_mouse(fx);
             return true;
         }
-        if lay.btn_ai.contains(fx, fy) && self.session.mode == SessionMode::Live {
-            let next = self.session.state.blue_ai == 0;
-            self.session.enqueue_command(Command::set_blue_ai(next));
-            self.audio.play_ui(SfxId::UiSelect);
-            self.renderer.toast(if next { "BLUE AUTO-AI ENABLED" } else { "MANUAL COMMAND ACTIVE" }, 120);
-            return true;
-        }
-        if lay.btn_rollback.contains(fx, fy) {
-            let cur = self.session.state.tick;
-            if cur >= 25 {
-                let rb_ut = if self.session.state.deck_card_cnt[0] > 0 {
-                    self.session.state.deck_unit[0][0]
-                } else {
-                    UTYPE_JETPACK
-                };
-                let rb = self.session.inject_late_command_and_rollback(cur - 20, Command::spawn(0, rb_ut, (WORLD_W_PX / 2) << FP_SHIFT, (WORLD_H_PX / 2) << FP_SHIFT));
-                self.audio.play_ui(SfxId::UiAlert);
-                self.renderer.toast(format!("GGPO ROLLBACK {}T IN {:.0}US!", rb.rolled_back, rb.micros), 180);
-            }
-            return true;
-        }
-        if lay.btn_verify.contains(fx, fy) {
-            let v = self.session.verify_determinism();
-            self.audio.play_ui(SfxId::UiAlert);
-            self.renderer.toast(format!("HASH {:08X} VERIFY:{} ({:.0}US)", v.actual_hash, if v.ok { "BIT-EXACT!" } else { "DESYNC!" }, v.micros), 200);
-            return true;
-        }
-        if lay.btn_stress.contains(fx, fy) && self.session.mode == SessionMode::Live {
-            self.session.enqueue_command(Command::stress_test(0, 145));
-            self.audio.play_ui(SfxId::UiSpawn);
-            self.renderer.toast("SPAWNING ~300 UNITS ACROSS ALL 3 LANES!", 160);
-            return true;
-        }
         if lay.btn_los.contains(fx, fy) {
             self.renderer.show_los_tool = !self.renderer.show_los_tool;
             self.audio.play_ui(SfxId::UiSelect);
             return true;
         }
-        if lay.btn_fog.contains(fx, fy) {
+        if lay.btn_fog.contains(fx, fy) && (self.session.mode == SessionMode::Replay || self.session.state.blue_ai == 1) {
             self.renderer.fog_of_war = !self.renderer.fog_of_war;
             self.audio.play_ui(SfxId::UiSelect);
             return true;
@@ -1300,31 +1503,20 @@ impl App {
             return true;
         }
         if lay.btn_keys.contains(fx, fy) {
-            self.renderer.show_keys_overlay = !self.renderer.show_keys_overlay;
-            self.renderer.show_video_menu = false;
+            self.renderer.menu.open_screen(MenuScreen::FieldManual);
+            self.paused = true;
             self.audio.play_ui(SfxId::UiSelect);
             return true;
         }
         if lay.btn_video.contains(fx, fy) {
-            self.renderer.show_video_menu = !self.renderer.show_video_menu;
-            self.renderer.show_keys_overlay = false;
+            self.renderer.menu.options_tab = OptionsTab::Display;
+            self.renderer.menu.open_screen(MenuScreen::Options);
+            self.paused = true;
             self.audio.play_ui(SfxId::UiSelect);
             return true;
         }
         if lay.btn_save.contains(fx, fy) {
-            let bin = self.session.export_binary_replay();
-            self.audio.play_ui(SfxId::UiAlert);
-            #[cfg(not(target_arch = "wasm32"))]
-            match std::fs::write(REPLAY_PATH, &bin) {
-                Ok(_) => self.renderer.toast(format!("SAVED {} ({} BYTES!)", REPLAY_PATH, bin.len()), 180),
-                Err(e) => self.renderer.toast(format!("SAVE ERR: {e}"), 180),
-            }
-            #[cfg(target_arch = "wasm32")]
-            {
-                let len = bin.len();
-                self.web_replay_slot = Some(bin);
-                self.renderer.toast(format!("SAVED REPLAY IN MEMORY ({len} BYTES!)"), 180);
-            }
+            self.save_replay_to_archive();
             return true;
         }
         if lay.btn_load.contains(fx, fy) {
@@ -1334,21 +1526,23 @@ impl App {
             let loaded = self.web_replay_slot.clone();
             match loaded {
                 Some(data) => match self.session.load_binary_replay(&data) {
-                    Ok((et, kfs, hash, us)) => {
+                    Ok((et, _kfs, _hash, _us)) => {
                         self.renderer.clear_cosmetics();
                         self.paused = false;
                         self.audio.play_ui(SfxId::UiAlert);
-                        self.renderer.toast(format!("LOADED {}T ({} KFS, {:08X}) IN {:.0}US", et, kfs, hash, us), 200);
+                        let s = (et / (TICK_RATE as i32)).max(0);
+                        self.renderer.toast(format!("REPLAY LOADED ({:02}:{:02})", s / 60, s % 60), 160);
                     }
-                    Err(e) => self.renderer.toast(format!("DECODE ERR: {e}"), 180),
+                    Err(e) => self.renderer.toast(format!("REPLAY ERROR: {e}"), 180),
                 },
-                None => self.renderer.toast("SAVE A .NOR REPLAY FIRST!", 140),
+                None => self.renderer.toast("NO SAVED REPLAY FOUND", 140),
             }
             return true;
         }
         if lay.btn_menu.contains(fx, fy) {
-            self.renderer.show_launch_menu = true;
+            self.renderer.menu.open_screen(MenuScreen::Paused);
             self.paused = true;
+            self.audio.play_ui(SfxId::UiSelect);
             return true;
         }
         if lay.minimap_rect.contains(fx, fy) {
@@ -1373,15 +1567,6 @@ impl App {
                 self.prime_spawn_card(slot);
                 return true;
             }
-        }
-        if lay.deck_rect.contains(fx, fy) {
-            return true;
-        }
-        if lay.controls_rect.contains(fx, fy) {
-            self.renderer.show_keys_overlay = !self.renderer.show_keys_overlay;
-            self.renderer.show_video_menu = false;
-            self.audio.play_ui(SfxId::UiSelect);
-            return true;
         }
         // First-Class Data-Driven Action Pill Bar clicks!
         for &(r, act_id) in &lay.action_pills[..lay.action_pill_cnt] {
@@ -1417,6 +1602,12 @@ impl App {
                 return true;
             }
         }
+        // Absorb clicks on floating HUD glass panels so they never start a battlefield drag-box
+        for &br in &lay.hud_block_rects[..lay.hud_block_cnt.min(lay.hud_block_rects.len())] {
+            if br.contains(fx, fy) {
+                return true;
+            }
+        }
         fy < lay.map_y0 || fy >= lay.map_y1
     }
 
@@ -1442,16 +1633,19 @@ impl App {
                 );
             }
             if crate::wasm::take_video_req() {
-                self.renderer.show_video_menu = !self.renderer.show_video_menu;
-                if self.renderer.show_video_menu {
-                    self.renderer.show_keys_overlay = false;
+                if self.renderer.menu.screen == MenuScreen::Options {
+                    self.renderer.menu.screen = self.renderer.menu.return_screen;
+                } else {
+                    self.renderer.menu.options_tab = OptionsTab::Display;
+                    self.renderer.menu.open_screen(MenuScreen::Options);
                 }
                 self.audio.play_ui(SfxId::UiSelect);
             }
             if crate::wasm::take_keys_req() {
-                self.renderer.show_keys_overlay = !self.renderer.show_keys_overlay;
-                if self.renderer.show_keys_overlay {
-                    self.renderer.show_video_menu = false;
+                if self.renderer.menu.screen == MenuScreen::FieldManual {
+                    self.renderer.menu.screen = self.renderer.menu.return_screen;
+                } else {
+                    self.renderer.menu.open_screen(MenuScreen::FieldManual);
                 }
                 self.audio.play_ui(SfxId::UiSelect);
             }
@@ -1480,33 +1674,33 @@ impl App {
         // Smooth inertial keyboard + optional screen-edge camera pan & continuous cursor zoom!
         let mut pan_x = 0.0f32;
         let mut pan_y = 0.0f32;
-        if !self.renderer.show_launch_menu
+        if self.renderer.menu.screen == MenuScreen::InGame
             && !self.renderer.show_armory
-            && !self.renderer.show_video_menu
-            && !self.renderer.show_keys_overlay
             && !self.is_endgame_overlay_open()
         {
-            if self.keys.contains(&KeyCode::KeyW) || self.keys.contains(&KeyCode::ArrowUp) { pan_y -= 1.0; }
-            if self.keys.contains(&KeyCode::KeyS) || self.keys.contains(&KeyCode::ArrowDown) { pan_y += 1.0; }
-            if self.keys.contains(&KeyCode::KeyA) || self.keys.contains(&KeyCode::ArrowLeft) { pan_x -= 1.0; }
-            if self.keys.contains(&KeyCode::KeyD) || self.keys.contains(&KeyCode::ArrowRight) { pan_x += 1.0; }
+            let p_spd = self.renderer.user_settings.cam_pan_speed;
+            if self.keys.contains(&KeyCode::KeyW) || self.keys.contains(&KeyCode::ArrowUp) { pan_y -= p_spd; }
+            if self.keys.contains(&KeyCode::KeyS) || self.keys.contains(&KeyCode::ArrowDown) { pan_y += p_spd; }
+            if self.keys.contains(&KeyCode::KeyA) || self.keys.contains(&KeyCode::ArrowLeft) { pan_x -= p_spd; }
+            if self.keys.contains(&KeyCode::KeyD) || self.keys.contains(&KeyCode::ArrowRight) { pan_x += p_spd; }
 
             if self.display.edge_pan && self.drag_start_fb.is_none() && self.mid_drag_last.is_none() {
                 let m = 16;
                 let mx = self.renderer.mouse_fb_x;
                 let my = self.renderer.mouse_fb_y;
                 if my >= self.renderer.layout.map_y0 && my < self.renderer.layout.map_y1 {
-                    if mx <= m { pan_x -= 1.0; }
-                    else if mx >= self.renderer.fb_w as i32 - m { pan_x += 1.0; }
-                    if my <= self.renderer.layout.map_y0 + m { pan_y -= 1.0; }
-                    else if my >= self.renderer.layout.map_y1 - m { pan_y += 1.0; }
+                    if mx <= m { pan_x -= p_spd; }
+                    else if mx >= self.renderer.fb_w as i32 - m { pan_x += p_spd; }
+                    if my <= self.renderer.layout.map_y0 + m { pan_y -= p_spd; }
+                    else if my >= self.renderer.layout.map_y1 - m { pan_y += p_spd; }
                 }
             }
+            let z_spd = self.renderer.user_settings.zoom_speed;
             if !self.is_alt_held() && (self.keys.contains(&KeyCode::Equal) || self.keys.contains(&KeyCode::NumpadAdd)) {
-                self.renderer.apply_scroll_zoom(dt as f32 * 5.0, self.renderer.mouse_fb_x, self.renderer.mouse_fb_y);
+                self.renderer.apply_scroll_zoom(dt as f32 * 5.0 * z_spd, self.renderer.mouse_fb_x, self.renderer.mouse_fb_y);
             }
             if !self.is_alt_held() && (self.keys.contains(&KeyCode::Minus) || self.keys.contains(&KeyCode::NumpadSubtract)) {
-                self.renderer.apply_scroll_zoom(-(dt as f32) * 5.0, self.renderer.mouse_fb_x, self.renderer.mouse_fb_y);
+                self.renderer.apply_scroll_zoom(-(dt as f32) * 5.0 * z_spd, self.renderer.mouse_fb_x, self.renderer.mouse_fb_y);
             }
         }
         self.renderer.update_camera(dt as f32, pan_x, pan_y);
@@ -1588,12 +1782,30 @@ impl App {
         } else {
             (self.accum_sec / tick_dt).clamp(0.0, 1.0) as f32
         };
-        let desired_track = if self.renderer.show_launch_menu || self.renderer.show_armory {
+        let in_menu_music = self.renderer.show_armory
+            || matches!(
+                self.renderer.menu.screen,
+                MenuScreen::Title | MenuScreen::SkirmishSetup | MenuScreen::RegimentPicker | MenuScreen::Replays
+            );
+        let desired_track = if in_menu_music {
             MusicTrack::Menu
         } else {
             MusicTrack::for_map(self.session.state.map_id)
         };
         self.audio.set_music_track(desired_track);
+
+        let strategic_pips = self.renderer.zoom < 0.45;
+        let desired_rain = if !self.renderer.rain_fx {
+            0.0
+        } else if in_menu_music {
+            0.48
+        } else if strategic_pips {
+            0.0
+        } else {
+            let z_norm = ((self.renderer.zoom - 0.45) / (1.35 - 0.45)).clamp(0.0, 1.0);
+            0.45 + 0.55 * z_norm
+        };
+        self.audio.set_rain_level(desired_rain);
 
         let hud = AudioHudState {
             muted: self.audio.is_muted(),
@@ -1829,6 +2041,9 @@ impl ApplicationHandler for App {
                 let (wx, wy) = self.renderer.fb_to_world(fx, fy);
                 self.renderer.mouse_world_x = wx;
                 self.renderer.mouse_world_y = wy;
+                if let Some((kind, sr)) = self.renderer.menu.active_slider {
+                    self.apply_slider_at_x(kind, sr, fx);
+                }
                 if self.scrub_dragging { self.scrub_to_mouse(fx); }
                 if self.mini_dragging { self.pan_minimap(fx, fy, false); }
                 if let Some((sx, sy)) = self.drag_start_fb {
@@ -1852,19 +2067,27 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
-                if self.renderer.show_launch_menu
-                    || self.renderer.show_armory
-                    || self.renderer.show_video_menu
-                    || self.renderer.show_keys_overlay
-                    || self.is_endgame_overlay_open()
-                {
-                    return;
-                }
                 let steps = match delta {
                     MouseScrollDelta::LineDelta(_, y) => y,
                     MouseScrollDelta::PixelDelta(p) => (p.y as f32) / 48.0,
                 };
-                self.renderer.apply_scroll_zoom(steps, self.renderer.mouse_fb_x, self.renderer.mouse_fb_y);
+                if self.renderer.menu.screen == MenuScreen::RegimentPicker {
+                    let delta_rows = if steps > 0.0 { -2i32 } else { 2i32 };
+                    let mut dummy = false;
+                    self.dispatch_menu_action(MenuAction::RegScroll(delta_rows), 0, &mut dummy);
+                    return;
+                }
+                if self.renderer.menu.screen != MenuScreen::InGame
+                    || self.renderer.show_armory
+                    || self.is_endgame_overlay_open()
+                {
+                    return;
+                }
+                self.renderer.apply_scroll_zoom(
+                    steps * self.renderer.user_settings.zoom_speed,
+                    self.renderer.mouse_fb_x,
+                    self.renderer.mouse_fb_y,
+                );
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 if state == ElementState::Pressed {
@@ -1882,7 +2105,14 @@ impl ApplicationHandler for App {
 
                 if button == MouseButton::Left {
                     if state == ElementState::Pressed {
-                        if self.handle_left_click_ui(fx, fy) { return; }
+                        let mut quit_req = false;
+                        if self.handle_left_click_ui(fx, fy, &mut quit_req) {
+                            #[cfg(not(target_arch = "wasm32"))]
+                            if quit_req {
+                                event_loop.exit();
+                            }
+                            return;
+                        }
                         if self.renderer.ability_mode != AbilityMode::None && self.session.mode == SessionMode::Live {
                             let x_fp = wx << FP_SHIFT;
                             let y_fp = wy << FP_SHIFT;
@@ -1914,6 +2144,7 @@ impl ApplicationHandler for App {
                         self.drag_start_fb = Some((fx, fy));
                         self.renderer.drag_box_fb = Some((fx, fy, fx, fy));
                     } else {
+                        self.renderer.menu.active_slider = None;
                         self.scrub_dragging = false;
                         self.mini_dragging = false;
                         if let Some((sx, sy)) = self.drag_start_fb.take() {
@@ -1990,9 +2221,8 @@ impl ApplicationHandler for App {
                             self.renderer.ability_mode = AbilityMode::None;
                             return;
                         }
-                        if self.renderer.show_launch_menu
-                            || self.renderer.show_video_menu
-                            || self.renderer.show_keys_overlay
+                        if self.renderer.menu.screen != MenuScreen::InGame
+                            || self.renderer.show_armory
                             || self.is_endgame_overlay_open()
                         {
                             return;
@@ -2029,31 +2259,90 @@ impl ApplicationHandler for App {
                             self.toggle_fullscreen_mode();
                             return;
                         }
+                        // Inline keyboard text entry when renaming Army/Platoon or typing a NO1 Deck Code!
+                        if self.renderer.show_armory
+                            && (self.renderer.armory.editing_army_name
+                                || self.renderer.armory.editing_platoon.is_some()
+                                || self.renderer.armory.show_code_modal)
+                        {
+                            match code {
+                                KeyCode::Escape => {
+                                    self.renderer.armory.editing_army_name = false;
+                                    self.renderer.armory.editing_platoon = None;
+                                    self.renderer.armory.show_code_modal = false;
+                                }
+                                KeyCode::Enter | KeyCode::NumpadEnter => {
+                                    if self.renderer.armory.show_code_modal {
+                                        if let Some(m) = apply_armory_extra_action(&mut self.renderer.armory, ArmoryExtraAction::ImportDeckCode) {
+                                            self.renderer.toast(m, 140);
+                                        }
+                                    } else {
+                                        self.renderer.armory.editing_army_name = false;
+                                        self.renderer.armory.editing_platoon = None;
+                                        let _ = save_army(&self.renderer.armory.active_deck);
+                                        self.renderer.armory.refresh_from_disk();
+                                        self.renderer.toast("NAME SAVED", 100);
+                                    }
+                                }
+                                KeyCode::Backspace => {
+                                    if self.renderer.armory.show_code_modal {
+                                        self.renderer.armory.code_input_buf.pop();
+                                    } else if self.renderer.armory.editing_army_name {
+                                        self.renderer.armory.active_deck.name.pop();
+                                    } else if let Some(p) = self.renderer.armory.editing_platoon {
+                                        self.renderer.armory.active_deck.platoons[p].name.pop();
+                                    }
+                                }
+                                _ => {
+                                    if let Some(txt) = &event.text {
+                                        for ch in txt.chars() {
+                                            if ch.is_ascii_graphic() || ch == ' ' {
+                                                let up = ch.to_ascii_uppercase();
+                                                if self.renderer.armory.show_code_modal {
+                                                    if self.renderer.armory.code_input_buf.len() < 160 && !ch.is_whitespace() {
+                                                        self.renderer.armory.code_input_buf.push(ch);
+                                                    }
+                                                } else if self.renderer.armory.editing_army_name {
+                                                    if self.renderer.armory.active_deck.name.len() < 28 {
+                                                        self.renderer.armory.active_deck.name.push(up);
+                                                    }
+                                                } else if let Some(p) = self.renderer.armory.editing_platoon {
+                                                    if self.renderer.armory.active_deck.platoons[p].name.len() < 22 {
+                                                        self.renderer.armory.active_deck.platoons[p].name.push(up);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            return;
+                        }
                         if code == KeyCode::KeyK {
-                            self.renderer.show_keys_overlay = !self.renderer.show_keys_overlay;
-                            if self.renderer.show_keys_overlay {
-                                self.renderer.show_video_menu = false;
-                            }
-                            self.audio.play_ui(SfxId::UiSelect);
-                            return;
-                        }
-                        if code == KeyCode::KeyV {
-                            self.renderer.show_video_menu = !self.renderer.show_video_menu;
-                            if self.renderer.show_video_menu {
-                                self.renderer.show_keys_overlay = false;
-                            }
-                            self.audio.play_ui(SfxId::UiSelect);
-                            return;
-                        }
-                        if self.renderer.show_keys_overlay {
-                            if code == KeyCode::Escape {
-                                self.renderer.show_keys_overlay = false;
+                            if self.renderer.menu.screen == MenuScreen::FieldManual {
+                                let mut q = false;
+                                self.dispatch_menu_action(MenuAction::GoBack, 0, &mut q);
+                            } else {
+                                self.renderer.menu.open_screen(MenuScreen::FieldManual);
+                                if self.renderer.menu.return_screen == MenuScreen::InGame {
+                                    self.paused = true;
+                                }
                                 self.audio.play_ui(SfxId::UiSelect);
                             }
                             return;
                         }
-                        if self.renderer.show_video_menu {
-                            if code == KeyCode::Escape { self.renderer.show_video_menu = false; }
+                        if code == KeyCode::KeyV {
+                            if self.renderer.menu.screen == MenuScreen::Options {
+                                let mut q = false;
+                                self.dispatch_menu_action(MenuAction::GoBack, 0, &mut q);
+                            } else {
+                                self.renderer.menu.options_tab = OptionsTab::Display;
+                                self.renderer.menu.open_screen(MenuScreen::Options);
+                                if self.renderer.menu.return_screen == MenuScreen::InGame {
+                                    self.paused = true;
+                                }
+                                self.audio.play_ui(SfxId::UiSelect);
+                            }
                             return;
                         }
                         if self.renderer.show_armory {
@@ -2072,61 +2361,65 @@ impl ApplicationHandler for App {
                             }
                             return;
                         }
-                        if self.renderer.show_launch_menu {
-                            match code {
-                                KeyCode::KeyA => {
-                                    self.renderer.armory.open_for_launch_team(0);
-                                    self.renderer.show_armory = true;
-                                    self.renderer.show_launch_menu = false;
-                                    self.audio.play_ui(SfxId::UiSelect);
-                                }
-                                KeyCode::Digit1 => {
-                                    self.renderer.launch_ai_vs_ai = false;
-                                    self.audio.play_ui(SfxId::UiSelect);
-                                }
-                                KeyCode::Digit2 => {
-                                    self.renderer.launch_ai_vs_ai = true;
-                                    self.audio.play_ui(SfxId::UiSelect);
-                                }
-                                KeyCode::Tab => {
-                                    self.renderer.launch_ai_vs_ai = !self.renderer.launch_ai_vs_ai;
-                                    self.audio.play_ui(SfxId::UiSelect);
-                                }
-                                KeyCode::Space | KeyCode::Enter | KeyCode::NumpadEnter => {
-                                    let ai_vs_ai = self.renderer.launch_ai_vs_ai;
-                                    self.start_skirmish(ai_vs_ai);
-                                }
-                                KeyCode::KeyM => {
-                                    if self.is_shift_held() {
-                                        let muted = self.audio.toggle_mute();
-                                        self.renderer.toast(if muted { "AUDIO MUTED" } else { "AUDIO ACTIVE" }, 100);
-                                    } else {
-                                        let on = self.audio.toggle_music();
-                                        let title = self.audio.active_music_track().display_title();
-                                        self.renderer.toast(
-                                            if on { format!("MUSIC ON // {title}") } else { "MUSIC: OFF".to_string() },
-                                            110,
-                                        );
+                        if self.renderer.menu.screen != MenuScreen::InGame {
+                            let mut quit_req = false;
+                            match self.renderer.menu.screen {
+                                MenuScreen::Title => match code {
+                                    KeyCode::ArrowUp | KeyCode::KeyW => {
+                                        self.renderer.menu.title_focus = self.renderer.menu.title_focus.saturating_sub(1);
+                                        self.audio.play_ui(SfxId::UiSelect);
+                                    }
+                                    KeyCode::ArrowDown | KeyCode::KeyS => {
+                                        self.renderer.menu.title_focus = (self.renderer.menu.title_focus + 1).min(6);
+                                        self.audio.play_ui(SfxId::UiSelect);
+                                    }
+                                    KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space => {
+                                        let act = match self.renderer.menu.title_focus {
+                                            0 => MenuAction::OpenSkirmish(false),
+                                            1 => MenuAction::OpenArmory(0),
+                                            2 => MenuAction::OpenSkirmish(true),
+                                            3 => MenuAction::GoScreen(MenuScreen::Replays),
+                                            4 => MenuAction::GoScreen(MenuScreen::FieldManual),
+                                            5 => MenuAction::GoScreen(MenuScreen::Options),
+                                            _ => MenuAction::QuitApp,
+                                        };
+                                        self.dispatch_menu_action(act, 0, &mut quit_req);
+                                    }
+                                    KeyCode::KeyA => self.dispatch_menu_action(MenuAction::OpenArmory(0), 0, &mut quit_req),
+                                    #[cfg(not(target_arch = "wasm32"))]
+                                    KeyCode::Escape => quit_req = true,
+                                    _ => {}
+                                },
+                                MenuScreen::SkirmishSetup => match code {
+                                    KeyCode::KeyA => self.dispatch_menu_action(MenuAction::OpenArmory(0), 0, &mut quit_req),
+                                    KeyCode::Digit1 => self.dispatch_menu_action(MenuAction::SetSkirmishStep(SkirmishStep::Theater), 0, &mut quit_req),
+                                    KeyCode::Digit2 => self.dispatch_menu_action(MenuAction::SetSkirmishStep(SkirmishStep::Battlegroups), 0, &mut quit_req),
+                                    KeyCode::Digit3 => self.dispatch_menu_action(MenuAction::SetSkirmishStep(SkirmishStep::CommandAi), 0, &mut quit_req),
+                                    KeyCode::Space | KeyCode::Enter | KeyCode::NumpadEnter => {
+                                        self.dispatch_menu_action(MenuAction::LaunchSkirmish, 0, &mut quit_req);
+                                    }
+                                    KeyCode::Escape => self.dispatch_menu_action(MenuAction::GoScreen(MenuScreen::Title), 0, &mut quit_req),
+                                    _ => {}
+                                },
+                                MenuScreen::Paused => match code {
+                                    KeyCode::Escape => self.dispatch_menu_action(MenuAction::ResumeGame, 0, &mut quit_req),
+                                    _ => {}
+                                },
+                                MenuScreen::EndGame => match code {
+                                    KeyCode::Enter | KeyCode::NumpadEnter => self.rematch_current(),
+                                    KeyCode::KeyR => self.dispatch_menu_action(MenuAction::WatchReplay, 0, &mut quit_req),
+                                    KeyCode::Escape => self.dispatch_menu_action(MenuAction::QuitToTitle, 0, &mut quit_req),
+                                    _ => {}
+                                },
+                                _ => {
+                                    if code == KeyCode::Escape {
+                                        self.dispatch_menu_action(MenuAction::GoBack, 0, &mut quit_req);
                                     }
                                 }
-                                KeyCode::Escape => {
-                                    #[cfg(not(target_arch = "wasm32"))]
-                                    event_loop.exit();
-                                }
-                                _ => {}
                             }
-                            return;
-                        }
-                        if self.is_endgame_overlay_open() {
-                            match code {
-                                KeyCode::Enter | KeyCode::NumpadEnter => self.rematch_current(),
-                                KeyCode::KeyR => self.start_watch_replay(),
-                                KeyCode::Escape => {
-                                    self.renderer.show_launch_menu = true;
-                                    self.paused = true;
-                                    self.audio.play_ui(SfxId::UiSelect);
-                                }
-                                _ => {}
+                            #[cfg(not(target_arch = "wasm32"))]
+                            if quit_req {
+                                event_loop.exit();
                             }
                             return;
                         }
@@ -2191,7 +2484,11 @@ impl ApplicationHandler for App {
                             }
                             KeyCode::Home => self.renderer.glide_camera_to_world(WORLD_W_PX / 2, WORLD_H_PX / 2),
                             KeyCode::KeyC => self.renderer.show_los_tool = true,
-                            KeyCode::KeyF => self.renderer.fog_of_war = !self.renderer.fog_of_war,
+                            KeyCode::KeyF => {
+                                if self.session.mode == SessionMode::Replay || self.session.state.blue_ai == 1 {
+                                    self.renderer.fog_of_war = !self.renderer.fog_of_war;
+                                }
+                            }
                             KeyCode::KeyH if !event.repeat => {
                                 self.trigger_action(ActionId::StealthToggle);
                             }
@@ -2258,7 +2555,7 @@ impl ApplicationHandler for App {
                                 } else if self.renderer.reverse_move_mode {
                                     self.renderer.reverse_move_mode = false;
                                 } else {
-                                    self.renderer.show_launch_menu = true;
+                                    self.renderer.menu.open_screen(MenuScreen::Paused);
                                     self.paused = true;
                                 }
                             }

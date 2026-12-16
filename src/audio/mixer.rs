@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use crate::audio::music::{MusicBank, MusicTrack, SoundtrackPlayer};
+use crate::audio::rain::RainAmbience;
 use crate::audio::synth::{SfxId, SoundBank, SFX_COUNT, SFX_POLICIES};
 
 pub const MAX_VOICES: usize = 64;
@@ -87,7 +88,10 @@ pub struct AudioShared {
     pub target_track: AtomicU8,     // MusicTrack discriminant (0..4)
     pub master_vol_bits: AtomicU32, // f32 bits
     pub music_vol_bits: AtomicU32,  // f32 bits
+    pub sfx_vol_bits: AtomicU32,    // f32 bits
+    pub rain_vol_bits: AtomicU32,   // f32 bits (user volume multiplier)
     pub combat_heat_bits: AtomicU32,// f32 bits (0.0..1.0)
+    pub rain_level_bits: AtomicU32, // f32 bits (0.0..1.0)
     pub active_voices: AtomicU32,   // telemetry back to HUD!
 }
 
@@ -107,7 +111,10 @@ impl AudioShared {
             target_track: AtomicU8::new(MusicTrack::Menu as u8),
             master_vol_bits: AtomicU32::new(0.82f32.to_bits()),
             music_vol_bits: AtomicU32::new(default_music_vol.to_bits()),
+            sfx_vol_bits: AtomicU32::new(1.0f32.to_bits()),
+            rain_vol_bits: AtomicU32::new(0.85f32.to_bits()),
             combat_heat_bits: AtomicU32::new(0.20f32.to_bits()),
+            rain_level_bits: AtomicU32::new(0.0f32.to_bits()),
             active_voices: AtomicU32::new(0),
         })
     }
@@ -147,6 +154,7 @@ pub struct RealtimeMixer {
     shared: Arc<AudioShared>,
     voices: [Voice; MAX_VOICES],
     music: SoundtrackPlayer,
+    rain: RainAmbience,
     out_rate: f32,
     duck_env: f32,
     sample_clock: u64,
@@ -159,6 +167,7 @@ impl RealtimeMixer {
             shared,
             voices: [Voice::default(); MAX_VOICES],
             music: SoundtrackPlayer::new(out_sample_rate),
+            rain: RainAmbience::new(out_sample_rate),
             out_rate: out_sample_rate.max(8000) as f32,
             duck_env: 0.0,
             sample_clock: 1_000_000,
@@ -243,7 +252,10 @@ impl RealtimeMixer {
         let master_vol = f32::from_bits(self.shared.master_vol_bits.load(Ordering::Relaxed));
         let music_on = self.shared.music_enabled.load(Ordering::Relaxed);
         let music_vol = f32::from_bits(self.shared.music_vol_bits.load(Ordering::Relaxed));
+        let sfx_vol = f32::from_bits(self.shared.sfx_vol_bits.load(Ordering::Relaxed));
+        let rain_vol = f32::from_bits(self.shared.rain_vol_bits.load(Ordering::Relaxed));
         let target_heat = f32::from_bits(self.shared.combat_heat_bits.load(Ordering::Relaxed));
+        let target_rain = f32::from_bits(self.shared.rain_level_bits.load(Ordering::Relaxed));
         let target_track = MusicTrack::from_u8(self.shared.target_track.load(Ordering::Relaxed));
 
         let ch = channels.max(1);
@@ -285,9 +297,13 @@ impl RealtimeMixer {
             );
             let (mus_l, mus_r) = (ml * music_vol * music_duck, mr * music_vol * music_duck);
 
+            let (rl, rr) = self.rain.next_frame(target_rain);
+            let rain_duck = (0.76 + 0.24 * music_duck).clamp(0.76, 1.0);
+            let (rain_l, rain_r) = (rl * rain_duck * rain_vol, rr * rain_duck * rain_vol);
+
             // Warm analog tanh soft-clipping master bus limiter (NEVER digitally clips!)
-            let out_l = ((sfx_l + mus_l) * master_vol).tanh();
-            let out_r = ((sfx_r + mus_r) * master_vol).tanh();
+            let out_l = ((sfx_l * sfx_vol + mus_l + rain_l) * master_vol).tanh();
+            let out_r = ((sfx_r * sfx_vol + mus_r + rain_r) * master_vol).tanh();
 
             let base = f * ch;
             if ch == 1 {

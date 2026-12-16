@@ -65,15 +65,17 @@ const CARDINAL_TO_DIAG_MASK: [u8; 16] = {
 };
 
 // Precomputed 1-byte cardinal tile costs per path_class (0=Infantry, 1=Wheel, 2=Walker, 3=Amphib Wheel) x terrain (0..15)
+// Terrain 2 (`TERRAIN_LIGHT_COVER`: continuous sandbag battlements, low concrete walls, dragon's teeth, barrels, pillboxes)
+// is infantry-only tactical cover — tanks, IFVs, trucks & heavy walkers MUST route around walls and through sally ports/gates!
 const CARD_COST_LUT: [[u8; 16]; 4] = [
-    // 0: Foot Infantry
+    // 0: Foot Infantry (vaults low walls, sandbags, ruins, rubble & deadwood!)
     [11, 13, 10, 11, 0, 15, 0, 0, 11, 13, 14, 11, 11, 20, 15, 0],
-    // 1: Wheeled Armor & Logistics (IFV / MBT / Supply: highways/bridges/fords only!)
-    [13, 11, 23, 0, 0, 0, 0, 0, 12, 11, 19, 13, 12, 26, 0, 0],
-    // 2: Heavy Bipedal/Quad Mech Walker (wades deep water!)
-    [12, 11, 16, 0, 0, 0, 28, 0, 11, 11, 15, 11, 11, 18, 0, 0],
-    // 3: Amphibious Hover / Swim Vehicle (crosses deep rivers & ignores ford drag!)
-    [13, 11, 23, 0, 0, 0, 24, 0, 12, 11, 19, 13, 12, 15, 0, 0],
+    // 1: Wheeled/Tracked Armor & Logistics (blocked by walls, sandbags, rocks, ruins & water!)
+    [13, 11, 0, 0, 0, 0, 0, 0, 12, 11, 19, 13, 12, 26, 0, 0],
+    // 2: Heavy Bipedal/Quad Mech Walker (wades deep water; blocked by walls, sandbags, rocks & ruins!)
+    [12, 11, 0, 0, 0, 0, 28, 0, 11, 11, 15, 11, 11, 18, 0, 0],
+    // 3: Amphibious Hover / Swim Vehicle (crosses deep rivers; blocked by walls, sandbags, rocks & ruins!)
+    [13, 11, 0, 0, 0, 0, 24, 0, 12, 11, 19, 13, 12, 15, 0, 0],
 ];
 
 // Precomputed diagonal step costs: ((card_cost * 14) / 10)

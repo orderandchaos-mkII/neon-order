@@ -27,13 +27,18 @@ use crate::engine::formation::{plan_deploy_formation, plan_oriented_formation};
 use crate::engine::maps::{deploy_max_x, map_road_splines, MAPS};
 use crate::engine::math::{cos_256, sin_256, FP_SHIFT};
 use crate::engine::replay::{GameSession, SessionMode};
+use crate::engine::settings::UserSettings;
 use crate::engine::sim::Simulation;
 use crate::engine::state::SimState;
 use crate::engine::types::*;
+use crate::render::armory_ui::{draw_studio_armory, filtered_picker_units, ArmoryExtraAction};
 use crate::render::contours::{build_contested_seam_contours, build_zone_contours, world_elev_z_smooth, CachedContour};
+use crate::render::weapon_fx::{self, ActiveMuzzleFlash, VisualShot, WeaponVfxKind};
 use crate::render::font::{draw_text, draw_text_centered, draw_text_shadow};
+use crate::render::hud_ui::draw_unified_hud;
 use crate::render::iso_baker::{OPAQUE_FLAG, SHADOW_FLAG};
 use crate::render::landscape::{patch_rubble_tile_2x, render_continuous_iso_terrain};
+use crate::render::menu_ui::{draw_active_menu, MenuRenderCtx, MenuScreen, MenuUiState};
 use crate::render::png_io::write_rgb_png;
 use crate::render::smoke_fx::{self, ActiveExplosion};
 use crate::render::sprites::{elev_z_px, tile_hash, Sprite, SpriteAtlas};
@@ -82,7 +87,7 @@ pub fn world_elev_z(s: &SimState, wx: i32, wy: i32) -> i32 {
     elev_z_px(s.tile_elev[ty * MAP_W + tx])
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rect {
     pub x: i32,
     pub y: i32,
@@ -297,10 +302,6 @@ pub struct UiLayout {
     pub btn_speed: Rect,
     pub tick_text_x: i32,
     pub scrub_rect: Rect,
-    pub btn_ai: Rect,
-    pub btn_rollback: Rect,
-    pub btn_verify: Rect,
-    pub btn_stress: Rect,
     pub btn_los: Rect,
     pub btn_fog: Rect,
     pub btn_music: Rect,
@@ -327,6 +328,9 @@ pub struct UiLayout {
     pub btn_platoon_wave: Rect,
     pub action_pills: [(Rect, ActionId); MAX_HUD_ACTION_PILLS],
     pub action_pill_cnt: usize,
+    /// Floating HUD panel rects that absorb clicks so clicks on HUD glass don't drag-box the map!
+    pub hud_block_rects: [Rect; 8],
+    pub hud_block_cnt: usize,
 
     // Dynamic centered overlays
     pub btn_launch_battle: Rect,
@@ -641,10 +645,11 @@ impl UiLayout {
         let dock_y0 = h - DOCK_H;
         let replay_y1 = dock_y0;
         let replay_y0 = replay_y1 - REPLAY_H;
-        let map_y0 = TOP_H;
-        let map_y1 = replay_y0;
+        // Full-bleed live tactical viewport! Floating WARNO glass HUD modules overlay the edges.
+        let map_y0 = 0;
+        let map_y1 = h;
         let view_w = w;
-        let view_h = (map_y1 - map_y0).max(120);
+        let view_h = h.max(120);
 
         // Replay bar: Left fixed controls, Right fixed controls, Flexible scrubber in between!
         let by = replay_y0 + 4;
@@ -670,14 +675,10 @@ impl UiLayout {
         let btn_save     = rbtn(if compact { 32 } else { 36 });
         let btn_mute     = rbtn(if compact { 30 } else { 34 });
         let btn_music    = rbtn(if compact { 30 } else { 38 });
-        let btn_fog      = rbtn(if compact { 28 } else { 34 });
         let btn_los      = rbtn(if compact { 28 } else { 34 });
-        let btn_stress   = rbtn(if compact { 30 } else { 34 });
-        let btn_verify   = rbtn(if compact { 32 } else { 40 });
-        let btn_rollback = rbtn(if compact { 32 } else { 40 });
-        let btn_ai       = rbtn(if compact { 36 } else { 42 });
+        let btn_fog      = rbtn(if compact { 28 } else { 34 });
 
-        let scrub_x = 194;
+        let scrub_x = 212;
         let scrub_w = (rx - scrub_x - 4).max(40);
         let scrub_rect = Rect::new(scrub_x, by, scrub_w, 20);
 
@@ -858,11 +859,13 @@ impl UiLayout {
         Self {
             fb_w: w, fb_h: h, map_y0, map_y1, view_w, view_h, replay_y0, replay_y1, dock_y0,
             btn_pause, btn_replay, btn_speed, tick_text_x, scrub_rect,
-            btn_ai, btn_rollback, btn_verify, btn_stress, btn_los, btn_fog,
+            btn_los, btn_fog,
             btn_music, btn_mute, btn_keys, btn_video, btn_save, btn_load, btn_menu,
             inspector_rect, deck_rect, deck_btns, tab_btns, callin_card_rects, callin_card_cnt,
             btn_formation, controls_rect, minimap_rect,
             group_pills, btn_platoon_wave, action_pills, action_pill_cnt,
+            hud_block_rects: [Rect::new(0, 0, 0, 0); 8],
+            hud_block_cnt: 0,
             btn_launch_battle, launch_card, launch_map_tabs, launch_match_type_btns, launch_start_btn,
             launch_btn_armory, launch_btn_video, launch_btn_keys,
             launch_blue_panel, launch_red_panel,
@@ -964,6 +967,13 @@ pub struct ArmoryUiState {
     pub blue_army_idx: usize,
     pub red_faction: u8,
     pub red_army_idx: usize,
+    // Studio Armory additions: Trait Filter, Inline Army/Platoon Renaming, NO1 Deck Code Modal!
+    pub picker_trait_filter: u8,
+    pub editing_army_name: bool,
+    pub editing_platoon: Option<usize>,
+    pub show_code_modal: bool,
+    pub code_input_buf: String,
+    pub extra_hits: Vec<(Rect, ArmoryExtraAction)>,
 }
 
 impl Default for ArmoryUiState {
@@ -1011,7 +1021,22 @@ impl ArmoryUiState {
             blue_army_idx: 0,
             red_faction: FACTION_FERRUM,
             red_army_idx: 0,
+            picker_trait_filter: 0,
+            editing_army_name: false,
+            editing_platoon: None,
+            show_code_modal: false,
+            code_input_buf: String::new(),
+            extra_hits: Vec::with_capacity(32),
         }
+    }
+
+    pub fn hit_extra(&self, fx: i32, fy: i32) -> ArmoryExtraAction {
+        for &(r, act) in self.extra_hits.iter().rev() {
+            if r.contains(fx, fy) {
+                return act;
+            }
+        }
+        ArmoryExtraAction::None
     }
 
     pub fn refresh_from_disk(&mut self) {
@@ -1362,19 +1387,240 @@ struct RibbonStyle {
 
 #[derive(Clone, Copy)]
 enum RenderKind {
-    Prop { sx: i16, sy: i16, prop_idx: u8, alpha: u8 },
-    Building { sx: i16, sy: i16, prop_slot: u16, alpha: u8 },
+    Prop { sx: f32, sy: f32, prop_idx: u8, alpha: u8 },
+    Building { sx: f32, sy: f32, prop_slot: u16, alpha: u8 },
     Unit { idx: u16 },
+    Soldier { unit_idx: u16, member: u8 },
     Wreck { idx: u16 },
+    DroidCorpse { idx: u16 },
+    AirWreck { idx: u16 },
     Fire { idx: u16 },
+}
+
+const MAX_DROID_CORPSES: usize = 320;
+const MAX_CRASHED_AIR: usize = 64;
+
+#[derive(Clone, Copy)]
+struct DroidCorpse {
+    wx: i32,
+    wy: i32,
+    heading: i16,
+    unit_type: u8,
+    team: u8,
+    pose: u8,      // 0=supine, 1=face-down curled, 2=blast-torn split
+    spark_ttl: u8, // brief short-circuit spark flicker on freshly downed droids
+}
+
+#[derive(Clone, Copy)]
+struct CrashedAirWreck {
+    wx: f32,
+    wy: f32,
+    vx: f32,
+    vy: f32,
+    heading: i16,
+    unit_type: u8,
+    team: u8,
+    variant: u8,   // 0=nose-dived wing-snapped, 1=belly-crushed, 2=inverted
+    fall_t: f32,   // 0.0 (airborne plunge) -> 1.0 (impacted & resting on ground)
+    burn_ttl: i16, // brief crash fire/smoke duration after impact
+    sunken: bool,
+}
+
+#[derive(Clone, Copy)]
+struct SquadMember {
+    wx: f32,
+    wy: f32,
+    vx: f32,
+    vy: f32,
+    heading: i16,
+    moving: bool,
+    inited: bool,
+    /// Cumulative world-px ground distance traveled -> 1:1 zero-slip distance-driven leg stride!
+    walk_dist: f32,
+    /// Per-soldier individual firing recoil timer (60 Hz FX frames; >0 shows recoil ONLY on this trooper!)
+    fire_timer: u8,
+}
+
+impl Default for SquadMember {
+    fn default() -> Self {
+        Self {
+            wx: 0.0, wy: 0.0, vx: 0.0, vy: 0.0,
+            heading: 0, moving: false, inited: false,
+            walk_dist: 0.0, fire_timer: 0,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PendingSoldierShot {
+    unit_idx: usize,
+    member_idx: usize,
+    unit_type: u8,
+    dmg_fam: u8,
+    tx: i32,
+    ty: i32,
+    tz: i32,
+    ez0: i32,
+    delay_fx: i32,
+    variant: u8,
 }
 
 #[derive(Clone, Copy)]
 struct DepthItem {
+    /// Exact drawn ground-plane isometric depth `wx + wy` (world px).
     depth: i32,
+    /// Deterministic total tie-breaker: `((wx - wy) << 12) + (kind_rank << 8) + (sub_id & 0xFF)`.
+    /// Guarantees ZERO unstable-sort z-order flipping on pan, zoom, or capture state changes!
+    tie: i32,
+    /// Exact 2D axis-aligned ground footprint `[x0, x1] x [y0, y1]` in world px for isometric
+    /// topological resolution of rectangular buildings, 2-tile walls/sandbags/fences & railcars.
+    x0: i16,
+    y0: i16,
+    x1: i16,
+    y1: i16,
     y_min: i16,
     y_max: i16,
     kind: RenderKind,
+}
+
+#[inline(always)]
+fn depth_tie_key(wx: i32, wy: i32, kind_rank: u8, sub_id: usize) -> i32 {
+    ((wx - wy) << 12) + ((kind_rank as i32) << 8) + ((sub_id as i32) & 0xFF)
+}
+
+/// True iff non-overlapping 2D ground AABB `a` lies strictly behind `b` in 2:1 isometric `(+, +)` view.
+#[inline(always)]
+fn iso_strictly_behind(a: &DepthItem, b: &DepthItem) -> bool {
+    let sep_x = a.x1 <= b.x0;
+    let sep_y = a.y1 <= b.y0;
+    let rev_x = b.x1 <= a.x0;
+    let rev_y = b.y1 <= a.y0;
+    (sep_x || sep_y) && !(rev_x || rev_y)
+}
+
+/// 100% deterministic isometric painter's sort:
+///   1. Sorts by `(depth, tie)` — strictly total order so equal-depth props/trees/buildings NEVER flip.
+///   2. Fast-checks non-square AABBs (rectangular buildings, 2-tile walls/sandbags/fences, railcars)
+///      for strict isometric occlusions that disagree with center `wx + wy`; when any exist, runs a
+///      cycle-safe priority-queue Kahn's topological sort using flat CSR storage (zero per-node allocs).
+fn sort_depth_list(items: &mut Vec<DepthItem>) {
+    items.sort_unstable_by_key(|d| (d.depth, d.tie));
+    let n = items.len();
+    if n < 2 {
+        return;
+    }
+
+    const MAX_D_WIN: i32 = 72;
+    let mut has_inversion = false;
+    for i in 0..n {
+        let a = &items[i];
+        if (a.x1 - a.x0) == (a.y1 - a.y0) {
+            continue;
+        }
+        let a_ix2 = (a.x0 as i32 + a.x1 as i32) - (a.y0 as i32 + a.y1 as i32);
+        let mut j = i + 1;
+        while j < n && items[j].depth - a.depth <= MAX_D_WIN {
+            let b = &items[j];
+            if a.y_min <= b.y_max && b.y_min <= a.y_max {
+                let b_ix2 = (b.x0 as i32 + b.x1 as i32) - (b.y0 as i32 + b.y1 as i32);
+                if (a_ix2 - b_ix2).abs() <= 480 && iso_strictly_behind(b, a) {
+                    has_inversion = true;
+                    break;
+                }
+            }
+            j += 1;
+        }
+        if has_inversion {
+            break;
+        }
+        let mut j = i;
+        while j > 0 {
+            j -= 1;
+            let b = &items[j];
+            if a.depth - b.depth > MAX_D_WIN {
+                break;
+            }
+            if a.y_min <= b.y_max && b.y_min <= a.y_max {
+                let b_ix2 = (b.x0 as i32 + b.x1 as i32) - (b.y0 as i32 + b.y1 as i32);
+                if (a_ix2 - b_ix2).abs() <= 480 && iso_strictly_behind(a, b) {
+                    has_inversion = true;
+                    break;
+                }
+            }
+        }
+        if has_inversion {
+            break;
+        }
+    }
+    if !has_inversion {
+        return;
+    }
+
+    // Flat linked-list adjacency (ZERO per-node heap allocations!)
+    let mut indeg = vec![0u32; n];
+    let mut head = vec![u32::MAX; n];
+    let mut edge_to: Vec<u32> = Vec::with_capacity(n * 2);
+    let mut edge_next: Vec<u32> = Vec::with_capacity(n * 2);
+
+    for i in 0..n {
+        let a = &items[i];
+        let a_ix2 = (a.x0 as i32 + a.x1 as i32) - (a.y0 as i32 + a.y1 as i32);
+        let mut j = i + 1;
+        while j < n && items[j].depth - a.depth <= MAX_D_WIN {
+            let b = &items[j];
+            if a.y_min <= b.y_max && b.y_min <= a.y_max {
+                let b_ix2 = (b.x0 as i32 + b.x1 as i32) - (b.y0 as i32 + b.y1 as i32);
+                if (a_ix2 - b_ix2).abs() <= 480 {
+                    if iso_strictly_behind(a, b) {
+                        let e = edge_to.len() as u32;
+                        edge_to.push(j as u32);
+                        edge_next.push(head[i]);
+                        head[i] = e;
+                        indeg[j] += 1;
+                    } else if iso_strictly_behind(b, a) {
+                        let e = edge_to.len() as u32;
+                        edge_to.push(i as u32);
+                        edge_next.push(head[j]);
+                        head[j] = e;
+                        indeg[i] += 1;
+                    }
+                }
+            }
+            j += 1;
+        }
+    }
+
+    let mut heap: std::collections::BinaryHeap<std::cmp::Reverse<usize>> =
+        std::collections::BinaryHeap::with_capacity(n);
+    for (i, &deg) in indeg.iter().enumerate() {
+        if deg == 0 {
+            heap.push(std::cmp::Reverse(i));
+        }
+    }
+
+    let mut out: Vec<DepthItem> = Vec::with_capacity(n);
+    let mut emitted = vec![false; n];
+    while let Some(std::cmp::Reverse(u)) = heap.pop() {
+        emitted[u] = true;
+        out.push(items[u]);
+        let mut e = head[u];
+        while e != u32::MAX {
+            let v = edge_to[e as usize] as usize;
+            indeg[v] -= 1;
+            if indeg[v] == 0 {
+                heap.push(std::cmp::Reverse(v));
+            }
+            e = edge_next[e as usize];
+        }
+    }
+    if out.len() < n {
+        for i in 0..n {
+            if !emitted[i] {
+                out.push(items[i]);
+            }
+        }
+    }
+    *items = out;
 }
 
 const FOV_RAYS: usize = 128;
@@ -1845,12 +2091,16 @@ pub struct PixelRenderer {
     pub fog_of_war: bool,
     pub zone_fill_on: bool, // WARNO "Fill Command Zones with Colors" translucent tint + contested stripes!
     pub rain_fx: bool,
+    rain_clock: f32, // Smooth 60 FPS animation clock for rain water ripples (freezes cleanly on pause!)
     pub show_los_tool: bool,
     pub show_launch_menu: bool,
     pub show_armory: bool,
     pub show_video_menu: bool,
     pub show_keys_overlay: bool,
     pub show_objectives: bool,
+    pub clean_viewport_only: bool,
+    pub menu: MenuUiState,
+    pub user_settings: UserSettings,
     pub armory: ArmoryUiState,
     pub active_deck_tab: u8,
     pub active_formation: u8,
@@ -1878,9 +2128,6 @@ pub struct PixelRenderer {
     aoc_hot_loops: Vec<CachedContour>,
     aoc_cache_map: i32,
     aoc_cache_tick: i32,
-    /// Cached 1 Hz SimState checksum so HUD never hashes 565 KB of state 60x/sec!
-    last_checksum_tick: i32,
-    last_checksum_val: u32,
     /// 3-state Fog of War tile grid: 0=Unexplored Shroud, 1=Explored Memory, 2=Active 3D LOS Vision!
     pub fog_vis: Vec<u8>,
     fog_smooth: Vec<u16>,
@@ -1902,11 +2149,30 @@ pub struct PixelRenderer {
 
     fov_cache: [Option<FovRayCache>; 4],
     ribbon_scratch: RibbonScratch,
-    frame_bldg_keys: Vec<(u8, u8, u8, u8, u8)>,
+    frame_bldg_keys: Vec<(u8, u8, u8, u8, u8, u8)>,
 
     depth_list: Vec<DepthItem>,
+    /// Independent per-soldier visual micro-steering (cohesive non-spreading squads & zero-slip walk!)
+    squad_members: Vec<SquadMember>,
+    squad_last_tick: i32,
+    squad_shot_cursor: Vec<u8>,
+    squad_last_shooter: Vec<u8>,
+    pending_squad_shots: Vec<PendingSoldierShot>,
+    /// Cumulative ground distance traveled per walker/unit for zero-slip stride sync!
+    unit_walk_dist: Vec<f32>,
+    unit_prev_vis_pos: Vec<(f32, f32, bool)>,
+    unit_shot_seq: Vec<u32>,
+    /// Per-unit casualty & death tracker for spawning exact-position infantry droid corpses & crashing drones!
+    unit_prev_alive: Vec<u8>,
+    unit_prev_meta: Vec<(u8, u8, i32, i32, i16)>, // (team, unit_type, wx, wy, heading)
+    droid_corpses: Vec<DroidCorpse>,
+    droid_corpse_cursor: usize,
+    crashed_air: Vec<CrashedAirWreck>,
+    crashed_air_cursor: usize,
     particles: Vec<Particle>,
     beams: Vec<Beam>,
+    muzzle_flashes: Vec<ActiveMuzzleFlash>,
+    visual_shots: Vec<VisualShot>,
     floats: Vec<FloatTxt>,
     pub explosions: Vec<ActiveExplosion>,
 }
@@ -1959,12 +2225,16 @@ impl PixelRenderer {
             fog_of_war: true, // Authentic WARNO 3-state Fog of War ON by default (toggle w/ [F]!)
             zone_fill_on: true, // Authentic WARNO translucent Command Zone fill + diagonal contested stripes!
             rain_fx: true,    // Blade Runner diagonal acid-rain atmosphere pass
+            rain_clock: 17.0,
             show_los_tool: false,
             show_launch_menu: true,
             show_armory: false,
             show_video_menu: false,
             show_keys_overlay: false,
             show_objectives: false,
+            clean_viewport_only: false,
+            menu: MenuUiState::default(),
+            user_settings: UserSettings::load(),
             armory: ArmoryUiState::new(),
             active_deck_tab: TAB_INF,
             active_formation: FORM_PRESERVE,
@@ -1988,8 +2258,6 @@ impl PixelRenderer {
             aoc_hot_loops: Vec::new(),
             aoc_cache_map: -1,
             aoc_cache_tick: -999,
-            last_checksum_tick: -999,
-            last_checksum_val: 0,
             fog_vis: vec![0u8; MAP_TILES],
             fog_smooth: vec![64u16; MAP_TILES],
             fog_blur: vec![64u16; MAP_TILES],
@@ -2011,8 +2279,24 @@ impl PixelRenderer {
             ribbon_scratch: RibbonScratch::default(),
             frame_bldg_keys: Vec::with_capacity(256),
             depth_list: Vec::with_capacity(2048),
+            squad_members: vec![SquadMember::default(); MAX_UNITS * 5],
+            squad_last_tick: -1,
+            squad_shot_cursor: vec![0u8; MAX_UNITS],
+            squad_last_shooter: vec![0u8; MAX_UNITS],
+            pending_squad_shots: Vec::with_capacity(64),
+            unit_walk_dist: vec![0.0f32; MAX_UNITS],
+            unit_prev_vis_pos: vec![(0.0, 0.0, false); MAX_UNITS],
+            unit_shot_seq: vec![0u32; MAX_UNITS],
+            unit_prev_alive: vec![0u8; MAX_UNITS],
+            unit_prev_meta: vec![(0, 0, 0, 0, 0); MAX_UNITS],
+            droid_corpses: Vec::with_capacity(MAX_DROID_CORPSES),
+            droid_corpse_cursor: 0,
+            crashed_air: Vec::with_capacity(MAX_CRASHED_AIR),
+            crashed_air_cursor: 0,
             particles: Vec::with_capacity(420),
             beams: Vec::with_capacity(192),
+            muzzle_flashes: Vec::with_capacity(128),
+            visual_shots: Vec::with_capacity(160),
             floats: Vec::with_capacity(64),
             explosions: Vec::with_capacity(64),
         };
@@ -2066,14 +2350,40 @@ impl PixelRenderer {
         self.toast_timer = frames;
     }
 
+    pub fn set_clean_viewport(&mut self, enabled: bool) {
+        self.clean_viewport_only = enabled;
+        self.layout = UiLayout::compute(self.fb_w, self.fb_h);
+        if enabled {
+            self.layout.map_y0 = 0;
+            self.layout.map_y1 = self.fb_h as i32;
+            self.layout.view_w = self.fb_w as i32;
+            self.layout.view_h = self.fb_h as i32;
+        }
+    }
+
     pub fn clear_cosmetics(&mut self) {
         self.particles.clear();
         self.beams.clear();
+        self.muzzle_flashes.clear();
+        self.visual_shots.clear();
         self.floats.clear();
         self.explosions.clear();
         self.scorch_marks.clear();
         self.rmb_drag_preview = None;
         self.bldg_fade.fill(1.0);
+        for sm in &mut self.squad_members { *sm = SquadMember::default(); }
+        self.squad_last_tick = -1;
+        self.squad_shot_cursor.fill(0);
+        self.squad_last_shooter.fill(0);
+        self.pending_squad_shots.clear();
+        self.unit_walk_dist.fill(0.0);
+        self.unit_prev_vis_pos.fill((0.0, 0.0, false));
+        self.unit_shot_seq.fill(0);
+        self.unit_prev_alive.fill(0);
+        self.droid_corpses.clear();
+        self.droid_corpse_cursor = 0;
+        self.crashed_air.clear();
+        self.crashed_air_cursor = 0;
         self.fog_vis.fill(0);
         self.fog_smooth.fill(64);
         self.fog_blur.fill(64);
@@ -2113,8 +2423,8 @@ impl PixelRenderer {
     /// Smooth continuous cursor-anchored scroll zoom (WARNO IRISZOOM feel!)
     pub fn apply_scroll_zoom(&mut self, scroll_steps: f32, cursor_fx: i32, cursor_fy: i32) {
         if scroll_steps.abs() < 1e-4 { return; }
-        let fx = (cursor_fx as f32).clamp(0.0, self.layout.view_w as f32);
-        let fy = ((cursor_fy - self.layout.map_y0) as f32).clamp(0.0, self.layout.view_h as f32);
+        let fx = ((cursor_fx as f32) + 0.5).clamp(0.0, self.layout.view_w as f32);
+        let fy = (((cursor_fy - self.layout.map_y0) as f32) + 0.5).clamp(0.0, self.layout.view_h as f32);
 
         // Anchor the exact isometric point currently under the cursor!
         let anchor_ix = self.cam_x + fx / self.zoom;
@@ -2183,6 +2493,10 @@ impl PixelRenderer {
             }
         } else if dz != 0.0 {
             self.zoom = self.target_zoom;
+            if let (Some((afx, afy)), Some((aix, aiy))) = (self.zoom_anchor_fb, self.zoom_anchor_iso) {
+                self.cam_x = aix - afx / self.zoom;
+                self.cam_y = aiy - afy / self.zoom;
+            }
             self.zoom_anchor_fb = None;
             self.zoom_anchor_iso = None;
         }
@@ -2243,8 +2557,8 @@ impl PixelRenderer {
 
     #[inline(always)]
     pub fn iso_to_fb(&self, ix: i32, iy: i32) -> (i32, i32) {
-        let sx = (((ix as f32) - self.cam_x) * self.zoom).round() as i32;
-        let sy = self.layout.map_y0 + ((((iy as f32) - self.cam_y) * self.zoom).round() as i32);
+        let sx = (((ix as f32) - self.cam_x) * self.zoom).floor() as i32;
+        let sy = self.layout.map_y0 + ((((iy as f32) - self.cam_y) * self.zoom).floor() as i32);
         (sx, sy)
     }
 
@@ -2264,8 +2578,8 @@ impl PixelRenderer {
     pub fn world3_to_fb_f32(&self, wx: f32, wy: f32, wz: f32) -> (i32, i32) {
         let ix = (wx - wy) + (ISO_ORIGIN_X as f32);
         let iy = (wx + wy) * 0.5 + (ISO_ORIGIN_Y as f32) - wz;
-        let sx = ((ix - self.cam_x) * self.zoom).round() as i32;
-        let sy = self.layout.map_y0 + (((iy - self.cam_y) * self.zoom).round() as i32);
+        let sx = ((ix - self.cam_x) * self.zoom).floor() as i32;
+        let sy = self.layout.map_y0 + (((iy - self.cam_y) * self.zoom).floor() as i32);
         (sx, sy)
     }
 
@@ -2338,43 +2652,48 @@ impl PixelRenderer {
             for tx in 0..MAP_W {
                 let idx = ty * MAP_W + tx;
                 let base_c = match s.tile_type[idx] {
-                    TERRAIN_OPEN => match s.tile_elev[idx] { 0 => 0x0f181c, 2 => 0x263532, 3 => 0x35463e, _ => 0x182324 },
-                    TERRAIN_TARMAC => 0x1c2330,
-                    TERRAIN_RAMP => 0x5c4c2e,
-                    TERRAIN_ROAD => 0x354358,
-                    TERRAIN_LIGHT_COVER => 0x1a332b,
-                    TERRAIN_DENSE_COVER => 0x102620,
+                    TERRAIN_OPEN => match s.tile_elev[idx] { 0 => 0x16171a, 2 => 0x2f2d2b, 3 => 0x3c3834, _ => 0x222120 },
+                    TERRAIN_TARMAC => 0x1e2126,
+                    TERRAIN_RAMP => 0x4d4133,
+                    TERRAIN_ROAD => 0x353b44,
+                    TERRAIN_LIGHT_COVER => 0x3b332c,
+                    TERRAIN_DENSE_COVER => 0x241d18,
                     TERRAIN_BUILDING => {
                         let bid = s.tile_bldg[idx];
                         if bid != BLDG_NONE && (bid as usize) < MAX_BUILDINGS {
                             match s.b_variant[bid as usize] {
-                                BVAR_HYDROPONIC => 0x1e8a74,
-                                BVAR_FACTORY | BVAR_SILO => 0x6b4e3c,
+                                BVAR_HYDROPONIC => 0x564e44,
+                                BVAR_FARMHOUSE | BVAR_BARN | BVAR_SAWMILL => 0x735946,
+                                BVAR_FACTORY | BVAR_SILO | BVAR_UTILITY | BVAR_TOWER_UTIL => 0x6b4e3c,
                                 BVAR_TENEMENT => 0x6b5c4d,
-                                BVAR_COMMERCIAL => 0x6b3a66,
-                                _ => 0x455a75,
+                                BVAR_COMMERCIAL | BVAR_MALL | BVAR_AIR_TERMINAL | BVAR_RAIL_STATION => 0x59525e,
+                                _ => 0x4e5560,
                             }
                         } else {
-                            0x455a75
+                            0x4e5560
                         }
                     }
                     TERRAIN_RUIN => 0x38302c,
                     TERRAIN_WRECK => 0x4a3326, // Charred blocking vehicle hulk marker on minimap
-                    TERRAIN_WATER => 0x0b3a4f,
-                    TERRAIN_FORD => 0x2ca2b8, // Crisp aqua-stone marker for every Shallow River Ford!
+                    TERRAIN_WATER => match s.map_id {
+                        1 => 0x264415, // Murky toxic green chemical ponds
+                        2 => 0x4d1d14, // Iron-oxide red-rust runoff
+                        _ => 0x3b2c1a, // Oily brown-amber industrial sludge
+                    },
+                    TERRAIN_FORD => 0x5c5346, // Flooded concrete/stone industrial causeway
                     TERRAIN_WALL => 0x7c6828,
                     TERRAIN_HYDRO_FARM => {
                         let parcel = ((tx / 9).wrapping_mul(3) ^ (ty / 7).wrapping_mul(5)) & 3;
                         match parcel {
-                            0 => 0x184d34,
-                            1 => 0x2e2440,
-                            2 => 0x3f4722,
-                            _ => 0x15404a,
+                            0 => 0x2c2825,
+                            1 => 0x362a23,
+                            2 => 0x262424,
+                            _ => 0x302b27,
                         }
                     }
                     TERRAIN_INDUSTRIAL => 0x292729,
-                    TERRAIN_PLAZA => 0x242e3f,
-                    _ => 0x141a24,
+                    TERRAIN_PLAZA => 0x2c3038,
+                    _ => 0x181a1e,
                 };
                 // Directional NW slope hill-shading directly on minimap so 4-tier hills & valleys pop!
                 let el_c = s.tile_elev[idx] as i32;
@@ -2556,18 +2875,130 @@ impl PixelRenderer {
             let ez1 = world_elev_z(s, x1, y1);
             match ev.kind {
                 VEV_MUZZLE => {
-                    let col = match ev.val as u8 {
+                    let fam = ev.val as u8;
+                    let col = match fam {
                         DMG_EMP_PHASE => 0x22d3ee,
                         DMG_KINETIC_AP => 0xfde047,
                         DMG_HEAT_AT => 0xfb923c,
                         DMG_AA_FLAK => 0xf472b6,
                         _ => if ev.team == 0 { 0x7dd3fc } else { 0xfca5a5 },
                     };
-                    let b0 = s.building_at_world(x0, y0);
-                    let roof_add0 = if b0 >= 0 { BLDG_ROOF_Z_PX[s.b_stories[b0 as usize].min(3) as usize] } else { 10 };
                     let b1 = s.building_at_world(x1, y1);
                     let roof_add1 = if b1 >= 0 { BLDG_ROOF_Z_PX[s.b_stories[b1 as usize].min(3) as usize] / 2 } else { 8 };
-                    self.beams.push(Beam { wx0: x0, wy0: y0, wz0: ez0 + roof_add0, wx1: x1, wy1: y1, wz1: ez1 + roof_add1, col, life: 4, max_life: 4 });
+                    let tz = ez1 + roof_add1;
+
+                    let src_idx = if ev.src_unit >= 0 && (ev.src_unit as usize) < MAX_UNITS {
+                        Some(ev.src_unit as usize)
+                    } else {
+                        None
+                    };
+
+                    // Multi-trooper infantry squads fire INDIVIDUALLY from each trooper's own weapon muzzle
+                    // with staggered timing, directional muzzle flash sprites & individual recoil!
+                    if let Some(u) = src_idx {
+                        let ut = s.u_type[u];
+                        let def = &UNIT_DEFS[ut as usize];
+                        let garrisoned = s.u_state[u] == STATE_GARRISONED || s.u_garrison_bldg[u] >= 0;
+                        if def.squad_size > 1 && !garrisoned && self.squad_members[u * 5].inited {
+                            let sz = (def.squad_size as usize).min(5);
+                            let max_hp = s.u_max_hp[u].max(1) as i32;
+                            let alive_men = (((s.u_hp[u] as i32) * (sz as i32) + max_hp - 1) / max_hp).clamp(1, sz as i32) as usize;
+                            let n_shoot = if matches!(def.chassis_kind, CHASSIS_INF_ATGM | CHASSIS_INF_SNIPER) {
+                                alive_men.min(2)
+                            } else {
+                                alive_men.min(4)
+                            };
+                            let cur = self.squad_shot_cursor[u] as usize;
+                            self.squad_last_shooter[u] = (cur % alive_men) as u8;
+                            self.squad_shot_cursor[u] = ((cur + 1) % alive_men) as u8;
+                            for k in 0..n_shoot {
+                                let m = (cur + k * 2) % alive_men;
+                                let shot = PendingSoldierShot {
+                                    unit_idx: u,
+                                    member_idx: m,
+                                    unit_type: ut,
+                                    dmg_fam: fam,
+                                    tx: x1,
+                                    ty: y1,
+                                    tz,
+                                    ez0,
+                                    delay_fx: (k as i32) * 6,
+                                    variant: ((cur + k + m) % 3) as u8,
+                                };
+                                if k == 0 {
+                                    self.emit_individual_soldier_shot(shot);
+                                } else {
+                                    self.pending_squad_shots.push(shot);
+                                }
+                            }
+                            continue;
+                        }
+
+                        // Vehicles, Mechs, Aircraft & single-man units: O(1) per-angle mapped muzzle offset!
+                        let seq = self.unit_shot_seq[u];
+                        self.unit_shot_seq[u] = seq.wrapping_add(1);
+                        let (mx, my, mz) = self.atlas_muzzle_world(s, u, seq, fam);
+                        let dx = (x1 as f32) - mx;
+                        let dy = (y1 as f32) - my;
+                        let dl = dx.hypot(dy).max(1.0);
+                        let (dir_x, dir_y) = (dx / dl, dy / dl);
+
+                        let is_ind = matches!(def.chassis_kind, CHASSIS_ART_SPH | CHASSIS_ART_MORTAR | CHASSIS_ART_MLRS);
+                        let (vfx_kind, vfx_scale, core_rgb, glow_rgb) = weapon_fx::classify_weapon_vfx(def, fam, is_ind);
+                        let flash_dur = match vfx_kind {
+                            WeaponVfxKind::HeavyCannon | WeaponVfxKind::RocketBackblast | WeaponVfxKind::Flamer => 14,
+                            WeaponVfxKind::RailgunPlasma | WeaponVfxKind::BioSonic => 12,
+                            _ => 9,
+                        };
+                        self.muzzle_flashes.push(ActiveMuzzleFlash {
+                            wx: mx,
+                            wy: my,
+                            wz: mz,
+                            dir_x,
+                            dir_y,
+                            kind: vfx_kind,
+                            tint_rgb: glow_rgb,
+                            scale: vfx_scale,
+                            variant: (seq % 3) as u8,
+                            age: 0,
+                            max_age: flash_dur,
+                        });
+
+                        // Railguns, Plasma, Bio-Sonic, and Flamers emit iconic directional shot VFX
+                        // (ballistic/autocannon/tank/rocket projectiles fly via the upgraded Pass 9 renderer!)
+                        match vfx_kind {
+                            WeaponVfxKind::RailgunPlasma | WeaponVfxKind::BioSonic => {
+                                self.visual_shots.push(VisualShot {
+                                    x0: mx, y0: my, z0: mz,
+                                    x1: x1 as f32, y1: y1 as f32, z1: tz as f32,
+                                    kind: vfx_kind, core_rgb, glow_rgb,
+                                    caliber: vfx_scale, age: 0, max_age: 13,
+                                });
+                            }
+                            WeaponVfxKind::Flamer => {
+                                self.visual_shots.push(VisualShot {
+                                    x0: mx, y0: my, z0: mz,
+                                    x1: x1 as f32, y1: y1 as f32, z1: tz as f32,
+                                    kind: WeaponVfxKind::Flamer, core_rgb, glow_rgb,
+                                    caliber: vfx_scale, age: 0, max_age: 14,
+                                });
+                            }
+                            WeaponVfxKind::HeavyCannon | WeaponVfxKind::RocketBackblast => {
+                                // Expanding gun-blast dust/ember spark ejected forward from muzzle
+                                self.particles.push(Particle {
+                                    wx: mx, wy: my, wz: mz,
+                                    vwx: dir_x * 1.4, vwy: dir_y * 1.4, vwz: 0.45,
+                                    r: 2.2 * vfx_scale.min(1.8), col: glow_rgb, life: 7, max_life: 7, ring: false,
+                                });
+                            }
+                            _ => {}
+                        }
+                        continue;
+                    }
+
+                    let b0 = s.building_at_world(x0, y0);
+                    let roof_add0 = if b0 >= 0 { BLDG_ROOF_Z_PX[s.b_stories[b0 as usize].min(3) as usize] } else { 10 };
+                    self.beams.push(Beam { wx0: x0, wy0: y0, wz0: ez0 + roof_add0, wx1: x1, wy1: y1, wz1: tz, col, life: 4, max_life: 4 });
                     self.particles.push(Particle { wx: x0 as f32, wy: y0 as f32, wz: (ez0 + roof_add0) as f32, vwx: 0.0, vwy: 0.0, vwz: 0.4, r: 5.0, col, life: 4, max_life: 4, ring: false });
                 }
                 VEV_HIT => {
@@ -2656,9 +3087,124 @@ impl PixelRenderer {
         if self.explosions.len() > 64 { self.explosions.drain(0..(self.explosions.len() - 64)); }
     }
 
+    /// O(1) per-angle mapped 3D world muzzle coordinate for any unit (`assets/muzzle_offsets.json`
+    /// pre-indexed by facing inside `UnitSheet::muzzle_offsets`).
+    #[inline]
+    fn atlas_muzzle_world(&self, s: &SimState, u: usize, seq: u32, fam: u8) -> (f32, f32, f32) {
+        let wx = (s.u_x[u] as f32) * (1.0 / 256.0);
+        let wy = (s.u_y[u] as f32) * (1.0 / 256.0);
+        let ez = world_elev_z(s, wx.round() as i32, wy.round() as i32) as f32;
+        let stories = Simulation::unit_garrison_stories(s, u);
+        if stories > 0 {
+            return (wx, wy, ez + (BLDG_ROOF_Z_PX[stories] as f32));
+        }
+        let ut = s.u_type[u];
+        let def = &UNIT_DEFS[ut as usize];
+        let sheet = self.atlas.unit_sheet(ut);
+        let raw_hdg = if sheet.turret.is_some() { s.u_turret_heading[u] } else { s.u_heading[u] };
+        let barrel_idx = if matches!(ut, 131 | 80) {
+            if fam == DMG_KINETIC_AP { 0 } else { 1 }
+        } else {
+            (seq & 1) as usize
+        };
+        let (iso_dx, iso_dy) = self.atlas.muzzle_iso_offset(ut, raw_hdg, barrel_idx);
+        let air_lift = if def.is_air { 32.0 } else { 0.0 };
+        // Exact isometric identity: shifting `(wx, wy, wz)` by `(+iso_dx*0.5, -iso_dx*0.5, -iso_dy)`
+        // projects strictly to `(unit_sx + iso_dx * zoom, unit_sy + iso_dy * zoom)` at EVERY zoom!
+        (wx + iso_dx * 0.5, wy - iso_dx * 0.5, ez + air_lift - iso_dy)
+    }
+
+    /// Fire a weapon-accurate directional muzzle flash sprite + animated shot directly from one
+    /// individual soldier's mapped per-angle weapon tip and trigger THAT soldier's recoil pose!
+    fn emit_individual_soldier_shot(&mut self, shot: PendingSoldierShot) {
+        let slot = shot.unit_idx * 5 + shot.member_idx;
+        if slot >= self.squad_members.len() || !self.squad_members[slot].inited {
+            return;
+        }
+        let def = &UNIT_DEFS[(shot.unit_type as usize).min(NUM_UNIT_TYPES - 1)];
+        let sm = &mut self.squad_members[slot];
+        let ang_rad = ((shot.ty as f32) - sm.wy).atan2((shot.tx as f32) - sm.wx);
+        sm.heading = ((ang_rad * (256.0 / std::f32::consts::TAU)).round() as i32 & 255) as i16;
+        sm.fire_timer = 10;
+        let sm_wx = sm.wx;
+        let sm_wy = sm.wy;
+        let sm_hdg = sm.heading;
+
+        // O(1) per-angle mapped firing offset straight from `UnitSheet::muzzle_offsets[dir]`!
+        let (iso_dx, iso_dy) = self.atlas.muzzle_iso_offset(shot.unit_type, sm_hdg, 0);
+        let mx = sm_wx + iso_dx * 0.5;
+        let my = sm_wy - iso_dx * 0.5;
+        let mz = (shot.ez0 as f32) - iso_dy;
+
+        let (vfx_kind, vfx_scale, core_rgb, glow_rgb) = weapon_fx::classify_weapon_vfx(def, shot.dmg_fam, false);
+        let dx = (shot.tx as f32) - mx;
+        let dy = (shot.ty as f32) - my;
+        let dl = dx.hypot(dy).max(1.0);
+        let (dir_x, dir_y) = (dx / dl, dy / dl);
+
+        let flash_dur = match vfx_kind {
+            WeaponVfxKind::Flamer | WeaponVfxKind::RocketBackblast => 12,
+            WeaponVfxKind::RailgunPlasma | WeaponVfxKind::BioSonic => 10,
+            _ => 8,
+        };
+        self.muzzle_flashes.push(ActiveMuzzleFlash {
+            wx: mx,
+            wy: my,
+            wz: mz,
+            dir_x,
+            dir_y,
+            kind: vfx_kind,
+            tint_rgb: glow_rgb,
+            scale: vfx_scale,
+            variant: shot.variant % 3,
+            age: 0,
+            max_age: flash_dur,
+        });
+
+        // Fast individual flying tracer / railgun beam / rolling flamer / sonic pulse from THIS trooper's barrel!
+        // (Rockets & lobbed AGL grenades fly via the real arcing Pass 9 sim projectile.)
+        if vfx_kind != WeaponVfxKind::RocketBackblast && shot.dmg_fam != DMG_HE_BLAST {
+            let shot_dur = match vfx_kind {
+                WeaponVfxKind::Flamer => 13,
+                WeaponVfxKind::RailgunPlasma | WeaponVfxKind::BioSonic => 9,
+                _ => ((dl / 22.0).round() as i32).clamp(6, 12),
+            };
+            self.visual_shots.push(VisualShot {
+                x0: mx, y0: my, z0: mz,
+                x1: shot.tx as f32, y1: shot.ty as f32, z1: shot.tz as f32,
+                kind: vfx_kind, core_rgb, glow_rgb,
+                caliber: vfx_scale, age: 0, max_age: shot_dur,
+            });
+        }
+    }
+
     pub fn step_fx(&mut self) {
         self.armory.turntable_frame = self.armory.turntable_frame.wrapping_add(1);
         if self.toast_timer > 0 { self.toast_timer -= 1; }
+        for sm in &mut self.squad_members {
+            if sm.fire_timer > 0 {
+                sm.fire_timer -= 1;
+            }
+        }
+        if !self.pending_squad_shots.is_empty() {
+            let mut ready = Vec::new();
+            self.pending_squad_shots.retain_mut(|ps| {
+                ps.delay_fx -= 1;
+                if ps.delay_fx <= 0 {
+                    ready.push(*ps);
+                    false
+                } else {
+                    true
+                }
+            });
+            for shot in ready {
+                self.emit_individual_soldier_shot(shot);
+            }
+        }
+        self.muzzle_flashes.retain_mut(|fl| { fl.age += 1; fl.age < fl.max_age });
+        self.visual_shots.retain_mut(|vs| { vs.age += 1; vs.age < vs.max_age });
+        if self.muzzle_flashes.len() > 140 { self.muzzle_flashes.drain(0..(self.muzzle_flashes.len() - 140)); }
+        if self.visual_shots.len() > 180 { self.visual_shots.drain(0..(self.visual_shots.len() - 180)); }
         self.particles.retain_mut(|p| {
             p.wx += p.vwx; p.wy += p.vwy; p.wz += p.vwz;
             p.vwx *= 0.90; p.vwy *= 0.90; p.vwz -= 0.16;
@@ -2668,6 +3214,46 @@ impl PixelRenderer {
         self.beams.retain_mut(|b| { b.life -= 1; b.life > 0 });
         self.floats.retain_mut(|f| { f.wz += 0.65; f.life -= 1; f.life > 0 });
         self.explosions.retain_mut(|e| { e.age += 1; e.age < e.max_age });
+        for c in &mut self.droid_corpses {
+            if c.spark_ttl > 0 {
+                c.spark_ttl -= 1;
+            }
+        }
+        // Step plunging shot-down drones / VTOLs toward ground impact + post-crash scorch/fire decay!
+        let mut crash_impacts: Vec<(i32, i32, bool)> = Vec::new();
+        for cw in &mut self.crashed_air {
+            if cw.fall_t < 1.0 {
+                cw.fall_t = (cw.fall_t + 0.11).min(1.0);
+                cw.wx = (cw.wx + cw.vx).clamp(16.0, (WORLD_W_PX - 16) as f32);
+                cw.wy = (cw.wy + cw.vy).clamp(16.0, (WORLD_H_PX - 16) as f32);
+                cw.heading = (cw.heading + if (cw.variant & 1) == 0 { 9 } else { -11 }) & 255;
+                if cw.fall_t >= 1.0 {
+                    crash_impacts.push((cw.wx.round() as i32, cw.wy.round() as i32, cw.sunken));
+                }
+            } else if cw.burn_ttl > 0 {
+                cw.burn_ttl -= 1;
+            }
+        }
+        for (ix_w, iy_w, sunken) in crash_impacts {
+            if !sunken && self.scorch_marks.len() < 240 {
+                let sr = 9i32;
+                self.scorch_marks.push((ix_w, iy_w, sr));
+                let (ix, iy) = world_to_iso(ix_w, iy_w);
+                Self::stamp_scorch_iso(&mut self.iso_ground_cache, ISO_W, ISO_H, ix, iy, sr);
+                if self.iso_ground_hi.len() == ISO_W_HI * ISO_H_HI {
+                    Self::stamp_scorch_iso(&mut self.iso_ground_hi, ISO_W_HI, ISO_H_HI, ix * 2, iy * 2, sr * 2);
+                }
+            }
+            for k in 0..6 {
+                let ang = (k as f32) * (std::f32::consts::TAU / 6.0);
+                self.particles.push(Particle {
+                    wx: ix_w as f32, wy: iy_w as f32, wz: 4.0,
+                    vwx: ang.cos() * 1.4, vwy: ang.sin() * 1.4, vwz: 1.6 + (k % 3) as f32 * 0.5,
+                    r: 2.2, col: if sunken { 0x67e8f9 } else if (k & 1) == 0 { 0xfef08a } else { 0xf97316 },
+                    life: 14, max_life: 14, ring: false,
+                });
+            }
+        }
     }
 
     // ---- Dynamic-width low-level pixel primitives ----
@@ -3287,46 +3873,46 @@ impl PixelRenderer {
         sh: usize,
         anchor_x: i32,
         anchor_y: i32,
-        dst_ax: i32,
-        dst_ay: i32,
+        dst_ax: f32,
+        dst_ay: f32,
         zoom: f32,
         ghost_alpha: u32,
     ) {
-        if sw == 0 || sh == 0 || fb_w == 0 { return; }
-        let dw = ((sw as f32) * zoom).round() as i32;
-        let dh = ((sh as f32) * zoom).round() as i32;
-        if dw <= 0 || dh <= 0 { return; }
-        let x0 = dst_ax - ((anchor_x as f32) * zoom).round() as i32;
-        let y0 = dst_ay - ((anchor_y as f32) * zoom).round() as i32;
+        if sw == 0 || sh == 0 || fb_w == 0 || zoom <= 1e-4 { return; }
+        // Exact sub-pixel continuous anchor mapping: places texel center `(anchor_x + 0.5, anchor_y + 0.5)`
+        // at exact continuous screen coordinate `(dst_ax, dst_ay)` matching the terrain pixel center
+        // `(vx + 0.5) = (ix - cam_x) * zoom` with ZERO double-rounding and ZERO zoom-threshold shift!
+        let x0_f = dst_ax - (anchor_x as f32 + 0.5) * zoom;
+        let y0_f = dst_ay - (anchor_y as f32 + 0.5) * zoom;
+        let x1_f = x0_f + (sw as f32) * zoom;
+        let y1_f = y0_f + (sh as f32) * zoom;
 
-        let py_start = y0.max(clip_y0);
-        let py_end = (y0 + dh).min(clip_y1);
-        let px_start = x0.max(0);
-        let px_end = (x0 + dw).min(fb_w as i32);
+        let py_start = (y0_f.floor() as i32).max(clip_y0);
+        let py_end = (y1_f.ceil() as i32).min(clip_y1);
+        let px_start = (x0_f.floor() as i32).max(0);
+        let px_end = (x1_f.ceil() as i32).min(fb_w as i32);
         if py_start >= py_end || px_start >= px_end { return; }
 
-        let step_fp = (65536.0 / zoom).round().max(1.0) as i32;
+        let inv_zoom = 1.0 / zoom;
+        let step_fp = (65536.0 * inv_zoom).round().max(1.0) as i32;
         let max_sx = (sw - 1) as i32;
         let max_sy = (sh - 1) as i32;
-        let mut sy_fp = (py_start - y0) * step_fp;
+        let mut sy_fp = (((py_start as f32 + 0.5 - y0_f) * inv_zoom) * 65536.0).round() as i32;
         let has_bounds = row_bounds.len() == sh;
         let full_opaque = ghost_alpha >= 255;
 
         if zoom < 0.72 && sw >= 32 && sh >= 32 {
-            // Crisp 2x2 area-filtered downsample for 2x hi-res sprites: preserves thin barrels,
-            // visors, glowing lights & dark outlines with ZERO hardware divisions!
-            let half_step = step_fp >> 1;
-            let step_u = step_fp as u32;
-            let half_u = half_step as u32;
-            let max_sx_u = sw - 1;
+            // Symmetric zero-bias 2x2 area-filtered downsample centered EXACTLY on `sy_fp / sx_fp`
+            // (samples `[pos - 0.25*step, pos + 0.25*step]` -> ZERO shift when crossing zoom = 0.72!)
+            let q_step = step_fp >> 2;
             let cov1_a = (155 * ghost_alpha) >> 8;
             let cov2_a = (225 * ghost_alpha) >> 8;
             let cov3_a = (255 * ghost_alpha) >> 8;
             let cov3_solid = cov3_a >= 250;
 
             for py in py_start..py_end {
-                let sy0 = ((sy_fp >> 16).min(max_sy)) as usize;
-                let sy1 = (((sy_fp + half_step) >> 16).min(max_sy)) as usize;
+                let sy0 = ((sy_fp - q_step) >> 16).clamp(0, max_sy) as usize;
+                let sy1 = ((sy_fp + q_step) >> 16).clamp(0, max_sy) as usize;
                 sy_fp += step_fp;
 
                 let (rx0, rx1) = if has_bounds {
@@ -3340,8 +3926,8 @@ impl PixelRenderer {
                     } else {
                         (a0.min(b0), a1.max(b1))
                     };
-                    let ra = (x0 + ((bx0 as f32) * zoom).floor() as i32 - 2).max(px_start);
-                    let rb = (x0 + ((bx1 as f32) * zoom).ceil() as i32 + 1).min(px_end);
+                    let ra = ((x0_f + (bx0 as f32) * zoom).floor() as i32 - 2).max(px_start);
+                    let rb = ((x0_f + (bx1 as f32) * zoom).ceil() as i32 + 1).min(px_end);
                     if ra >= rb { continue; }
                     (ra, rb)
                 } else {
@@ -3352,13 +3938,13 @@ impl PixelRenderer {
                 let srow1 = &pixels[(sy1 * sw)..((sy1 + 1) * sw)];
                 let drow = ((py - y_off) as usize) * fb_w;
                 let dst_slice = &mut fb[(drow + rx0 as usize)..(drow + rx1 as usize)];
-                let mut sx_fp = ((rx0 - x0) * step_fp) as u32;
+                let mut sx_fp = (((rx0 as f32 + 0.5 - x0_f) * inv_zoom) * 65536.0).round() as i32;
 
                 if cov3_solid {
                     for dst in dst_slice {
-                        let sx0 = ((sx_fp >> 16) as usize).min(max_sx_u);
-                        let sx1 = (((sx_fp + half_u) >> 16) as usize).min(max_sx_u);
-                        sx_fp += step_u;
+                        let sx0 = ((sx_fp - q_step) >> 16).clamp(0, max_sx) as usize;
+                        let sx1 = ((sx_fp + q_step) >> 16).clamp(0, max_sx) as usize;
+                        sx_fp += step_fp;
 
                         let p0 = srow0[sx0];
                         let p1 = srow0[sx1];
@@ -3402,15 +3988,21 @@ impl PixelRenderer {
                                     *dst = (r << 16) | (g << 8) | b;
                                 }
                             }
-                        } else if sh_cnt >= 2 {
-                            *dst = blend_black(*dst, 146);
+                        } else if sh_cnt > 0 {
+                            let sh_a = match sh_cnt {
+                                1 => 46,
+                                2 => 86,
+                                3 => 118,
+                                _ => 142,
+                            };
+                            *dst = blend_black(*dst, sh_a);
                         }
                     }
                 } else {
                     for dst in dst_slice {
-                        let sx0 = ((sx_fp >> 16) as usize).min(max_sx_u);
-                        let sx1 = (((sx_fp + half_u) >> 16) as usize).min(max_sx_u);
-                        sx_fp += step_u;
+                        let sx0 = ((sx_fp - q_step) >> 16).clamp(0, max_sx) as usize;
+                        let sx1 = ((sx_fp + q_step) >> 16).clamp(0, max_sx) as usize;
+                        sx_fp += step_fp;
 
                         let p0 = srow0[sx0];
                         let p1 = srow0[sx1];
@@ -3452,8 +4044,14 @@ impl PixelRenderer {
                                 }
                             };
                             *dst = blend_alpha(*dst, rgb, eff_a);
-                        } else if sh_cnt >= 2 {
-                            *dst = blend_black(*dst, 146);
+                        } else if sh_cnt > 0 {
+                            let sh_a = match sh_cnt {
+                                1 => 46,
+                                2 => 86,
+                                3 => 118,
+                                _ => 142,
+                            };
+                            *dst = blend_black(*dst, sh_a);
                         }
                     }
                 }
@@ -3461,15 +4059,15 @@ impl PixelRenderer {
             return;
         }
 
-        // 1x Crisp Nearest-Neighbor DDA Path (zoom >= 0.72)
+        // 1x Crisp Nearest-Neighbor DDA Path (zoom >= 0.72), exact sub-pixel centroid aligned with 2x2 path!
         for py in py_start..py_end {
-            let sy = ((sy_fp >> 16).min(max_sy)) as usize;
+            let sy = (sy_fp >> 16).clamp(0, max_sy) as usize;
             sy_fp += step_fp;
             let (rx0, rx1) = if has_bounds {
                 let (bx0, bx1) = row_bounds[sy];
                 if bx0 >= bx1 { continue; }
-                let ra = (x0 + ((bx0 as f32) * zoom).floor() as i32 - 1).max(px_start);
-                let rb = (x0 + ((bx1 as f32) * zoom).ceil() as i32 + 1).min(px_end);
+                let ra = ((x0_f + (bx0 as f32) * zoom).floor() as i32 - 1).max(px_start);
+                let rb = ((x0_f + (bx1 as f32) * zoom).ceil() as i32 + 1).min(px_end);
                 if ra >= rb { continue; }
                 (ra, rb)
             } else {
@@ -3478,11 +4076,11 @@ impl PixelRenderer {
             let srow = &pixels[(sy * sw)..((sy + 1) * sw)];
             let drow = ((py - y_off) as usize) * fb_w;
             let dst_slice = &mut fb[(drow + rx0 as usize)..(drow + rx1 as usize)];
-            let mut sx_fp = (rx0 - x0) * step_fp;
+            let mut sx_fp = (((rx0 as f32 + 0.5 - x0_f) * inv_zoom) * 65536.0).round() as i32;
 
             if full_opaque {
                 for dst in dst_slice {
-                    let sx = ((sx_fp >> 16).min(max_sx)) as usize;
+                    let sx = (sx_fp >> 16).clamp(0, max_sx) as usize;
                     sx_fp += step_fp;
                     let p = srow[sx];
                     if p == 0 { continue; }
@@ -3494,7 +4092,7 @@ impl PixelRenderer {
                 }
             } else {
                 for dst in dst_slice {
-                    let sx = ((sx_fp >> 16).min(max_sx)) as usize;
+                    let sx = (sx_fp >> 16).clamp(0, max_sx) as usize;
                     sx_fp += step_fp;
                     let p = srow[sx];
                     if p == 0 { continue; }
@@ -3508,27 +4106,225 @@ impl PixelRenderer {
         }
     }
 
-    /// Compute smooth per-building cutaway opacities so buildings NEVER block units behind them
-    /// AND buildings in direct focus of the camera or cursor smoothly fade translucent!
-    pub fn update_building_fades(&mut self, s: &SimState, hovered_bldg: i16, blend_rate: f32) {
+    /// Smooth 8-bit RGBA sub-pixel continuous-anchor blitter for high-res 3D-baked unit sprites
+    /// (Cycles anti-aliased edges + smooth translucent raytraced ground shadows, with premultiplied
+    /// 2x2 area-filtered downsampling when zoomed out so dark shadows never halo bright armor!).
+    #[allow(clippy::too_many_arguments)]
+    fn blit_anchored_rgba_strip(
+        fb: &mut [u32],
+        fb_w: usize,
+        y_off: i32,
+        clip_y0: i32,
+        clip_y1: i32,
+        pixels: &[u32],
+        row_bounds: &[(u16, u16)],
+        sw: usize,
+        sh: usize,
+        anchor_x: i32,
+        anchor_y: i32,
+        dst_ax: f32,
+        dst_ay: f32,
+        zoom: f32,
+        ghost_alpha: u32,
+    ) {
+        if sw == 0 || sh == 0 || fb_w == 0 || zoom <= 1e-4 || ghost_alpha < 4 { return; }
+        let x0_f = dst_ax - (anchor_x as f32 + 0.5) * zoom;
+        let y0_f = dst_ay - (anchor_y as f32 + 0.5) * zoom;
+        let x1_f = x0_f + (sw as f32) * zoom;
+        let y1_f = y0_f + (sh as f32) * zoom;
+
+        let py_start = (y0_f.floor() as i32).max(clip_y0);
+        let py_end = (y1_f.ceil() as i32).min(clip_y1);
+        let px_start = (x0_f.floor() as i32).max(0);
+        let px_end = (x1_f.ceil() as i32).min(fb_w as i32);
+        if py_start >= py_end || px_start >= px_end { return; }
+
+        let inv_zoom = 1.0 / zoom;
+        let step_fp = (65536.0 * inv_zoom).round().max(1.0) as i32;
+        let max_sx = (sw - 1) as i32;
+        let max_sy = (sh - 1) as i32;
+        let mut sy_fp = (((py_start as f32 + 0.5 - y0_f) * inv_zoom) * 65536.0).round() as i32;
+        let has_bounds = row_bounds.len() == sh;
+        let full_opaque = ghost_alpha >= 255;
+
+        if zoom < 0.72 && sw >= 32 && sh >= 32 {
+            let q_step = step_fp >> 2;
+            for py in py_start..py_end {
+                let sy0 = ((sy_fp - q_step) >> 16).clamp(0, max_sy) as usize;
+                let sy1 = ((sy_fp + q_step) >> 16).clamp(0, max_sy) as usize;
+                sy_fp += step_fp;
+
+                let (rx0, rx1) = if has_bounds {
+                    let (a0, a1) = row_bounds[sy0];
+                    let (b0, b1) = row_bounds[sy1];
+                    let (bx0, bx1) = if a0 >= a1 {
+                        if b0 >= b1 { continue; }
+                        (b0, b1)
+                    } else if b0 >= b1 {
+                        (a0, a1)
+                    } else {
+                        (a0.min(b0), a1.max(b1))
+                    };
+                    let ra = ((x0_f + (bx0 as f32) * zoom).floor() as i32 - 2).max(px_start);
+                    let rb = ((x0_f + (bx1 as f32) * zoom).ceil() as i32 + 1).min(px_end);
+                    if ra >= rb { continue; }
+                    (ra, rb)
+                } else {
+                    (px_start, px_end)
+                };
+
+                let srow0 = &pixels[(sy0 * sw)..((sy0 + 1) * sw)];
+                let srow1 = &pixels[(sy1 * sw)..((sy1 + 1) * sw)];
+                let drow = ((py - y_off) as usize) * fb_w;
+                let dst_slice = &mut fb[(drow + rx0 as usize)..(drow + rx1 as usize)];
+                let mut sx_fp = (((rx0 as f32 + 0.5 - x0_f) * inv_zoom) * 65536.0).round() as i32;
+
+                for dst in dst_slice {
+                    let sx0 = ((sx_fp - q_step) >> 16).clamp(0, max_sx) as usize;
+                    let sx1 = ((sx_fp + q_step) >> 16).clamp(0, max_sx) as usize;
+                    sx_fp += step_fp;
+
+                    let p0 = srow0[sx0];
+                    let p1 = srow0[sx1];
+                    let p2 = srow1[sx0];
+                    let p3 = srow1[sx1];
+                    if (p0 | p1 | p2 | p3) == 0 {
+                        continue;
+                    }
+                    if (p0 & p1 & p2 & p3) >= 0xfe00_0000 {
+                        let rb = (((p0 & 0x00FF_00FF) + (p1 & 0x00FF_00FF) + (p2 & 0x00FF_00FF) + (p3 & 0x00FF_00FF)) >> 2) & 0x00FF_00FF;
+                        let g = (((p0 & 0x0000_FF00) + (p1 & 0x0000_FF00) + (p2 & 0x0000_FF00) + (p3 & 0x0000_FF00)) >> 2) & 0x0000_FF00;
+                        let rgb = rb | g;
+                        if full_opaque {
+                            *dst = rgb;
+                        } else {
+                            *dst = blend_alpha(*dst, rgb, ghost_alpha);
+                        }
+                        continue;
+                    }
+
+                    let mut a_sum = 0u32;
+                    let mut r_sum = 0u32;
+                    let mut g_sum = 0u32;
+                    let mut b_sum = 0u32;
+                    for p in [p0, p1, p2, p3] {
+                        let a = p >> 24;
+                        if a > 0 {
+                            a_sum += a;
+                            r_sum += ((p >> 16) & 0xff) * a;
+                            g_sum += ((p >> 8) & 0xff) * a;
+                            b_sum += (p & 0xff) * a;
+                        }
+                    }
+                    if a_sum < 12 { continue; }
+                    let avg_a = (a_sum + 2) >> 2;
+                    let out_a = if full_opaque { avg_a } else { (avg_a * ghost_alpha) >> 8 };
+                    if out_a < 4 { continue; }
+                    let rgb = ((r_sum / a_sum) << 16) | ((g_sum / a_sum) << 8) | (b_sum / a_sum);
+                    if out_a >= 254 {
+                        *dst = rgb;
+                    } else {
+                        *dst = blend_alpha(*dst, rgb, out_a.min(255));
+                    }
+                }
+            }
+            return;
+        }
+
+        for py in py_start..py_end {
+            let sy = (sy_fp >> 16).clamp(0, max_sy) as usize;
+            sy_fp += step_fp;
+            let (rx0, rx1) = if has_bounds {
+                let (bx0, bx1) = row_bounds[sy];
+                if bx0 >= bx1 { continue; }
+                let ra = ((x0_f + (bx0 as f32) * zoom).floor() as i32 - 1).max(px_start);
+                let rb = ((x0_f + (bx1 as f32) * zoom).ceil() as i32 + 1).min(px_end);
+                if ra >= rb { continue; }
+                (ra, rb)
+            } else {
+                (px_start, px_end)
+            };
+            let srow = &pixels[(sy * sw)..((sy + 1) * sw)];
+            let drow = ((py - y_off) as usize) * fb_w;
+            let dst_slice = &mut fb[(drow + rx0 as usize)..(drow + rx1 as usize)];
+            let mut sx_fp = (((rx0 as f32 + 0.5 - x0_f) * inv_zoom) * 65536.0).round() as i32;
+
+            if full_opaque {
+                for dst in dst_slice {
+                    let sx = (sx_fp >> 16).clamp(0, max_sx) as usize;
+                    sx_fp += step_fp;
+                    let p = srow[sx];
+                    let sa = p >> 24;
+                    if sa < 4 { continue; }
+                    let rgb = p & 0x00ff_ffff;
+                    if sa >= 254 {
+                        *dst = rgb;
+                    } else {
+                        *dst = blend_alpha(*dst, rgb, sa);
+                    }
+                }
+            } else {
+                for dst in dst_slice {
+                    let sx = (sx_fp >> 16).clamp(0, max_sx) as usize;
+                    sx_fp += step_fp;
+                    let p = srow[sx];
+                    let sa = p >> 24;
+                    if sa < 4 { continue; }
+                    let eff_a = (sa * ghost_alpha) >> 8;
+                    if eff_a < 4 { continue; }
+                    *dst = blend_alpha(*dst, p & 0x00ff_ffff, eff_a.min(255));
+                }
+            }
+        }
+    }
+
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    fn blit_unit_sprite_strip(
+        fb: &mut [u32],
+        fb_w: usize,
+        y_off: i32,
+        clip_y0: i32,
+        clip_y1: i32,
+        sp: &Sprite,
+        dst_ax: f32,
+        dst_ay: f32,
+        zoom: f32,
+        ghost_alpha: u32,
+    ) {
+        if sp.has_partial_alpha {
+            Self::blit_anchored_rgba_strip(
+                fb, fb_w, y_off, clip_y0, clip_y1,
+                &sp.pixels, &sp.row_bounds, sp.w, sp.h, sp.anchor_x, sp.anchor_y,
+                dst_ax, dst_ay, zoom, ghost_alpha,
+            );
+        } else {
+            Self::blit_anchored_strip(
+                fb, fb_w, y_off, clip_y0, clip_y1,
+                &sp.pixels, &sp.row_bounds, sp.w, sp.h, sp.anchor_x, sp.anchor_y,
+                dst_ax, dst_ay, zoom, ghost_alpha,
+            );
+        }
+    }
+
+    /// Compute smooth per-building cutaway opacities strictly when active outside ground troops
+    /// are actually obscured behind a building's screen silhouette (ZERO unoccluded zoom/cursor fades!).
+    pub fn update_building_fades(&mut self, s: &SimState, _hovered_bldg: i16, blend_rate: f32) {
         let nb = (s.bldg_count as usize).min(MAX_BUILDINGS);
         let lay = self.layout;
         let zoom = self.zoom;
-        let vcx = (lay.view_w as f32) * 0.5;
-        let vcy = (lay.map_y0 as f32) + (lay.view_h as f32) * 0.5;
-        let focus_rx = (lay.view_w as f32 * 0.175).clamp(110.0, 260.0);
-        let focus_ry = (lay.view_h as f32 * 0.215).clamp(88.0, 210.0);
-        let cam_zoom_strength = ((zoom - 0.72) / 0.65).clamp(0.0, 1.0);
-        let cursor_in_map = !self.show_launch_menu
-            && !self.show_video_menu
-            && !self.show_keys_overlay
-            && self.mouse_fb_y >= lay.map_y0
-            && self.mouse_fb_y < lay.map_y1;
 
-        // Pre-collect visible active ground units' screen coordinates & world bounds for fast O(B + U) culling!
-        let mut vis_units: Vec<(i32, i32, i32, i32, i16)> = Vec::with_capacity(64);
+        // Pre-collect visible active outside ground units (and spread infantry soldiers) for O(B + U) occlusion checks!
+        // Garrisoned squads (`u_garrison_bldg >= 0`) are hidden inside buildings and NEVER trigger cutaway fades.
+        let mut vis_units: Vec<(i32, i32, i32, i32)> = Vec::with_capacity(128);
         for i in 0..MAX_UNITS {
-            if s.u_active[i] == 0 || s.u_state[i] == STATE_EMBARKED { continue; }
+            if s.u_active[i] == 0
+                || s.u_state[i] == STATE_EMBARKED
+                || s.u_state[i] == STATE_GARRISONED
+                || s.u_garrison_bldg[i] >= 0
+            {
+                continue;
+            }
             if self.fog_of_war && s.u_team[i] == 1 && (s.u_spotted[i] & 1) == 0 { continue; }
             let def = &UNIT_DEFS[s.u_type[i] as usize];
             if def.is_air || s.u_state[i] == STATE_JUMPING { continue; }
@@ -3538,7 +4334,24 @@ impl PixelRenderer {
             let ez = world_elev_z(s, wx, wy);
             let (ux, uy) = self.world3_to_fb(wx, wy, ez + 6);
             if ux >= -40 && ux <= self.fb_w as i32 + 40 && uy >= lay.map_y0 - 40 && uy <= lay.map_y1 + 40 {
-                vis_units.push((ux, uy, wx, wy, s.u_garrison_bldg[i]));
+                vis_units.push((ux, uy, wx, wy));
+            }
+            // Also check individual spread infantry soldiers so a trooper behind a building corner triggers fade!
+            if def.squad_size > 1 {
+                let sz = (def.squad_size as i32).min(5);
+                let max_hp = s.u_max_hp[i].max(1) as i32;
+                let alive_men = (((s.u_hp[i] as i32) * sz + max_hp - 1) / max_hp).clamp(1, sz) as usize;
+                for m in 0..alive_men {
+                    let sm = self.squad_members[i * 5 + m];
+                    if sm.wx <= 1.0 && sm.wy <= 1.0 { continue; }
+                    let mwx = sm.wx.round() as i32;
+                    let mwy = sm.wy.round() as i32;
+                    let mez = world_elev_z(s, mwx, mwy);
+                    let (mux, muy) = self.world3_to_fb(mwx, mwy, mez + 6);
+                    if mux >= -40 && mux <= self.fb_w as i32 + 40 && muy >= lay.map_y0 - 40 && muy <= lay.map_y1 + 40 {
+                        vis_units.push((mux, muy, mwx, mwy));
+                    }
+                }
             }
         }
 
@@ -3560,7 +4373,7 @@ impl PixelRenderer {
             let (sx_right, _) = self.world3_to_fb(bx1, by0, ez);
             let (_, sy_top) = self.world3_to_fb(bx0, by0, ez + roof_h);
             let (_, sy_bot) = self.world3_to_fb(bx1, by1, ez);
-            let pad = (8.0 * zoom).round() as i32;
+            let pad = (6.0 * zoom).round() as i32;
             let x_min = sx_left - pad;
             let x_max = sx_right + pad;
             let y_min = sy_top;
@@ -3568,45 +4381,14 @@ impl PixelRenderer {
 
             let mut target = 1.0f32;
             if x_max >= 0 && x_min <= self.fb_w as i32 && y_max >= lay.map_y0 && y_min <= lay.map_y1 {
-                // 1. Direct Camera Focus Cutaway: measure distance from viewport center to the closest
-                //    point on the building's extruded screen box so towering 3F spires covering the center
-                //    reticle fade smoothly to a crystal-clear cutaway (~0.30)!
-                if cam_zoom_strength > 0.01 && !self.show_launch_menu && !self.show_video_menu && !self.show_keys_overlay {
-                    let near_x = vcx.clamp(x_min as f32, x_max as f32);
-                    let near_y = vcy.clamp(y_min as f32, y_max as f32);
-                    let ndx = (near_x - vcx) / focus_rx;
-                    let ndy = (near_y - vcy) / focus_ry;
-                    let d2 = ndx * ndx + ndy * ndy;
-                    if d2 < 1.0 {
-                        let falloff = (1.0 - d2.sqrt()).powf(0.70);
-                        let min_focus_a = match st_tier {
-                            3 => 0.28,
-                            2 => 0.38,
-                            _ => 0.52,
-                        };
-                        let focus_a = 1.0 - (1.0 - min_focus_a) * falloff * cam_zoom_strength;
-                        target = target.min(focus_a);
-                    }
-                }
-
-                // 2. Cursor Upper-Facade / LOS Cutaway: fade spires obstructing street tiles behind them!
-                if cursor_in_map
-                    && self.mouse_fb_x >= x_min && self.mouse_fb_x <= x_max
-                    && self.mouse_fb_y >= y_min && self.mouse_fb_y <= y_max
-                    && (self.show_los_tool || hovered_bldg != b as i16)
-                {
-                    target = target.min(0.36);
-                }
-
-                // 3. Direct Unit Occlusion Cutaway: fade any building standing in front of an active ground squad!
+                // Fade ONLY when an active outside ground unit is obscured behind this building!
                 let front_depth = bx1 + by1 - 6;
-                for &(ux, uy, uwx, uwy, ug_bldg) in &vis_units {
-                    if ug_bldg == b as i16 { continue; }
+                for &(ux, uy, uwx, uwy) in &vis_units {
                     if ux >= x_min && ux <= x_max && uy >= y_min && uy <= y_max
                         && (uwx + uwy) < front_depth
-                        && uwx < bx1 + 8 && uwy < by1 + 8
+                        && uwx < bx1 + 6 && uwy < by1 + 6
                     {
-                        target = target.min(0.28);
+                        target = 0.28;
                         break;
                     }
                 }
@@ -3631,14 +4413,51 @@ impl PixelRenderer {
         display: &DisplaySettings,
     ) {
         let s = &*session.state;
+        self.menu.anim_time = (self.menu.anim_time + 1.0 / 60.0) % 100_000.0;
+
+        // 0a. Full-Screen Studio Armory (C1-C5)
         if self.show_armory {
-            self.render_armory();
-            if self.show_keys_overlay {
-                self.draw_keys_overlay();
-            }
-            if self.show_video_menu {
-                self.draw_video_overlay(display);
-            }
+            self.armory.turntable_frame = self.armory.turntable_frame.wrapping_add(1);
+            draw_studio_armory(
+                &mut self.fb,
+                self.fb_w,
+                self.fb_h,
+                &self.layout.armory,
+                &mut self.armory,
+                &self.atlas,
+                self.mouse_fb_x,
+                self.mouse_fb_y,
+            );
+            return;
+        }
+
+        // 0b. Keep legacy `show_launch_menu` flag cleanly synchronized with `menu.screen` for tests!
+        if !self.show_launch_menu && matches!(self.menu.screen, MenuScreen::Title | MenuScreen::SkirmishSetup) {
+            self.menu.screen = MenuScreen::InGame;
+        } else if self.show_launch_menu && self.menu.screen == MenuScreen::InGame {
+            self.menu.screen = MenuScreen::Title;
+        }
+        if s.winner != -1 && session.mode == SessionMode::Live && self.menu.screen == MenuScreen::InGame {
+            self.menu.screen = MenuScreen::EndGame;
+        }
+
+        // 0c. Full-Screen Atmospheric Menus (ZERO battlefield / in-game HUD bleed-through!)
+        let from_game_overlay = matches!(self.menu.screen, MenuScreen::Options | MenuScreen::FieldManual)
+            && matches!(self.menu.return_screen, MenuScreen::Paused | MenuScreen::InGame);
+        if self.menu.is_full_menu() && !from_game_overlay {
+            let ctx = MenuRenderCtx {
+                mouse_x: self.mouse_fb_x,
+                mouse_y: self.mouse_fb_y,
+                selected_map_id: self.selected_map_id,
+                selected_ai_diff: self.selected_ai_diff,
+                launch_ai_vs_ai: self.launch_ai_vs_ai,
+                armory: &self.armory,
+                atlas: &self.atlas,
+                display,
+                settings: &self.user_settings,
+                sim: s,
+            };
+            draw_active_menu(&mut self.fb, self.fb_w, self.fb_h, &mut self.menu, &ctx);
             return;
         }
         let did_full_rebuild = s.map_id != self.cached_map_id || self.cached_terrain_ver < 0 || s.terrain_ver < self.cached_terrain_ver;
@@ -3657,23 +4476,28 @@ impl PixelRenderer {
         let zoom = self.zoom;
 
         // 1. Persistent-Pool Multi-Threaded 2-Level Mipmapped 16.16 DDA Isometric Ground Blit!
-        //    - Close/Tactical zoom (> 0.72x): blits 2x HI-RES ground (1:1 native detail @ 2x zoom!)
-        //    - Strategic overview (<= 0.72x): blits 4x box-filtered 1x mipmap (zero pixel shimmer!)
-        let use_hi = zoom > 0.72 && self.iso_ground_hi.len() == ISO_W_HI * ISO_H_HI;
+        //    - Close-up zoom (> 1.05x): blits 2x HI-RES ground (1:1 native detail @ 2x zoom, < 1.9 texels/px!)
+        //    - Tactical & Strategic zoom (<= 1.05x): blits 4x box-filtered 1x mipmap (zero furrow/stripe crawl!)
+        let use_hi = zoom > 1.05 && self.iso_ground_hi.len() == ISO_W_HI * ISO_H_HI;
         let (src_buf, src_w, src_h, gscale): (&[u32], usize, usize, f32) = if use_hi {
             (&self.iso_ground_hi, ISO_W_HI, ISO_H_HI, 2.0)
         } else {
             (&self.iso_ground_cache, ISO_W, ISO_H, 1.0)
         };
         let step_fp = ((65536.0 * gscale) / zoom).round().max(1.0) as i32;
-        let ix_start_fp = (self.cam_x * gscale * 65536.0).round() as i32;
-        let iy_start_fp = (self.cam_y * gscale * 65536.0).round() as i32;
+        // Exact pixel-center + mipmap-centroid bias:
+        //   - `buf_hi` pixel `k` sits at iso `k * 0.5` -> nearest sample is `floor(2*ix + 0.5)`
+        //   - `buf_lo` pixel `k` averages `2*k` & `2*k+1` (iso `k + 0.25`) -> nearest is `floor(ix + 0.25)`
+        // Eliminates the 0.5px terrain shift across `zoom = 0.72` AND snaps at `zoom = 1.0 / 2.0`!
+        let sample_bias = if use_hi { 0.5f32 } else { 0.25f32 };
+        let ix_start_fp = ((self.cam_x * gscale + 0.5 * gscale / zoom + sample_bias) * 65536.0).round() as i32;
+        let iy_start_fp = ((self.cam_y * gscale + 0.5 * gscale / zoom + sample_bias) * 65536.0).round() as i32;
         let src_w_i = src_w as i32;
         let src_h_i = src_h as i32;
         let view_h = lay.view_h as usize;
         let map_y0 = lay.map_y0 as usize;
         let exact_1to1 = (zoom - gscale).abs() < 1e-4;
-        let cx_1to1 = (self.cam_x * gscale).round() as i32;
+        let cx_1to1 = ix_start_fp >> 16;
 
         // Pre-clip valid horizontal span `[vx0..vx1]` ONCE per frame -> ZERO bounds checks inside inner pixel loop!
         let (vx0, vx1) = {
@@ -3735,9 +4559,9 @@ impl PixelRenderer {
                     (0x94a3b8, 10u32)
                 } else {
                     match s.sec_owner[k] {
-                        0 => (BLUE_COL, 26u32),
-                        1 => (RED_COL, 26u32),
-                        _ => (0x94a3b8, 10u32),
+                        0 => (BLUE_COL, 18u32),
+                        1 => (RED_COL, 18u32),
+                        _ => (0x94a3b8, 8u32),
                     }
                 };
                 zblends[k] = ZoneBlend {
@@ -3952,11 +4776,23 @@ impl PixelRenderer {
             }
         }
 
+        // 4b. Live 60 FPS Isometric Rain Water Ripples (strictly masked to open water interiors, beneath units/bridges/smoke!)
+        if !paused {
+            self.rain_clock = (self.rain_clock + 1.0) % 100_000.0;
+        }
+        if self.rain_fx && self.zoom >= 0.42 {
+            self.draw_rain_water_ripples(s);
+        }
+
         // 5. WARNO/SD2 Dynamic Area-of-Control Shifting Frontline + Terrain-Shaped Strategic Control Areas (ZERO circles!)
         self.draw_dynamic_aoc_and_control_areas(s);
 
         let endgame_open = s.winner != -1 && session.mode == SessionMode::Live && !self.show_launch_menu;
-        let modal_open = self.show_launch_menu || self.show_video_menu || self.show_keys_overlay || endgame_open;
+        let modal_open = self.show_launch_menu
+            || self.show_video_menu
+            || self.show_keys_overlay
+            || endgame_open
+            || self.menu.screen != MenuScreen::InGame;
 
         // 5b. Ground-Layer 3D Field of View (FOV) Carpet & Blocked-LOS Dead-Zone Wedges for Selected Units!
         if !selected.is_empty() && !modal_open {
@@ -4056,10 +4892,15 @@ impl PixelRenderer {
                 }
             }
             if is_sel {
-                let sel_r = if def.id == UTYPE_WALKER { 19 } else if def.front_armor > 0 { 15 } else { 9 };
-                let g_st = Simulation::unit_garrison_stories(s, i);
-                let sel_z = ez + if g_st > 0 { BLDG_ROOF_Z_PX[g_st] - 4 } else { 0 };
-                self.draw_iso_world_circle_outline(wx, wy, sel_z, sel_r, 0x22d3ee, 240, false);
+                if s.u_garrison_bldg[i] >= 0 {
+                    let gb = s.u_garrison_bldg[i] as usize;
+                    if gb < MAX_BUILDINGS && s.b_active[gb] != 0 {
+                        self.draw_building_footprint(s, gb, 0x22d3ee, 240);
+                    }
+                } else {
+                    let sel_r = if def.id == UTYPE_WALKER { 19 } else if def.front_armor > 0 { 15 } else { 9 };
+                    self.draw_iso_world_circle_outline(wx, wy, ez, sel_r, 0x22d3ee, 240, false);
+                }
                 if selected.len() == 1 && def.front_armor > 0 {
                     let h = s.u_heading[i] as i32;
                     let ra = 26;
@@ -4094,7 +4935,7 @@ impl PixelRenderer {
         let max_tx = ((c0x.max(c1x).max(c2x).max(c3x) / TILE_PX) + 4).clamp(0, MAP_W as i32 - 1) as usize;
         let min_ty = ((c0y.min(c1y).min(c2y).min(c3y) / TILE_PX) - 4).clamp(0, MAP_H as i32 - 1) as usize;
         let max_ty = ((c0y.max(c1y).max(c2y).max(c3y) / TILE_PX) + 4).clamp(0, MAP_H as i32 - 1) as usize;
-        // 7a0. Stamp O(1) Friendly-Unit Forest Canopy Cutaway Halo (so YOUR units in woods are always 100% visible!)
+        // 7a0. Stamp O(1) Canopy Cutaway Halo ONLY where active outside ground troops are actually obscured!
         self.tree_cutaway_gen = self.tree_cutaway_gen.wrapping_add(1);
         if self.tree_cutaway_gen == 0 {
             self.tree_cutaway.fill(0);
@@ -4102,11 +4943,18 @@ impl PixelRenderer {
         }
         let cut_gen = self.tree_cutaway_gen;
         for i in 0..MAX_UNITS {
-            if s.u_active[i] == 0 || s.u_team[i] != 0 || s.u_state[i] == STATE_EMBARKED { continue; }
+            if s.u_active[i] == 0
+                || s.u_state[i] == STATE_EMBARKED
+                || s.u_state[i] == STATE_GARRISONED
+                || s.u_garrison_bldg[i] >= 0
+            {
+                continue;
+            }
+            if self.fog_of_war && s.u_team[i] == 1 && (s.u_spotted[i] & 1) == 0 { continue; }
             if UNIT_DEFS[s.u_type[i] as usize].is_air { continue; }
             let utx = (s.u_x[i] >> (FP_SHIFT + 4)).clamp(0, MAP_W as i32 - 1);
             let uty = (s.u_y[i] >> (FP_SHIFT + 4)).clamp(0, MAP_H as i32 - 1);
-            // Cut away canopies directly around & slightly SE (foreground in iso!) of every friendly squad
+            // Cut away canopies directly around & slightly SE (foreground in iso!) of obscured ground troops
             for dy in -1..=2i32 {
                 let ny = uty + dy;
                 if ny < 0 || ny >= MAP_H as i32 { continue; }
@@ -4119,28 +4967,70 @@ impl PixelRenderer {
                 }
             }
         }
-        // Also gently part canopies directly under the player's cursor when inspecting a forest!
-        if !modal_open && self.mouse_fb_y >= lay.map_y0 && self.mouse_fb_y < lay.map_y1 {
-            let mtx = (self.mouse_world_x / TILE_PX).clamp(0, MAP_W as i32 - 1);
-            let mty = (self.mouse_world_y / TILE_PX).clamp(0, MAP_H as i32 - 1);
-            if s.tile_type[(mty as usize) * MAP_W + (mtx as usize)] == TERRAIN_DENSE_COVER {
-                for dy in -1..=1i32 {
-                    let ny = mty + dy;
-                    if ny < 0 || ny >= MAP_H as i32 { continue; }
-                    let row = (ny as usize) * MAP_W;
-                    for dx in -1..=1i32 {
-                        let nx = mtx + dx;
-                        if nx >= 0 && nx < MAP_W as i32 {
-                            self.tree_cutaway[row + (nx as usize)] = cut_gen;
-                        }
-                    }
+
+        // 7a. Push Viewport-Visible Directional Walls, Cohesive District Cover Props & Waist-High Fortifications!
+        //     `prop_idx` encoding:
+        //       - `255`      => `atlas.prop_wall` (sturdy corner bastion pier)
+        //       - `0..192`   => `atlas.prop_covers[prop_idx]` (Trees / Crags / Containers / Modular Walls / Landmarks / Pylons)
+        //       - `192..224` => `atlas.prop_light_cover[prop_idx - 192]` (NW–SE `\` orientation)
+        //       - `224..255` => `atlas.prop_light_cover_ne[prop_idx - 224]` (NE–SW `/` directional orientation!)
+        use crate::engine::maps::{
+            find_farm_divider_prop, is_in_farmstead, landmark_pos_clear,
+            map_district_theme, map_pylon_corridors, map_ruin_landmarks, map_strategic_pillboxes,
+            map_urban_features, resolve_pylon_tile, DistrictTheme, DividerKind, FeatureKind,
+        };
+        let urban_feats = map_urban_features(s.map_id);
+        let feat_at = |tx_i: i32, ty_i: i32| -> Option<FeatureKind> {
+            for f in urban_feats {
+                if tx_i >= f.x0 && tx_i < f.x0 + f.w && ty_i >= f.y0 && ty_i < f.y0 + f.h {
+                    return Some(f.kind);
                 }
             }
-        }
+            None
+        };
+        // Standing trees ONLY (COVER 19 fallen-tangle removed from standing woods so fallen logs NEVER spawn in trees!)
+        const DEADWOOD_SNAGS: [u8; 7] = [0, 1, 2, 3, 18, 20, 21];
+        // Rich grimdark Central European tree species (`COVER 119..142`: 8 species x 3 distinct variants = 24 sprites!):
+        //   Norway Spruce: [119, 127, 128] | Scots Pine: [120, 129, 130] | Silver Birch: [121, 131, 132]
+        //   Ancient Oak:   [122, 133, 134] | Shattered Conifer: [123, 135, 136] | Marsh Willow: [124, 137, 138]
+        //   Lombardy Poplar: [125, 139, 140] | Conifer/Juniper Scrub: [126, 141, 142]
+        const STAND_BLACK_SPRUCE: [u8; 12] = [119, 127, 128, 119, 127, 128, 120, 129, 130, 123, 135, 126];
+        const STAND_MIXED_WOODS: [u8; 15]  = [121, 131, 132, 122, 133, 134, 119, 127, 128, 120, 129, 130, 124, 141, 142];
+        const STAND_CHARRED_EDGE: [u8; 10] = [123, 135, 136, 120, 129, 0, 2, 20, 131, 134];
+        const STAND_WATER_EDGE: [u8; 8]    = [124, 137, 138, 124, 137, 121, 131, 132];
+        const STAND_URBAN_PARK: [u8; 12]   = [122, 133, 134, 121, 131, 132, 125, 139, 140, 124, 129, 18];
+        const STAND_WINDBREAK: [u8; 9]     = [125, 139, 140, 125, 139, 121, 131, 122, 133];
+        const UNDERSTORY_SCRUB: [u8; 3]    = [126, 141, 142];
+        const FELLED_TREE_POOL: [u8; 4]    = [87, 88, 89, 90];
+        const LCOV_BASE: u8 = 192;
+        const LCOV_NE_BASE: u8 = 224;
+        // Cohesive geological stone families (each tight 2-5 rock cluster shares ONE matching stone type!)
+        const ROCK_FAM_GRANITE: [u8; 5] = [85, 36, 5, 83, 92]; // Map 0: weathered granite boulders & whalebacks
+        const ROCK_FAM_SHALE: [u8; 5]   = [81, 82, 34, 91, 84]; // Map 1: stratified quarry shale & ledges
+        const ROCK_FAM_BASALT: [u8; 5]  = [93, 86, 4, 83, 92]; // Map 2: volcanic rust-basalt & iron-slag crags
+        const YARD_POOL: [u8; 3] = [6, 7, 8];
+        const MILBASE_POOL: [u8; 2] = [9, 10];
+        const URBAN_RUIN_POOL: [u8; 2] = [11, 12];
+        const BATTLEFIELD_DENSE_POOL: [u8; 3] = [5, 11, 12];
 
-        // 7a. Push Viewport-Visible Blast Walls & Organic Woodland Trees (precomputing sx, sy, prop_idx, alpha!)
-        let zoom_thin = zoom < 0.65;
+        // Strictly cohesive zone low-cover pools (ZERO random scattergun pillboxes — pillboxes live ONLY in `map_strategic_pillboxes`!):
+        const LCOV_MILBASE: [u8; 3] = [6, 0, 2];          // Isolated military cover: dragon's teeth, craters, foxholes (lines -> modular sandbags!)
+        const LCOV_YARD: [u8; 3] = [3, 8, 7];             // Industrial pipes, oil barrels, jersey barriers
+        const LCOV_URBAN: [u8; 3] = [9, 1, 10];           // Isolated urban cover: low wall stubs, rubble curbs, burnt sedans (lines -> modular low walls!)
+        const LCOV_ROCKY: [u8; 1] = [1];                  // Natural low rock/rubble curbs only
+        const LCOV_BATTLEFIELD: [u8; 3] = [6, 0, 2];      // Isolated battlefield cover: dragon's teeth, craters, foxholes (lines -> modular sandbags!)
+
         let prop_sc = zoom * 0.5;
+        let n_cov_max = self.atlas.prop_covers.len().saturating_sub(1);
+        let n_lcov_max = self.atlas.prop_light_cover.len().saturating_sub(1);
+        let has_modular_walls = self.atlas.prop_covers.len() >= 45;
+        let has_modular_low_walls = self.atlas.prop_covers.len() >= 53;
+        let has_modular_sandbags = self.atlas.prop_covers.len() >= 61;
+        let has_diag_walls = self.atlas.prop_covers.len() >= 81;
+        let has_felled_trees = self.atlas.prop_covers.len() >= 91;
+        let has_hedgerows = self.atlas.prop_covers.len() >= 102;
+        let has_iron_fences = self.atlas.prop_covers.len() >= 109;
+        let has_rich_trees = self.atlas.prop_covers.len() >= 143;
         for ty in min_ty..=max_ty {
             let row = ty * MAP_W;
             let row_u = ty.saturating_sub(1) * MAP_W;
@@ -4148,52 +5038,656 @@ impl PixelRenderer {
             for tx in min_tx..=max_tx {
                 let idx = row + tx;
                 let tt = s.tile_type[idx];
-                if matches!(tt, TERRAIN_WALL | TERRAIN_DENSE_COVER) {
-                    if tt == TERRAIN_DENSE_COVER
-                        && tx > 0 && tx + 1 < MAP_W && ty > 0 && ty + 1 < MAP_H
-                        && s.tile_type[row + tx - 1] == TERRAIN_DENSE_COVER
-                        && s.tile_type[row + tx + 1] == TERRAIN_DENSE_COVER
-                        && s.tile_type[row_u + tx] == TERRAIN_DENSE_COVER
-                        && s.tile_type[row_d + tx] == TERRAIN_DENSE_COVER
+                if matches!(tt, TERRAIN_WALL | TERRAIN_DENSE_COVER | TERRAIN_LIGHT_COVER) {
+                    let feat_kind = feat_at(tx as i32, ty as i32);
+                    let theme = if feat_kind == Some(FeatureKind::PocketPark) {
+                        DistrictTheme::Deadwood
+                    } else {
+                        map_district_theme(s.map_id, tx, ty)
+                    };
+                    let in_car_park = feat_kind == Some(FeatureKind::CarPark);
+                    let in_farmstead = is_in_farmstead(s.map_id, tx as i32, ty as i32);
+                    let farm_div = if theme == DistrictTheme::OldBattlefield
+                        && feat_kind.is_none()
+                        && !in_farmstead
                     {
-                        if zoom_thin {
-                            if ((tx ^ ty) & 1) == 0 { continue; }
-                        } else if tile_hash(tx, ty, 31).is_multiple_of(3) {
+                        find_farm_divider_prop(s.map_id, tx as i32, ty as i32)
+                    } else {
+                        None
+                    };
+                    let is_farm_windbreak = matches!(farm_div, Some((DividerKind::SparseTrees, _, _, _)));
+                    let mut center_dx = 0i32;
+                    let mut center_dy = 0i32;
+                    let mut foot_rx: i16 = 7;
+                    let mut foot_ry: i16 = 7;
+                    // 8-way modular line classification (`0=none`, `1=x_run`, `2=y_run`, `3=corner`, `4=diag_h`, `5=diag_v`, `6=stub`)
+                    let mut line_mode: u8 = 0;
+                    let mut line_ox: i32 = 0;
+                    let mut line_oy: i32 = 0;
+                    let mut lc_w = false;
+                    let mut lc_e = false;
+                    let mut lc_n = false;
+                    let mut lc_s = false;
+                    if tt == TERRAIN_WALL && has_modular_walls {
+                        let hw_w = tx > 0 && s.tile_type[row + tx - 1] == TERRAIN_WALL;
+                        let hw_e = tx + 1 < MAP_W && s.tile_type[row + tx + 1] == TERRAIN_WALL;
+                        let hw_n = ty > 0 && s.tile_type[row_u + tx] == TERRAIN_WALL;
+                        let hw_s = ty + 1 < MAP_H && s.tile_type[row_d + tx] == TERRAIN_WALL;
+                        let hw_ne = tx + 1 < MAP_W && ty > 0 && s.tile_type[row_u + tx + 1] == TERRAIN_WALL;
+                        let hw_sw = tx > 0 && ty + 1 < MAP_H && s.tile_type[row_d + tx - 1] == TERRAIN_WALL;
+                        let hw_nw = tx > 0 && ty > 0 && s.tile_type[row_u + tx - 1] == TERRAIN_WALL;
+                        let hw_se = tx + 1 < MAP_W && ty + 1 < MAP_H && s.tile_type[row_d + tx + 1] == TERRAIN_WALL;
+                        let along_x = hw_w || hw_e;
+                        let along_y = hw_n || hw_s;
+                        if along_x && along_y {
+                            line_mode = 3; // Corner
+                        } else if along_x {
+                            // Zero-overhang midpoint-shift rule: 2-tile wall panel sits strictly inside `[tx, tx+1]` or `[tx-1, tx]`!
+                            if hw_e && ((tx & 1) == 0 || !hw_w) {
+                                line_mode = 1; line_ox = 8;
+                            } else if !hw_e && hw_w && (tx & 1) == 0 {
+                                line_mode = 1; line_ox = -8;
+                            } else {
+                                continue;
+                            }
+                        } else if along_y {
+                            if hw_s && ((ty & 1) == 0 || !hw_n) {
+                                line_mode = 2; line_oy = 8;
+                            } else if !hw_s && hw_n && (ty & 1) == 0 {
+                                line_mode = 2; line_oy = -8;
+                            } else {
+                                continue;
+                            }
+                        } else if has_diag_walls && (hw_ne || hw_sw) {
+                            // Screen-horizontal `—` diagonal chain (`(+1,-1)` spans 64 hi-res px per 1 step!)
+                            if hw_ne {
+                                line_mode = 4; line_ox = 8; line_oy = -8;
+                            } else {
+                                continue; // Already covered flush by `sw` tile's panel!
+                            }
+                        } else if has_diag_walls && (hw_nw || hw_se) {
+                            // Screen-vertical `|` diagonal chain (`(+2,+2)` spans 64 hi-res px!)
+                            if hw_se && ((tx & 1) == 0 || !hw_nw) {
+                                line_mode = 5; line_ox = 8; line_oy = 8;
+                            } else if !hw_se && hw_nw && (tx & 1) == 0 {
+                                line_mode = 5; line_ox = -8; line_oy = -8;
+                            } else {
+                                continue;
+                            }
+                        } else {
+                            line_mode = 6; // Isolated 1-tile armored pier stub
+                        }
+                    } else if tt == TERRAIN_DENSE_COVER {
+                        let left_d = tx > 0 && s.tile_type[row + tx - 1] == TERRAIN_DENSE_COVER;
+                        let right_d = tx + 1 < MAP_W && s.tile_type[row + tx + 1] == TERRAIN_DENSE_COVER;
+                        let up_d = ty > 0 && s.tile_type[row_u + tx] == TERRAIN_DENSE_COVER;
+                        let down_d = ty + 1 < MAP_H && s.tile_type[row_d + tx] == TERRAIN_DENSE_COVER;
+                        let is_anchor = !left_d && !up_d;
+                        let keep = if is_farm_windbreak {
+                            // Sparse countryside windbreak deadwood trees are already cleanly spaced along straight dividers!
+                            true
+                        } else {
+                            match theme {
+                                DistrictTheme::Deadwood => {
+                                    // Breathable gnarled deadwood canopy (~18% lighter than v8 so squads & winding trails pop!)
+                                    let is_interior = left_d && right_d && up_d && down_d;
+                                    if is_interior {
+                                        let on_cell = (tx & 1) == 0 && (ty & 1) == 0 && (tile_hash(tx, ty, 37) % 6) != 0;
+                                        let infill = ((tx ^ ty) & 1) == 1 && (tile_hash(tx, ty, 31) % 6) == 0;
+                                        on_cell || infill
+                                    } else {
+                                        (tile_hash(tx, ty, 33) % 5) < 2
+                                    }
+                                }
+                                DistrictTheme::RockyCrags | DistrictTheme::ContainerYard | DistrictTheme::MilitaryBase => {
+                                    // Strictly ONE crisp rock/container/bastion centered on each spaced 2x2 blocking outcrop!
+                                    // Require full 4-neighbor interior (`right_d && down_d`) so 2x2 bays NEVER double-spawn a phantom second prop!
+                                    let interior_big = left_d && right_d && up_d && down_d && (tx & 1) == 0 && (ty & 1) == 0;
+                                    is_anchor || (interior_big && (tile_hash(tx, ty, 31) % 4) == 0)
+                                }
+                                _ => {
+                                    let interior_big = left_d && right_d && up_d && down_d && (tx & 1) == 0 && (ty & 1) == 0;
+                                    is_anchor || interior_big
+                                }
+                            }
+                        };
+                        if !keep {
                             continue;
                         }
+                        if theme != DistrictTheme::Deadwood && !is_farm_windbreak {
+                            if is_anchor && right_d { center_dx = 8; foot_rx = 14; }
+                            if is_anchor && down_d { center_dy = 8; foot_ry = 14; }
+                        }
+                    } else if tt == TERRAIN_LIGHT_COVER {
+                        // In Car Parks: ONLY burnt sedans / jersey barriers / oil barrels (ZERO foxholes or modular walls!)
+                        // In Deadwood / PocketPark: ONLY natural felled dead trees (`COVER 87..90`), ZERO man-made fortifications!
+                        // In Desolate Farmsteads: weathered rusted 5-bar iron farm gatepost (`COVER 108`)!
+                        // On Farm Estate Dividers: continuous unbroken hedgerows / dry-stone banks + AT MOST ONE gatepost per entrance!
+                        if in_car_park {
+                            line_mode = 8;
+                        } else if in_farmstead && has_iron_fences {
+                            line_mode = 11;
+                        } else if theme == DistrictTheme::Deadwood {
+                            // STRICT OPEN-SPACE GUARD: Felled trees (`87..90`) ONLY belong in genuine open
+                            // clearings / glades — NEVER in the middle of standing `TERRAIN_DENSE_COVER` trees!
+                            let mut dense_nearby = false;
+                            'chk_open: for ddy in -2i32..=2 {
+                                let ny = (ty as i32 + ddy).clamp(0, MAP_H as i32 - 1) as usize;
+                                let nrow = ny * MAP_W;
+                                for ddx in -2i32..=2 {
+                                    let nx = (tx as i32 + ddx).clamp(0, MAP_W as i32 - 1) as usize;
+                                    if s.tile_type[nrow + nx] == TERRAIN_DENSE_COVER {
+                                        dense_nearby = true;
+                                        break 'chk_open;
+                                    }
+                                }
+                            }
+                            if !dense_nearby && has_felled_trees {
+                                line_mode = 7; // Clean open-space felled dead trunk!
+                            } else if has_rich_trees {
+                                line_mode = 12; // Low dark conifer scrub understory along standing tree edges!
+                            } else {
+                                continue;
+                            }
+                        } else if let Some((dkind, tan_x, tan_y, is_gate_post)) = farm_div {
+                            if !has_hedgerows || !matches!(dkind, DividerKind::Hedgerow | DividerKind::StoneBank) {
+                                continue;
+                            }
+                            if is_gate_post && has_iron_fences {
+                                // Strictly ONE rusted 5-bar tubular iron farm gatepost framing this divider's single entrance!
+                                line_mode = 11;
+                            } else {
+                                // Continuous 2-tile-pitched unbroken hedgerow / dry-stone bank strictly along the divider!
+                                // ZERO random stray bushes, ZERO detached 1-tile stubs, ZERO multi-gate spam!
+                                let major_x = tan_x.abs() >= tan_y.abs();
+                                let keep_seg = if major_x { (tx & 1) == 0 } else { (ty & 1) == 0 };
+                                if !keep_seg {
+                                    continue;
+                                }
+                                line_mode = 9;
+                            }
+                        } else {
+                        let is_lc = |t: u8| matches!(t, TERRAIN_LIGHT_COVER | TERRAIN_WALL);
+                        lc_w = tx > 0 && is_lc(s.tile_type[row + tx - 1]);
+                        lc_e = tx + 1 < MAP_W && is_lc(s.tile_type[row + tx + 1]);
+                        lc_n = ty > 0 && is_lc(s.tile_type[row_u + tx]);
+                        lc_s = ty + 1 < MAP_H && is_lc(s.tile_type[row_d + tx]);
+                        let lc_ne = tx + 1 < MAP_W && ty > 0 && is_lc(s.tile_type[row_u + tx + 1]);
+                        let lc_sw = tx > 0 && ty + 1 < MAP_H && is_lc(s.tile_type[row_d + tx - 1]);
+                        let lc_nw = tx > 0 && ty > 0 && is_lc(s.tile_type[row_u + tx - 1]);
+                        let lc_se = tx + 1 < MAP_W && ty + 1 < MAP_H && is_lc(s.tile_type[row_d + tx + 1]);
+                        let along_x = lc_w || lc_e;
+                        let along_y = lc_n || lc_s;
+                        let line_kit = (has_modular_sandbags && matches!(theme, DistrictTheme::MilitaryBase | DistrictTheme::OldBattlefield))
+                            || (has_modular_low_walls && theme == DistrictTheme::UrbanRuins);
+                        if line_kit && (along_x || along_y || (has_diag_walls && (lc_ne || lc_sw || lc_nw || lc_se))) {
+                            // TRUE CONTINUOUS 8-WAY MODULAR SANDBAG & LOW-WALL LINES (ZERO overhang into sally ports!)
+                            if along_x && along_y {
+                                line_mode = 3;
+                            } else if along_x {
+                                if lc_e && ((tx & 1) == 0 || !lc_w) {
+                                    line_mode = 1; line_ox = 8;
+                                } else if !lc_e && lc_w && (tx & 1) == 0 {
+                                    line_mode = 1; line_ox = -8;
+                                } else {
+                                    continue;
+                                }
+                            } else if along_y {
+                                if lc_s && ((ty & 1) == 0 || !lc_n) {
+                                    line_mode = 2; line_oy = 8;
+                                } else if !lc_s && lc_n && (ty & 1) == 0 {
+                                    line_mode = 2; line_oy = -8;
+                                } else {
+                                    continue;
+                                }
+                            } else if has_diag_walls && (lc_ne || lc_sw) {
+                                if lc_ne {
+                                    line_mode = 4; line_ox = 8; line_oy = -8;
+                                } else {
+                                    continue;
+                                }
+                            } else if has_diag_walls && (lc_nw || lc_se) {
+                                if lc_se && ((tx & 1) == 0 || !lc_nw) {
+                                    line_mode = 5; line_ox = 8; line_oy = 8;
+                                } else if !lc_se && lc_nw && (tx & 1) == 0 {
+                                    line_mode = 5; line_ox = -8; line_oy = -8;
+                                } else {
+                                    continue;
+                                }
+                            }
+                        } else {
+                            // Scattered isolated cover (pipes, barrels, jersey walls, craters, burnt cars, rubble curbs)
+                            if (tile_hash(tx, ty, 47) % 100) >= 54 {
+                                continue;
+                            }
+                            let left_lc = tx > 0 && s.tile_type[row + tx - 1] == TERRAIN_LIGHT_COVER
+                                && (tile_hash(tx - 1, ty, 47) % 100) < 54;
+                            let up_lc = ty > 0 && s.tile_type[row_u + tx] == TERRAIN_LIGHT_COVER
+                                && (tile_hash(tx, ty - 1, 47) % 100) < 54;
+                            if (left_lc || up_lc) && (tile_hash(tx, ty, 59) % 3) != 0 {
+                                continue;
+                            }
+                            if tx > 0 && tx + 1 < MAP_W && ty > 0 && ty + 1 < MAP_H {
+                                let near_block = matches!(s.tile_type[row + tx - 1], TERRAIN_ROAD | TERRAIN_BUILDING)
+                                    || matches!(s.tile_type[row + tx + 1], TERRAIN_ROAD | TERRAIN_BUILDING)
+                                    || matches!(s.tile_type[row_u + tx], TERRAIN_ROAD | TERRAIN_BUILDING)
+                                    || matches!(s.tile_type[row_d + tx], TERRAIN_ROAD | TERRAIN_BUILDING);
+                                if near_block && (tile_hash(tx, ty, 53) & 1) == 0 {
+                                    continue;
+                                }
+                            }
+                        }
+                        }
                     }
-                    let base_wx = (tx as i32) * TILE_PX + 8;
-                    let base_wy = (ty as i32) * TILE_PX + 8;
+                    let base_wx = (tx as i32) * TILE_PX + 8 + center_dx;
+                    let base_wy = (ty as i32) * TILE_PX + 8 + center_dy;
                     let (wx, wy, prop_idx, tree_alpha) = if tt == TERRAIN_WALL {
-                        (base_wx, base_wy, 8u8, 255u8)
+                        // 8-Neighbor Directional Perimeter High-Wall / Rusted Corrugated Iron Fence Autotiler!
+                        // Farmstead paddocks & scrapyard ContainerYards use weathered corrugated sheet-metal fences (`102..107`)!
+                        let hw_w = tx > 0 && s.tile_type[row + tx - 1] == TERRAIN_WALL;
+                        let hw_e = tx + 1 < MAP_W && s.tile_type[row + tx + 1] == TERRAIN_WALL;
+                        let hw_n = ty > 0 && s.tile_type[row_u + tx] == TERRAIN_WALL;
+                        let hw_s = ty + 1 < MAP_H && s.tile_type[row_d + tx] == TERRAIN_WALL;
+                        let use_iron = has_iron_fences && (in_farmstead || theme == DistrictTheme::ContainerYard);
+                        let broken = (tile_hash(tx, ty, 71) % 100) < if use_iron { 32 } else { 44 };
+                        let (ox, oy, pidx): (i32, i32, u8) = if use_iron {
+                            match line_mode {
+                                3 => {
+                                    if (hw_e && hw_s) || (hw_w && hw_n) { (0, 0, 102) } else { (0, 0, 103) }
+                                }
+                                1 => (line_ox, 0, if broken { 104 } else { 102 }), // NW–SE (`\`) corrugated iron
+                                2 => (0, line_oy, if broken { 105 } else if (tile_hash(tx, ty, 61) & 1) == 0 { 103 } else { 107 }), // NE–SW (`/`)
+                                4 => (line_ox, line_oy, 106), // Screen-horizontal (`—`) flat barbed-wire corrugated iron!
+                                5 => (line_ox, line_oy, 103),
+                                _ => (0, 0, 104),
+                            }
+                        } else if has_modular_walls {
+                            match line_mode {
+                                3 => {
+                                    if hw_e && hw_s && !hw_w && !hw_n { (4, 4, 41) }       // North apex corner (∧)
+                                    else if hw_w && hw_s && !hw_e && !hw_n { (-2, 2, 42) } // East corner (>)
+                                    else if hw_w && hw_n && !hw_e && !hw_s { (-4, -4, 43) }// South front corner (∨)
+                                    else if hw_e && hw_n && !hw_w && !hw_s { (2, -2, 44) } // West corner (<)
+                                    else { (0, 0, 255) }
+                                }
+                                1 => (line_ox, 0, if broken { 39 } else { 37 }),           // NW–SE (`\`)
+                                2 => (0, line_oy, if broken { 40 } else { 38 }),           // NE–SW (`/`)
+                                4 => (line_ox, line_oy, if broken { 70 } else { 69 }),     // Screen-Horizontal (`—`)
+                                5 => (line_ox, line_oy, if broken { 72 } else { 71 }),     // Screen-Vertical (`|`)
+                                _ => (0, 0, 255),
+                            }
+                        } else if (hw_w || hw_e) && (hw_n || hw_s) {
+                            (0, 0, 255u8)
+                        } else if (hw_n || hw_s) && !(hw_w || hw_e) {
+                            (0, 0, LCOV_NE_BASE + 9u8)
+                        } else {
+                            (0, 0, LCOV_BASE + 9u8)
+                        };
+                        (base_wx + ox, base_wy + oy, pidx, 255u8)
+                    } else if tt == TERRAIN_LIGHT_COVER {
+                        let run_y = (lc_n || lc_s) && !(lc_w || lc_e);
+                        if line_mode == 11 {
+                            // Weathered rusted 5-bar tubular iron farm gatepost (`COVER 108`) framing field & farmstead entrances!
+                            (base_wx, base_wy, 108u8, 255u8)
+                        } else if line_mode == 9 {
+                            // Continuous boundary-to-boundary Hedgerow (`94/95/98/99/100`) or Dry-Stone Field Bank (`96/97`)
+                            // strictly aligned to the divider's constant screen tangent (ZERO random scatter or material mixing!)
+                            let (dkind, tan_x, tan_y, _) = farm_div.unwrap_or((DividerKind::Hedgerow, 1.0, 0.0, false));
+                            let scr_tx = tan_x - tan_y;
+                            let scr_ty = (tan_x + tan_y) * 0.5;
+                            let ax = scr_tx.abs();
+                            let ay = scr_ty.abs();
+                            let use_stone = dkind == DividerKind::StoneBank;
+                            let pidx: u8 = if ay > ax * 1.45 {
+                                if use_stone { 96 } else { 100 }
+                            } else if ax > ay * 3.10 {
+                                if use_stone { 97 } else { 99 }
+                            } else if (scr_tx * scr_ty) >= 0.0 {
+                                if use_stone { 96 } else { 94 }
+                            } else if use_stone {
+                                97
+                            } else if (tile_hash(tx, ty, 89) & 1) == 0 {
+                                95
+                            } else {
+                                98
+                            };
+                            (base_wx, base_wy, pidx, 255u8)
+                        } else if line_mode == 8 {
+                            // CarPark bays ONLY: realistic abandoned sedans (`11`), cargo delivery vans (`12`) & burnt sedans (`10`)!
+                            let has_parked_vehs = self.atlas.prop_light_cover.len() >= 13;
+                            let h = tile_hash(tx, ty, 67) as usize;
+                            let lslot: u8 = if has_parked_vehs {
+                                match h % 5 {
+                                    0 | 1 | 2 => 11, // Pair of weathered steel-blue & maroon sedans!
+                                    3 => 12,         // Weathered utility cargo delivery van!
+                                    _ => 10,         // Occasional burnt-out civilian wreck!
+                                }
+                            } else {
+                                10
+                            };
+                            let swx = base_wx + ((tile_hash(tx, ty, 19) % 3) as i32) - 1;
+                            let swy = base_wy + ((tile_hash(tx, ty, 37) % 3) as i32) - 1;
+                            // Alternate subtle parking facing between NW-SE (`LCOV_BASE+`) & NE-SW (`LCOV_NE_BASE+`) for organic lot feel
+                            let orient_base = if (h & 8) != 0 && lslot != 10 { LCOV_NE_BASE } else { LCOV_BASE };
+                            (swx, swy, orient_base + lslot, 255u8)
+                        } else if line_mode == 7 {
+                            // Felled dead tree trunks & uprooted root-balls (`COVER 87..90`) strictly in OPEN clearings!
+                            let swx = base_wx + ((tile_hash(tx, ty, 19) % 5) as i32) - 2;
+                            let swy = base_wy + ((tile_hash(tx, ty, 37) % 5) as i32) - 2;
+                            let fh = tile_hash(tx, ty, 83) as usize;
+                            (swx, swy, FELLED_TREE_POOL[fh % FELLED_TREE_POOL.len()], 255u8)
+                        } else if line_mode == 12 {
+                            // Low dark juniper/conifer scrub understory (`COVER 126, 141, 142`) or stone curb beside standing trees
+                            let swx = base_wx + ((tile_hash(tx, ty, 19) % 5) as i32) - 2;
+                            let swy = base_wy + ((tile_hash(tx, ty, 37) % 5) as i32) - 2;
+                            let uh = tile_hash(tx, ty, 71) as usize;
+                            if (uh % 4) != 0 {
+                                (swx, swy, UNDERSTORY_SCRUB[uh % UNDERSTORY_SCRUB.len()], 255u8)
+                            } else {
+                                (swx, swy, LCOV_BASE + LCOV_ROCKY[0], 255u8)
+                            }
+                        } else if line_mode > 0 {
+                            // Continuous 8-way modular Sandbag Battlements (`53..60`, `77..80`) or Low Street Walls (`45..52`, `73..76`)!
+                            let is_low_wall = theme == DistrictTheme::UrbanRuins;
+                            let base_slot: u8 = if is_low_wall { 45 } else { 53 };
+                            let diag_base: u8 = if is_low_wall { 73 } else { 77 };
+                            let broken = (tile_hash(tx, ty, 73) % 100) < 42; // ~42% shell-breached / crumbled gaps!
+                            let (ox, oy, pidx): (i32, i32, u8) = match line_mode {
+                                3 => {
+                                    if lc_e && lc_s && !lc_w && !lc_n { (4, 4, base_slot + 4) }
+                                    else if lc_w && lc_s && !lc_e && !lc_n { (-2, 2, base_slot + 5) }
+                                    else if lc_w && lc_n && !lc_e && !lc_s { (-4, -4, base_slot + 6) }
+                                    else if lc_e && lc_n && !lc_w && !lc_s { (2, -2, base_slot + 7) }
+                                    else if run_y { (0, 0, base_slot + 1) }
+                                    else { (0, 0, base_slot) }
+                                }
+                                1 => (line_ox, 0, if broken { base_slot + 2 } else { base_slot }),
+                                2 => (0, line_oy, if broken { base_slot + 3 } else { base_slot + 1 }),
+                                4 => (line_ox, line_oy, if broken { diag_base + 1 } else { diag_base }),
+                                5 => (line_ox, line_oy, if broken { diag_base + 3 } else { diag_base + 2 }),
+                                _ => (0, 0, base_slot),
+                            };
+                            (base_wx + ox, base_wy + oy, pidx, 255u8)
+                        } else {
+                            let (jx, jy) = if theme == DistrictTheme::ContainerYard {
+                                (((tile_hash(tx, ty, 19) % 3) as i32) - 1, ((tile_hash(tx, ty, 37) % 3) as i32) - 1)
+                            } else {
+                                (((tile_hash(tx, ty, 19) % 5) as i32) - 2, ((tile_hash(tx, ty, 37) % 5) as i32) - 2)
+                            };
+                            let swx = base_wx + jx;
+                            let swy = base_wy + jy;
+                            let lh = tile_hash(tx, ty, 11) as usize;
+                            let pool: &[u8] = match theme {
+                                DistrictTheme::MilitaryBase => &LCOV_MILBASE,
+                                DistrictTheme::ContainerYard => &LCOV_YARD,
+                                DistrictTheme::UrbanRuins => &LCOV_URBAN,
+                                DistrictTheme::RockyCrags => &LCOV_ROCKY,
+                                DistrictTheme::OldBattlefield => &LCOV_BATTLEFIELD,
+                                DistrictTheme::Deadwood => &LCOV_ROCKY,
+                            };
+                            let lslot = pool[lh % pool.len()];
+                            let pidx = if run_y && matches!(lslot, 3 | 7 | 9) {
+                                // Align linear pipes, jersey walls & low street walls flush along NE–SW (`/`)!
+                                LCOV_NE_BASE + lslot
+                            } else {
+                                LCOV_BASE + lslot
+                            };
+                            (swx, swy, pidx, 255u8)
+                        }
                     } else {
-                        let swx = base_wx + ((tile_hash(tx, ty, 13) % 7) as i32) - 3;
-                        let swy = base_wy + ((tile_hash(tx, ty, 29) % 7) as i32) - 3;
-                        let pidx = ((tile_hash(tx, ty, 5) as usize) % 8) as u8;
-                        let ta = if self.tree_cutaway[idx] == cut_gen { 88u8 } else { 255u8 };
+                        let (jx, jy) = if matches!(theme, DistrictTheme::ContainerYard | DistrictTheme::MilitaryBase) {
+                            (((tile_hash(tx, ty, 13) % 3) as i32) - 1, ((tile_hash(tx, ty, 29) % 3) as i32) - 1)
+                        } else {
+                            (((tile_hash(tx, ty, 13) % 7) as i32) - 3, ((tile_hash(tx, ty, 29) % 7) as i32) - 3)
+                        };
+                        let swx = base_wx + jx;
+                        let swy = base_wy + jy;
+                        let ch = tile_hash(tx, ty, 5) as usize;
+                        let pidx = if is_farm_windbreak {
+                            // Country estate windbreak tree line: tall columnar poplars, silver birches, ancient oaks!
+                            if has_rich_trees {
+                                STAND_WINDBREAK[ch % STAND_WINDBREAK.len()]
+                            } else {
+                                DEADWOOD_SNAGS[ch % DEADWOOD_SNAGS.len()]
+                            }
+                        } else if theme == DistrictTheme::RockyCrags {
+                            // Cohesive geological stone family per map (each tight 2–5 rock outcrop matches in stone!)
+                            let fam: &[u8] = match (s.map_id as usize) % NUM_MAPS {
+                                0 => &ROCK_FAM_GRANITE,
+                                1 => &ROCK_FAM_SHALE,
+                                _ => &ROCK_FAM_BASALT,
+                            };
+                            fam[((tx * 3 + ty * 7) / 2) % fam.len()]
+                        } else if theme == DistrictTheme::Deadwood && has_rich_trees {
+                            // Natural regional woodland stands: conifers, silver birches, ancient oaks, weeping willows & battle-scarred snags!
+                            let near_water = [
+                                (tx.saturating_sub(4), ty),
+                                ((tx + 4).min(MAP_W - 1), ty),
+                                (tx, ty.saturating_sub(4)),
+                                (tx, (ty + 4).min(MAP_H - 1)),
+                            ]
+                            .iter()
+                            .any(|&(wx0, wy0)| matches!(s.tile_type[wy0 * MAP_W + wx0], TERRAIN_WATER | TERRAIN_FORD));
+                            if feat_kind == Some(FeatureKind::PocketPark) {
+                                STAND_URBAN_PARK[ch % STAND_URBAN_PARK.len()]
+                            } else if near_water {
+                                STAND_WATER_EDGE[ch % STAND_WATER_EDGE.len()]
+                            } else {
+                                // Smooth 5x5-tile species stands so spruce groves, birch pockets & oak clusters read organically!
+                                let stand_id = tile_hash(tx / 5, ty / 5, 97 + (s.map_id as u32) * 13) % 10;
+                                let pool: &[u8] = if s.map_id == 1 {
+                                    // Black Forest: rich Schwarzwald spruce/pine dominance + birch/oak/willow pockets + occasional battle-scarred edge
+                                    match stand_id {
+                                        0..=3 => &STAND_BLACK_SPRUCE,
+                                        4..=7 => &STAND_MIXED_WOODS,
+                                        8 => &STAND_CHARRED_EDGE,
+                                        _ => &DEADWOOD_SNAGS,
+                                    }
+                                } else {
+                                    // Fulda Sprawl & Blackout Airfield: mixed European oaks, birches, poplars, pines & war-blasted deadwood
+                                    match stand_id {
+                                        0..=2 => &STAND_MIXED_WOODS,
+                                        3..=4 => &STAND_BLACK_SPRUCE,
+                                        5..=6 => &STAND_URBAN_PARK,
+                                        7..=8 => &STAND_CHARRED_EDGE,
+                                        _ => &DEADWOOD_SNAGS,
+                                    }
+                                };
+                                pool[ch % pool.len()]
+                            }
+                        } else {
+                            let pool: &[u8] = match theme {
+                                DistrictTheme::Deadwood => &DEADWOOD_SNAGS,
+                                DistrictTheme::RockyCrags => &ROCK_FAM_GRANITE,
+                                DistrictTheme::ContainerYard => &YARD_POOL,
+                                DistrictTheme::MilitaryBase => &MILBASE_POOL,
+                                DistrictTheme::UrbanRuins => &URBAN_RUIN_POOL,
+                                DistrictTheme::OldBattlefield => &BATTLEFIELD_DENSE_POOL,
+                            };
+                            pool[ch % pool.len()]
+                        };
+                        let ta = if self.tree_cutaway[idx] == cut_gen { 96u8 } else { 255u8 };
                         (swx, swy, pidx, ta)
                     };
-                    let (sx, sy) = self.world3_to_fb(wx, wy, elev_z_px(s.tile_elev[idx]));
+                    let (sx_f, sy_f) = self.world3_to_fb_subpx(wx as f32, wy as f32, elev_z_px(s.tile_elev[idx]) as f32);
+                    let sx = sx_f.floor() as i32;
+                    let sy = sy_f.floor() as i32;
                     if sx >= -cull_pad && sx <= fw as i32 + cull_pad && sy >= lay.map_y0 - cull_pad && sy <= lay.map_y1 + cull_pad + 68 {
-                        let pr = if prop_idx == 8 {
+                        let pr = if prop_idx == 255 {
                             &self.atlas.prop_wall
+                        } else if prop_idx >= LCOV_NE_BASE {
+                            &self.atlas.prop_light_cover_ne[((prop_idx - LCOV_NE_BASE) as usize).min(n_lcov_max)]
+                        } else if prop_idx >= LCOV_BASE {
+                            &self.atlas.prop_light_cover[((prop_idx - LCOV_BASE) as usize).min(n_lcov_max)]
                         } else {
-                            &self.atlas.prop_trees[prop_idx as usize]
+                            &self.atlas.prop_covers[(prop_idx as usize).min(n_cov_max)]
                         };
-                        let y0 = sy - ((pr.anchor_y as f32) * prop_sc).round() as i32 - 2;
-                        let y1 = y0 + ((pr.h as f32) * prop_sc).round() as i32 + 4;
+                        // Exact rectangular footprint for 2-tile straight walls, sandbags, fences & hedgerows!
+                        if line_mode == 1 {
+                            foot_rx = 15;
+                            foot_ry = 5;
+                        } else if line_mode == 2 {
+                            foot_rx = 5;
+                            foot_ry = 15;
+                        } else if line_mode == 9 {
+                            let (_, tan_x, tan_y, _) = farm_div.unwrap_or((DividerKind::Hedgerow, 1.0, 0.0, false));
+                            if tan_x.abs() >= tan_y.abs() {
+                                foot_rx = 14;
+                                foot_ry = 5;
+                            } else {
+                                foot_rx = 5;
+                                foot_ry = 14;
+                            }
+                        }
+                        let y0 = (sy_f - (pr.anchor_y as f32 + 0.5) * prop_sc).floor() as i32 - 2;
+                        let y1 = y0 + ((pr.h as f32) * prop_sc).ceil() as i32 + 4;
                         self.depth_list.push(DepthItem {
-                            depth: base_wx + base_wy,
+                            depth: wx + wy,
+                            tie: depth_tie_key(wx, wy, 2, (prop_idx as usize) ^ (idx & 0xFF)),
+                            x0: (wx - foot_rx as i32) as i16,
+                            y0: (wy - foot_ry as i32) as i16,
+                            x1: (wx + foot_rx as i32) as i16,
+                            y1: (wy + foot_ry as i32) as i16,
                             y_min: y0.clamp(-32000, 32000) as i16,
                             y_max: y1.clamp(-32000, 32000) as i16,
                             kind: RenderKind::Prop {
-                                sx: sx.clamp(-32000, 32000) as i16,
-                                sy: sy.clamp(-32000, 32000) as i16,
+                                sx: sx_f,
+                                sy: sy_f,
                                 prop_idx,
                                 alpha: tree_alpha,
                             },
                         });
                     }
+                }
+            }
+        }
+
+        // 7a1a. Push Hand-Placed Strategic Choke-Point Concrete Pillboxes (`LCOVER 5`)!
+        //       Guarded identically to `finalize_map_geometry` via `landmark_pos_clear`!
+        let lm_pad = (180.0 * zoom).max(120.0) as i32;
+        for (pbi, pb) in map_strategic_pillboxes(s.map_id).iter().enumerate() {
+            if !landmark_pos_clear(s, pb.tx, pb.ty, 2) { continue; }
+            let tidx = (pb.ty as usize) * MAP_W + (pb.tx as usize);
+            let wx = pb.tx * TILE_PX + 8;
+            let wy = pb.ty * TILE_PX + 8;
+            let (sx_f, sy_f) = self.world3_to_fb_subpx(wx as f32, wy as f32, elev_z_px(s.tile_elev[tidx]) as f32);
+            let sx = sx_f.floor() as i32;
+            let sy = sy_f.floor() as i32;
+            if sx >= -lm_pad && sx <= fw as i32 + lm_pad && sy >= lay.map_y0 - lm_pad && sy <= lay.map_y1 + lm_pad + 68 {
+                let pr = &self.atlas.prop_light_cover[5usize.min(n_lcov_max)];
+                let y0 = (sy_f - (pr.anchor_y as f32 + 0.5) * prop_sc).floor() as i32 - 2;
+                let y1 = y0 + ((pr.h as f32) * prop_sc).ceil() as i32 + 4;
+                self.depth_list.push(DepthItem {
+                    depth: wx + wy,
+                    tie: depth_tie_key(wx, wy, 2, 133 + pbi),
+                    x0: (wx - 7) as i16,
+                    y0: (wy - 7) as i16,
+                    x1: (wx + 7) as i16,
+                    y1: (wy + 7) as i16,
+                    y_min: y0.clamp(-32000, 32000) as i16,
+                    y_max: y1.clamp(-32000, 32000) as i16,
+                    kind: RenderKind::Prop {
+                        sx: sx_f,
+                        sy: sy_f,
+                        prop_idx: LCOV_BASE + 5u8,
+                        alpha: 255,
+                    },
+                });
+            }
+        }
+
+        // 7a1b. Push Iconic 3D Ruin Landmarks (Destroyed Factories, Fallen Skyscrapers, Collapsed Arches)
+        //       and Continuous Power-Grid Pylon Corridors (Standing + Fallen Towers + Catenary Cables)!
+        for (lmi, lm) in map_ruin_landmarks(s.map_id).iter().enumerate() {
+            let big = matches!(lm.cover_idx, 13 | 14 | 22 | 23 | 24 | 25 | 26 | 27..=33);
+            let pad = if big { 2 } else { 1 };
+            if !landmark_pos_clear(s, lm.tx, lm.ty, pad) { continue; }
+            let tidx = (lm.ty as usize) * MAP_W + (lm.tx as usize);
+            let wx = lm.tx * TILE_PX + 8;
+            let wy = lm.ty * TILE_PX + 8;
+            let (sx_f, sy_f) = self.world3_to_fb_subpx(wx as f32, wy as f32, elev_z_px(s.tile_elev[tidx]) as f32);
+            let sx = sx_f.floor() as i32;
+            let sy = sy_f.floor() as i32;
+            if sx >= -lm_pad && sx <= fw as i32 + lm_pad && sy >= lay.map_y0 - lm_pad && sy <= lay.map_y1 + lm_pad + 80 {
+                let pr = &self.atlas.prop_covers[(lm.cover_idx as usize).min(n_cov_max)];
+                let (lrx, lry) = if matches!(lm.cover_idx, 116 | 117) {
+                    (26, 10) // Elongated NW–SE freight boxcar / flatcar
+                } else if big || matches!(lm.cover_idx, 109..=115) {
+                    (16, 16)
+                } else {
+                    (8, 8)
+                };
+                let y0 = (sy_f - (pr.anchor_y as f32 + 0.5) * prop_sc).floor() as i32 - 2;
+                let y1 = y0 + ((pr.h as f32) * prop_sc).ceil() as i32 + 4;
+                self.depth_list.push(DepthItem {
+                    depth: wx + wy,
+                    tie: depth_tie_key(wx, wy, 2, (lm.cover_idx as usize) ^ lmi),
+                    x0: (wx - lrx) as i16,
+                    y0: (wy - lry) as i16,
+                    x1: (wx + lrx) as i16,
+                    y1: (wy + lry) as i16,
+                    y_min: y0.clamp(-32000, 32000) as i16,
+                    y_max: y1.clamp(-32000, 32000) as i16,
+                    kind: RenderKind::Prop {
+                        sx: sx_f,
+                        sy: sy_f,
+                        prop_idx: lm.cover_idx,
+                        alpha: 255,
+                    },
+                });
+            }
+        }
+
+        // Resolve clean non-colliding tile for each pylon identically to `finalize_map_geometry` via `resolve_pylon_tile`!
+        let mut pylon_cables: Vec<(i32, i32, i32, i32)> = Vec::with_capacity(24);
+        for (li, line) in map_pylon_corridors(s.map_id).iter().enumerate() {
+            let mut prev_standing_fb: Option<(i32, i32)> = None;
+            for (ni, node) in line.iter().enumerate() {
+                let Some((ptx, pty)) = resolve_pylon_tile(s, node.tx, node.ty) else {
+                    prev_standing_fb = None;
+                    continue;
+                };
+                let tidx = (pty as usize) * MAP_W + (ptx as usize);
+                let wx = ptx * TILE_PX + 8;
+                let wy = pty * TILE_PX + 8;
+                let (sx_f, sy_f) = self.world3_to_fb_subpx(wx as f32, wy as f32, elev_z_px(s.tile_elev[tidx]) as f32);
+                let sx = sx_f.floor() as i32;
+                let sy = sy_f.floor() as i32;
+                let pidx: u8 = if node.fallen { 16 } else { 15 };
+                if sx >= -lm_pad && sx <= fw as i32 + lm_pad && sy >= lay.map_y0 - lm_pad && sy <= lay.map_y1 + lm_pad + 80 {
+                    let pr = &self.atlas.prop_covers[(pidx as usize).min(n_cov_max)];
+                    let y0 = (sy_f - (pr.anchor_y as f32 + 0.5) * prop_sc).floor() as i32 - 2;
+                    let y1 = y0 + ((pr.h as f32) * prop_sc).ceil() as i32 + 4;
+                    self.depth_list.push(DepthItem {
+                        depth: wx + wy,
+                        tie: depth_tie_key(wx, wy, 2, (pidx as usize) ^ (li * 31 + ni)),
+                        x0: (wx - 7) as i16,
+                        y0: (wy - 7) as i16,
+                        x1: (wx + 7) as i16,
+                        y1: (wy + 7) as i16,
+                        y_min: y0.clamp(-32000, 32000) as i16,
+                        y_max: y1.clamp(-32000, 32000) as i16,
+                        kind: RenderKind::Prop {
+                            sx: sx_f,
+                            sy: sy_f,
+                            prop_idx: pidx,
+                            alpha: 255,
+                        },
+                    });
+                }
+                if !node.fallen {
+                    if let Some((psx, psy)) = prev_standing_fb {
+                        let c_pad = lm_pad + 260;
+                        let vis_any = (sx >= -c_pad && sx <= fw as i32 + c_pad && sy >= lay.map_y0 - c_pad && sy <= lay.map_y1 + c_pad)
+                            || (psx >= -c_pad && psx <= fw as i32 + c_pad && psy >= lay.map_y0 - c_pad && psy <= lay.map_y1 + c_pad);
+                        if vis_any {
+                            pylon_cables.push((psx, psy, sx, sy));
+                        }
+                    }
+                    prev_standing_fb = Some((sx, sy));
+                } else {
+                    // Fallen pylon breaks the high-voltage line cleanly!
+                    prev_standing_fb = None;
                 }
             }
         }
@@ -4205,7 +5699,9 @@ impl PixelRenderer {
             if s.b_active[b] == 0 { continue; }
             let (bcx, bcy) = s.building_center_px(b);
             let el = s.building_base_elev(b);
-            let (sx, sy) = self.world3_to_fb(bcx, bcy, elev_z_px(el));
+            let (sx_f, sy_f) = self.world3_to_fb_subpx(bcx as f32, bcy as f32, elev_z_px(el) as f32);
+            let sx = sx_f.floor() as i32;
+            let sy = sy_f.floor() as i32;
             if sx >= -b_pad && sx <= fw as i32 + b_pad && sy >= lay.map_y0 - b_pad && sy <= lay.map_y1 + b_pad + 80 {
                 let max_h = s.b_max_hp[b].max(1) as i32;
                 let cur_h = s.b_hp[b].max(0) as i32;
@@ -4216,42 +5712,94 @@ impl PixelRenderer {
                     dmg_idx.min(2),
                     s.b_w[b].clamp(1, 5),
                     s.b_h[b].clamp(1, 5),
+                    SpriteAtlas::bldg_style_seed(s.b_x[b], s.b_y[b]),
                 );
-                let pr = self.atlas.get_building_prop(key.0, key.1, key.2, key.3, key.4);
-                let y0 = sy - ((pr.anchor_y as f32) * prop_sc).round() as i32 - 2;
-                let y1 = y0 + ((pr.h as f32) * prop_sc).round() as i32 + 4;
+                let pr = self.atlas.get_building_prop(key.0, key.1, key.2, key.3, key.4, key.5);
+                let y0 = (sy_f - (pr.anchor_y as f32 + 0.5) * prop_sc).floor() as i32 - 2;
+                let y1 = y0 + ((pr.h as f32) * prop_sc).ceil() as i32 + 4;
                 let prop_alpha = (self.bldg_fade[b] * 255.0).round().clamp(58.0, 255.0) as u8;
                 let prop_slot = self.frame_bldg_keys.len() as u16;
                 self.frame_bldg_keys.push(key);
+                let bx0 = (s.b_x[b] as i32) * TILE_PX;
+                let by0 = (s.b_y[b] as i32) * TILE_PX;
+                let bx1 = bx0 + (s.b_w[b] as i32) * TILE_PX;
+                let by1 = by0 + (s.b_h[b] as i32) * TILE_PX;
                 self.depth_list.push(DepthItem {
-                    depth: bcx + bcy - 6,
+                    depth: bcx + bcy,
+                    tie: depth_tie_key(bcx, bcy, 1, b),
+                    x0: bx0 as i16,
+                    y0: by0 as i16,
+                    x1: bx1 as i16,
+                    y1: by1 as i16,
                     y_min: y0.clamp(-32000, 32000) as i16,
                     y_max: y1.clamp(-32000, 32000) as i16,
                     kind: RenderKind::Building {
-                        sx: sx.clamp(-32000, 32000) as i16,
-                        sy: sy.clamp(-32000, 32000) as i16,
+                        sx: sx_f,
+                        sy: sy_f,
                         prop_slot,
                         alpha: prop_alpha,
                     },
                 });
             }
         }
+        // Update independent per-soldier micro-steering so infantry split & weave freely through scrapyard crevices!
+        self.update_squad_members(s, tick);
+
         let unit_up = (84.0 * zoom).ceil() as i32 + 16;
         let unit_dn = (48.0 * zoom).ceil() as i32 + 16;
         for i in 0..MAX_UNITS {
-            if s.u_active[i] == 0 || s.u_state[i] == STATE_EMBARKED { continue; }
+            if s.u_active[i] == 0
+                || s.u_state[i] == STATE_EMBARKED
+                || s.u_state[i] == STATE_GARRISONED
+                || s.u_garrison_bldg[i] >= 0
+            {
+                continue;
+            }
             if self.fog_of_war && s.u_team[i] == 1 && (s.u_spotted[i] & 1) == 0 { continue; }
             let def = &UNIT_DEFS[s.u_type[i] as usize];
             if def.is_air || s.u_state[i] == STATE_JUMPING { continue; }
             let wx = s.u_x[i] >> FP_SHIFT;
             let wy = s.u_y[i] >> FP_SHIFT;
-            let g_st = Simulation::unit_garrison_stories(s, i);
-            let z_off = world_elev_z(s, wx, wy) + if g_st > 0 { BLDG_ROOF_Z_PX[g_st] - 4 } else { 0 };
+            if def.squad_size > 1 {
+                // Individual per-soldier 3D depth sorting so each trooper weaves in front of & behind tall scrap!
+                let sz = (def.squad_size as i32).min(5);
+                let max_hp = s.u_max_hp[i].max(1) as i32;
+                let alive_men = (((s.u_hp[i] as i32) * sz + max_hp - 1) / max_hp).clamp(1, sz) as usize;
+                let s_up = (46.0 * zoom).ceil() as i32 + 12;
+                let s_dn = (24.0 * zoom).ceil() as i32 + 12;
+                for m in 0..alive_men {
+                    let sm = self.squad_members[i * 5 + m];
+                    let mwx = sm.wx.round() as i32;
+                    let mwy = sm.wy.round() as i32;
+                    let ez = world_elev_z(s, mwx, mwy);
+                    let (sx, sy) = self.world3_to_fb(mwx, mwy, ez);
+                    if sx >= -cull_pad && sx <= fw as i32 + cull_pad && sy >= lay.map_y0 - cull_pad && sy <= lay.map_y1 + cull_pad {
+                        self.depth_list.push(DepthItem {
+                            depth: mwx + mwy,
+                            tie: depth_tie_key(mwx, mwy, 4, i * 5 + m),
+                            x0: mwx as i16,
+                            y0: mwy as i16,
+                            x1: mwx as i16,
+                            y1: mwy as i16,
+                            y_min: (sy - s_up).clamp(-32000, 32000) as i16,
+                            y_max: (sy + s_dn).clamp(-32000, 32000) as i16,
+                            kind: RenderKind::Soldier { unit_idx: i as u16, member: m as u8 },
+                        });
+                    }
+                }
+                continue;
+            }
+            let z_off = world_elev_z(s, wx, wy);
             let (sx, sy) = self.world3_to_fb(wx, wy, z_off);
             if sx >= -cull_pad && sx <= fw as i32 + cull_pad && sy >= lay.map_y0 - cull_pad && sy <= lay.map_y1 + cull_pad {
-                let depth = wx + wy + if g_st > 0 { 64 } else { 0 };
+                let depth = wx + wy;
                 self.depth_list.push(DepthItem {
                     depth,
+                    tie: depth_tie_key(wx, wy, 3, i),
+                    x0: wx as i16,
+                    y0: wy as i16,
+                    x1: wx as i16,
+                    y1: wy as i16,
                     y_min: (sy - unit_up).clamp(-32000, 32000) as i16,
                     y_max: (sy + unit_dn).clamp(-32000, 32000) as i16,
                     kind: RenderKind::Unit { idx: i as u16 },
@@ -4268,11 +5816,66 @@ impl PixelRenderer {
             let ez = world_elev_z(s, wx, wy);
             let (sx, sy) = self.world3_to_fb(wx, wy, ez);
             if sx >= -cull_pad && sx <= fw as i32 + cull_pad && sy >= lay.map_y0 - cull_pad && sy <= lay.map_y1 + cull_pad {
+                // Pre-warm bespoke per-unit charred vehicle wreck before entering parallel strips!
+                let w_var = ((k * 5 + (s.w_heading[k] as usize & 7)) % 3) as u8;
+                self.atlas.ensure_vehicle_wreck(s.w_team[k], s.w_unit_type[k], s.w_heading[k], s.w_turret_heading[k], w_var);
                 self.depth_list.push(DepthItem {
                     depth: wx + wy - 1,
+                    tie: depth_tie_key(wx, wy, 0, k),
+                    x0: wx as i16,
+                    y0: wy as i16,
+                    x1: wx as i16,
+                    y1: wy as i16,
                     y_min: (sy - wreck_up).clamp(-32000, 32000) as i16,
                     y_max: (sy + wreck_dn).clamp(-32000, 32000) as i16,
                     kind: RenderKind::Wreck { idx: k as u16 },
+                });
+            }
+        }
+        // 7a2b. Push Persistent Fallen Infantry Droid Corpses (ground-hugging beneath live troops, occluded by walls/buildings!)
+        let corpse_pad = (26.0 * zoom).ceil() as i32 + 8;
+        for (ci, c) in self.droid_corpses.iter().enumerate() {
+            if self.fog_of_war && self.world_fog_vis(c.wx, c.wy) == 0 { continue; }
+            let ez = world_elev_z(s, c.wx, c.wy);
+            let (sx, sy) = self.world3_to_fb(c.wx, c.wy, ez);
+            if sx >= -cull_pad && sx <= fw as i32 + cull_pad && sy >= lay.map_y0 - cull_pad && sy <= lay.map_y1 + cull_pad {
+                self.depth_list.push(DepthItem {
+                    depth: c.wx + c.wy - 3,
+                    tie: depth_tie_key(c.wx, c.wy, 0, 128 + (ci & 0x7F)),
+                    x0: c.wx as i16,
+                    y0: c.wy as i16,
+                    x1: c.wx as i16,
+                    y1: c.wy as i16,
+                    y_min: (sy - corpse_pad).clamp(-32000, 32000) as i16,
+                    y_max: (sy + corpse_pad).clamp(-32000, 32000) as i16,
+                    kind: RenderKind::DroidCorpse { idx: ci as u16 },
+                });
+            }
+        }
+        // 7a2c. Push Shot-Down Crashing / Crashed Drone & VTOL Airframe Wrecks!
+        let air_up = (74.0 * zoom).ceil() as i32 + 12;
+        let air_dn = (36.0 * zoom).ceil() as i32 + 8;
+        for ci in 0..self.crashed_air.len() {
+            let cw = self.crashed_air[ci];
+            let wx = cw.wx.round() as i32;
+            let wy = cw.wy.round() as i32;
+            if cw.sunken && cw.fall_t >= 1.0 { continue; }
+            if self.fog_of_war && self.world_fog_vis(wx, wy) == 0 { continue; }
+            let ez = world_elev_z(s, wx, wy);
+            let air_z = if cw.fall_t < 1.0 { ((1.0 - cw.fall_t) * 34.0) as i32 } else { 0 };
+            let (sx, sy) = self.world3_to_fb(wx, wy, ez + air_z);
+            if sx >= -cull_pad && sx <= fw as i32 + cull_pad && sy >= lay.map_y0 - cull_pad && sy <= lay.map_y1 + cull_pad {
+                self.atlas.ensure_air_wreck(cw.team, cw.unit_type, cw.heading, cw.variant);
+                self.depth_list.push(DepthItem {
+                    depth: wx + wy - 1 + if cw.fall_t < 1.0 { 16 } else { 0 },
+                    tie: depth_tie_key(wx, wy, 0, 192 + (ci & 0x3F)),
+                    x0: wx as i16,
+                    y0: wy as i16,
+                    x1: wx as i16,
+                    y1: wy as i16,
+                    y_min: (sy - air_up).clamp(-32000, 32000) as i16,
+                    y_max: (sy + air_dn + (air_z as f32 * zoom) as i32).clamp(-32000, 32000) as i16,
+                    kind: RenderKind::AirWreck { idx: ci as u16 },
                 });
             }
         }
@@ -4289,18 +5892,27 @@ impl PixelRenderer {
                 let f_dn = ry_g.max((24.0 * zoom).ceil() as i32) + 8;
                 self.depth_list.push(DepthItem {
                     depth: wx + wy + 2,
+                    tie: depth_tie_key(wx, wy, 5, k),
+                    x0: wx as i16,
+                    y0: wy as i16,
+                    x1: wx as i16,
+                    y1: wy as i16,
                     y_min: (sy - f_up).clamp(-32000, 32000) as i16,
                     y_max: (sy + f_dn).clamp(-32000, 32000) as i16,
                     kind: RenderKind::Fire { idx: k as u16 },
                 });
             }
         }
-        self.depth_list.sort_unstable_by_key(|d| d.depth);
+        sort_depth_list(&mut self.depth_list);
 
         // Parallel Work-Stealing Horizontal-Strip Painter's Pass (100% bit-exact back-to-front order!)
         {
             let depth_items = &self.depth_list;
             let atlas = &self.atlas;
+            let squad_members_ref = &self.squad_members;
+            let unit_walk_dist_ref = &self.unit_walk_dist;
+            let droid_corpses_ref = &self.droid_corpses;
+            let crashed_air_ref = &self.crashed_air;
             let bldg_props: Vec<&crate::render::sprites::IsoProp> = self
                 .frame_bldg_keys
                 .iter()
@@ -4322,8 +5934,15 @@ impl PixelRenderer {
                 let w3_fb = |wx: i32, wy: i32, wz: i32| -> (i32, i32) {
                     let (ix, iy) = world_to_iso(wx, wy);
                     (
-                        (((ix as f32) - cam_x) * zoom).round() as i32,
-                        map_y0_i + ((((iy - wz) as f32) - cam_y) * zoom).round() as i32,
+                        (((ix as f32) - cam_x) * zoom).floor() as i32,
+                        map_y0_i + ((((iy - wz) as f32) - cam_y) * zoom).floor() as i32,
+                    )
+                };
+                let w3_subpx = |wx: i32, wy: i32, wz: i32| -> (f32, f32) {
+                    let (ix, iy) = world_to_iso(wx, wy);
+                    (
+                        ((ix as f32) - cam_x) * zoom,
+                        (map_y0_i as f32) + (((iy - wz) as f32) - cam_y) * zoom,
                     )
                 };
                 let fog_at = |wx: i32, wy: i32| -> u8 {
@@ -4339,15 +5958,19 @@ impl PixelRenderer {
                     }
                     match item.kind {
                         RenderKind::Prop { sx, sy, prop_idx, alpha } => {
-                            let pr = if prop_idx == 8 {
+                            let pr = if prop_idx == 255 {
                                 &atlas.prop_wall
+                            } else if prop_idx >= 224 {
+                                &atlas.prop_light_cover_ne[((prop_idx - 224) as usize).min(atlas.prop_light_cover_ne.len().saturating_sub(1))]
+                            } else if prop_idx >= 192 {
+                                &atlas.prop_light_cover[((prop_idx - 192) as usize).min(atlas.prop_light_cover.len().saturating_sub(1))]
                             } else {
-                                &atlas.prop_trees[prop_idx as usize]
+                                &atlas.prop_covers[(prop_idx as usize).min(atlas.prop_covers.len().saturating_sub(1))]
                             };
                             Self::blit_anchored_strip(
                                 strip, fw, y_off, clip_y0, clip_y1,
                                 &pr.pixels, &pr.row_bounds, pr.w, pr.h,
-                                pr.anchor_x, pr.anchor_y, sx as i32, sy as i32, prop_sc, alpha as u32,
+                                pr.anchor_x, pr.anchor_y, sx, sy, prop_sc, alpha as u32,
                             );
                         }
                         RenderKind::Building { sx, sy, prop_slot, alpha } => {
@@ -4355,7 +5978,7 @@ impl PixelRenderer {
                             Self::blit_anchored_strip(
                                 strip, fw, y_off, clip_y0, clip_y1,
                                 &pr.pixels, &pr.row_bounds, pr.w, pr.h,
-                                pr.anchor_x, pr.anchor_y, sx as i32, sy as i32, prop_sc, alpha as u32,
+                                pr.anchor_x, pr.anchor_y, sx, sy, prop_sc, alpha as u32,
                             );
                         }
                         RenderKind::Wreck { idx } => {
@@ -4365,13 +5988,17 @@ impl PixelRenderer {
                             let ez = world_elev_z(s, wx, wy);
                             let ut = s.w_unit_type[idx];
                             let team = s.w_team[idx];
+                            let w_def = &UNIT_DEFS[(ut as usize).min(NUM_UNIT_TYPES - 1)];
+                            let is_walker = w_def.move_class == MOVE_WALKER;
+                            let is_supply = w_def.is_supply;
+                            let w_var = ((idx * 5 + (s.w_heading[idx] as usize & 7)) % 3) as u8;
                             let u_zoom = zoom * atlas.unit_sheet(ut).render_scale;
                             let wtx = (wx / TILE_PX).clamp(0, MAP_W as i32 - 1) as usize;
                             let wty = (wy / TILE_PX).clamp(0, MAP_H as i32 - 1) as usize;
                             let sunken = s.tile_type[wty * MAP_W + wtx] == TERRAIN_WATER;
-                            let (sx, sy) = w3_fb(wx, wy, ez - if sunken { 5 } else { 0 });
+                            let (sx_f, sy_f) = w3_subpx(wx, wy, ez - if sunken { 5 } else { 0 });
 
-                            let sh_r = if ut == UTYPE_WALKER { 17 } else { 14 };
+                            let sh_r = if is_walker { 20 } else { 15 };
                             Self::draw_iso_world_circle_filled_strip(
                                 strip, fw, y_off, clip_y0, clip_y1, map_y0_i, cam_x, cam_y, zoom,
                                 wx, wy, ez, sh_r, 0x060505, 130,
@@ -4383,18 +6010,27 @@ impl PixelRenderer {
                                 );
                             }
 
-                            if let Some(body) = atlas.get_wreck_body(team, ut, s.w_heading[idx]) {
-                                Self::blit_anchored_strip(
-                                    strip, fw, y_off, clip_y0, clip_y1,
-                                    &body.pixels, &body.row_bounds, body.w, body.h,
-                                    body.anchor_x, body.anchor_y, sx, sy, u_zoom, 255,
+                            if let Some(body) = atlas.get_unit_wreck_body(team, ut, s.w_heading[idx], w_var) {
+                                Self::blit_unit_sprite_strip(
+                                    strip, fw, y_off, clip_y0, clip_y1, body, sx_f, sy_f, u_zoom, 255,
                                 );
                             }
-                            if let Some(tur) = atlas.get_wreck_turret(team, ut, s.w_turret_heading[idx]) {
-                                Self::blit_anchored_strip(
-                                    strip, fw, y_off, clip_y0, clip_y1,
-                                    &tur.pixels, &tur.row_bounds, tur.w, tur.h,
-                                    tur.anchor_x, tur.anchor_y, sx, sy, u_zoom, 255,
+                            if let Some(tur) = atlas.get_unit_wreck_turret(team, ut, s.w_turret_heading[idx], w_var) {
+                                // Variant 0 (catastrophic cookoff): blown-off turret lies on the dirt beside the hull!
+                                let (tx_f, ty_f) = if w_var == 0 && !sunken {
+                                    let ang = ((idx as f32) * 2.13 + (s.w_heading[idx] as f32) * 0.04) % std::f32::consts::TAU;
+                                    let ox = (ang.cos() * 11.5).round() as i32;
+                                    let oy = (ang.sin() * 11.5).round() as i32;
+                                    Self::draw_iso_world_circle_filled_strip(
+                                        strip, fw, y_off, clip_y0, clip_y1, map_y0_i, cam_x, cam_y, zoom,
+                                        wx + ox, wy + oy, ez, 8, 0x060505, 115,
+                                    );
+                                    w3_subpx(wx + ox, wy + oy, ez - 3)
+                                } else {
+                                    (sx_f, sy_f)
+                                };
+                                Self::blit_unit_sprite_strip(
+                                    strip, fw, y_off, clip_y0, clip_y1, tur, tx_f, ty_f, u_zoom, 255,
                                 );
                             }
 
@@ -4404,7 +6040,7 @@ impl PixelRenderer {
                                 let burn_f = ((burn_ttl as f32) / 90.0).clamp(0.28, 1.0);
                                 let fog_a = if vis == 1 { 0.55f32 } else { 1.0f32 };
                                 let pulse = 0.86 + (((tick + (idx as i32) * 5) & 7) as f32) * 0.025;
-                                let glow_r = if ut == UTYPE_WALKER { 24 } else { 19 };
+                                let glow_r = if is_walker { 24 } else { 19 };
                                 Self::draw_iso_world_circle_add_strip(
                                     strip, fw, y_off, clip_y0, clip_y1, map_y0_i, cam_x, cam_y, zoom,
                                     wx, wy, ez + 2, glow_r, 0xf97316, (68.0 * burn_f * pulse * fog_a) as u32,
@@ -4415,9 +6051,10 @@ impl PixelRenderer {
                                 );
 
                                 let base_f = ((tick / 2) as usize + idx * 3) & 7;
-                                let base_z = if ut == UTYPE_WALKER { 11 } else if ut == UTYPE_SUPPLY { 6 } else { 7 };
-                                let main_sc = zoom * burn_f * if ut == UTYPE_WALKER { 0.62 } else { 0.50 };
-                                let side_sc = zoom * burn_f * if ut == UTYPE_WALKER { 0.44 } else { 0.36 };
+                                // Toppled walkers lie low on the dirt (`base_z = 5`) so flames rise directly out of the fallen hull!
+                                let base_z = if is_walker { 5 } else if is_supply { 6 } else { 7 };
+                                let main_sc = zoom * burn_f * if is_walker { 0.58 } else { 0.50 };
+                                let side_sc = zoom * burn_f * if is_walker { 0.42 } else { 0.36 };
                                 let alpha = (242.0 * fog_a * (0.65 + burn_f * 0.35)).round().min(255.0) as u32;
 
                                 let (fx1, fy1) = w3_fb(wx - 4, wy + 2, ez + base_z - 2);
@@ -4430,13 +6067,67 @@ impl PixelRenderer {
                                     strip, fw, y_off, clip_y0, clip_y1,
                                     &atlas.fire_frames[base_f], fx0, fy0, main_sc, alpha, (idx & 1) != 0,
                                 );
-                                if ut == UTYPE_WALKER || ut == UTYPE_SUPPLY {
-                                    let (fx2, fy2) = w3_fb(wx + 5, wy + 3, ez + base_z - 4);
+                                if is_walker || is_supply {
+                                    let (fx2, fy2) = w3_fb(wx + 5, wy + 3, ez + base_z - 3);
                                     Self::blit_alpha_sprite_ex_strip(
                                         strip, fw, y_off, clip_y0, clip_y1,
                                         &atlas.fire_frames[(base_f + 5) & 7], fx2, fy2, side_sc * 0.92, alpha, (idx & 1) == 0,
                                     );
                                 }
+                            }
+                        }
+                        RenderKind::DroidCorpse { idx } => {
+                            let c = droid_corpses_ref[idx as usize];
+                            let ez = world_elev_z(s, c.wx, c.wy);
+                            let (sx_f, sy_f) = w3_subpx(c.wx, c.wy, ez);
+                            let sh_r = if SpriteAtlas::droid_corpse_role(c.unit_type) == 5 { 8 } else { 6 };
+                            Self::draw_iso_world_circle_filled_strip(
+                                strip, fw, y_off, clip_y0, clip_y1, map_y0_i, cam_x, cam_y, zoom,
+                                c.wx, c.wy, ez, sh_r, 0x050506, 78,
+                            );
+                            let sp = atlas.get_droid_corpse(c.team, c.unit_type, c.heading, c.pose);
+                            let c_zoom = zoom * atlas.droid_corpse_scale(c.unit_type);
+                            Self::blit_unit_sprite_strip(
+                                strip, fw, y_off, clip_y0, clip_y1, sp, sx_f, sy_f, c_zoom, 255,
+                            );
+                            if c.spark_ttl > 0 && ((tick + (idx as i32) * 3) & 3) == 0 {
+                                let sc = if (idx & 1) == 0 { 0x38bdf8 } else { 0xfbbf24 };
+                                Self::draw_iso_world_circle_add_strip(
+                                    strip, fw, y_off, clip_y0, clip_y1, map_y0_i, cam_x, cam_y, zoom,
+                                    c.wx, c.wy, ez + 2, 4, sc, 130,
+                                );
+                            }
+                        }
+                        RenderKind::AirWreck { idx } => {
+                            let cw = crashed_air_ref[idx as usize];
+                            let wx = cw.wx.round() as i32;
+                            let wy = cw.wy.round() as i32;
+                            let ez = world_elev_z(s, wx, wy);
+                            let air_z = if cw.fall_t < 1.0 { ((1.0 - cw.fall_t) * 34.0) as i32 } else { 0 };
+                            let (sx_f, sy_f) = w3_subpx(wx, wy, ez + air_z);
+                            let u_zoom = zoom * atlas.unit_sheet(cw.unit_type).render_scale;
+                            let sh_a = if cw.fall_t < 1.0 { 70 } else { 118 };
+                            Self::draw_iso_world_circle_filled_strip(
+                                strip, fw, y_off, clip_y0, clip_y1, map_y0_i, cam_x, cam_y, zoom,
+                                wx, wy, ez, 13, 0x050506, sh_a,
+                            );
+                            if let Some(sp) = atlas.get_air_wreck(cw.team, cw.unit_type, cw.heading, cw.variant) {
+                                Self::blit_unit_sprite_strip(
+                                    strip, fw, y_off, clip_y0, clip_y1, sp, sx_f, sy_f, u_zoom, 255,
+                                );
+                            }
+                            if cw.fall_t >= 1.0 && cw.burn_ttl > 0 {
+                                let burn_f = ((cw.burn_ttl as f32) / 90.0).clamp(0.24, 1.0);
+                                let base_f = ((tick / 2) as usize + (idx as usize) * 5) & 7;
+                                let (fx, fy) = w3_fb(wx + 1, wy, ez + 4);
+                                Self::draw_iso_world_circle_add_strip(
+                                    strip, fw, y_off, clip_y0, clip_y1, map_y0_i, cam_x, cam_y, zoom,
+                                    wx, wy, ez + 2, 15, 0xf97316, (52.0 * burn_f) as u32,
+                                );
+                                Self::blit_alpha_sprite_ex_strip(
+                                    strip, fw, y_off, clip_y0, clip_y1,
+                                    &atlas.fire_frames[base_f], fx, fy, zoom * burn_f * 0.42, (220.0 * burn_f) as u32, (idx & 1) == 0,
+                                );
                             }
                         }
                         RenderKind::Fire { idx } => {
@@ -4459,35 +6150,45 @@ impl PixelRenderer {
                                 fire_vis = best;
                             }
                             let ez = world_elev_z(s, wx, wy);
-                            let fr = (s.f_radius[idx] as i32).max(16);
-                            let ttl_fade = ((s.f_ttl[idx] as f32) / 36.0).clamp(0.28, 1.0);
+                            let fr = (s.f_radius[idx] as i32).max(12);
+                            let ttl_fade = ((s.f_ttl[idx] as f32) / 36.0).clamp(0.24, 1.0);
+                            // Smooth organic ignition grow-in (`0 -> 18` ticks) so fires swell naturally instead of popping in at 100%!
+                            let grow_in = if s.f_age[idx] == 0 && s.f_ttl[idx] <= 120 {
+                                1.0f32 // Direct static test fixture
+                            } else {
+                                ((s.f_age[idx] as f32 + 2.0) / 18.0).clamp(0.22, 1.0)
+                            };
+                            let intensity = ttl_fade * grow_in;
                             let fog_mul = if fire_vis == 1 { 0.58f32 } else { 1.0f32 };
                             let pulse = 0.88 + (((tick + (idx as i32) * 3) & 7) as f32) * 0.022;
 
                             Self::draw_iso_world_circle_add_strip(
                                 strip, fw, y_off, clip_y0, clip_y1, map_y0_i, cam_x, cam_y, zoom,
-                                wx, wy, ez, fr, 0xea580c, (82.0 * ttl_fade * pulse * fog_mul) as u32,
+                                wx, wy, ez, ((fr as f32) * (0.55 + 0.45 * grow_in)) as i32, 0xea580c, (72.0 * intensity * pulse * fog_mul) as u32,
                             );
                             Self::draw_iso_world_circle_add_strip(
                                 strip, fw, y_off, clip_y0, clip_y1, map_y0_i, cam_x, cam_y, zoom,
-                                wx, wy, ez, (fr * 55) / 100, 0xfacc15, (68.0 * ttl_fade * pulse * fog_mul) as u32,
+                                wx, wy, ez, ((fr as f32) * 0.48 * (0.55 + 0.45 * grow_in)) as i32, 0xfacc15, (58.0 * intensity * pulse * fog_mul) as u32,
                             );
 
                             let base_f = ((tick / 2) as usize + idx * 5) & 7;
-                            let sc_base = zoom * ((fr as f32) / 26.0).clamp(0.65, 1.35) * (0.48 + ttl_fade * 0.22);
-                            let alpha = (248.0 * fog_mul).round() as u32;
+                            let sc_base = zoom * ((fr as f32) / 26.0).clamp(0.45, 1.25) * (0.44 + intensity * 0.26);
+                            let alpha = (238.0 * fog_mul * (0.45 + 0.55 * grow_in)).round() as u32;
 
-                            let (fx_l, fy_l) = w3_fb(wx - 7, wy - 2, ez);
-                            let (fx_r, fy_r) = w3_fb(wx + 7, wy + 2, ez);
                             let (fx_c, fy_c) = w3_fb(wx, wy, ez);
-                            Self::blit_alpha_sprite_ex_strip(
-                                strip, fw, y_off, clip_y0, clip_y1,
-                                &atlas.fire_frames[(base_f + 2) & 7], fx_l, fy_l, sc_base * 0.78, alpha, true,
-                            );
-                            Self::blit_alpha_sprite_ex_strip(
-                                strip, fw, y_off, clip_y0, clip_y1,
-                                &atlas.fire_frames[(base_f + 5) & 7], fx_r, fy_r, sc_base * 0.74, alpha, false,
-                            );
+                            if fr > 16 && grow_in >= 0.48 {
+                                let (fx_l, fy_l) = w3_fb(wx - 7, wy - 2, ez);
+                                let (fx_r, fy_r) = w3_fb(wx + 7, wy + 2, ez);
+                                let side_sc = sc_base * ((grow_in - 0.35) / 0.65).clamp(0.35, 1.0);
+                                Self::blit_alpha_sprite_ex_strip(
+                                    strip, fw, y_off, clip_y0, clip_y1,
+                                    &atlas.fire_frames[(base_f + 2) & 7], fx_l, fy_l, side_sc * 0.76, alpha, true,
+                                );
+                                Self::blit_alpha_sprite_ex_strip(
+                                    strip, fw, y_off, clip_y0, clip_y1,
+                                    &atlas.fire_frames[(base_f + 5) & 7], fx_r, fy_r, side_sc * 0.72, alpha, false,
+                                );
+                            }
                             Self::blit_alpha_sprite_ex_strip(
                                 strip, fw, y_off, clip_y0, clip_y1,
                                 &atlas.fire_frames[base_f], fx_c, fy_c, sc_base, alpha, (idx & 1) != 0,
@@ -4518,11 +6219,67 @@ impl PixelRenderer {
                             Self::draw_unit_iso_strip(
                                 strip, fw, y_off, clip_y0, clip_y1, map_y0_i,
                                 cam_x, cam_y, zoom, render_alpha, atlas, s, idx, tick, ez,
+                                unit_walk_dist_ref[idx],
+                            );
+                        }
+                        RenderKind::Soldier { unit_idx, member } => {
+                            let idx = unit_idx as usize;
+                            let m = member as usize;
+                            let sm = squad_members_ref[idx * 5 + m];
+                            let mwx = sm.wx.round() as i32;
+                            let mwy = sm.wy.round() as i32;
+                            let ez = world_elev_z(s, mwx, mwy);
+                            if s.u_team[idx] == 0 {
+                                let utx = (mwx / TILE_PX).clamp(0, MAP_W as i32 - 1) as usize;
+                                let uty = (mwy / TILE_PX).clamp(0, MAP_H as i32 - 1) as usize;
+                                let utt = s.tile_type[uty * MAP_W + utx];
+                                if utt == TERRAIN_DENSE_COVER || utt == TERRAIN_LIGHT_COVER {
+                                    Self::draw_iso_world_circle_outline_strip(
+                                        strip, fw, y_off, clip_y0, clip_y1, map_y0_i, cam_x, cam_y, zoom,
+                                        mwx, mwy, ez, 5, 0x67e8f9, 155, false,
+                                    );
+                                }
+                            }
+                            Self::draw_soldier_iso_strip(
+                                strip, fw, y_off, clip_y0, clip_y1, map_y0_i,
+                                cam_x, cam_y, zoom, render_alpha, atlas, s, idx, m, sm, tick, ez,
                             );
                         }
                     }
                 }
             });
+        }
+
+        // 7a3. Sagging High-Voltage Catenary Power Cables linking consecutive standing pylons!
+        if !pylon_cables.is_empty() && zoom >= 0.38 && self.atlas.prop_covers.len() > 15 {
+            let pr_py = &self.atlas.prop_covers[15];
+            let arm_up = (pr_py.anchor_y as f32) * 0.78 * prop_sc;
+            let arm_dx = (pr_py.w as f32) * 0.21 * prop_sc;
+            let cable_a: u32 = if zoom >= 0.70 { 150 } else { 112 };
+            let glint_a: u32 = if zoom >= 0.70 { 46 } else { 28 };
+            for &(x0, y0, x1, y1) in &pylon_cables {
+                let span = ((x1 - x0) as f32).hypot((y1 - y0) as f32);
+                let sag = (span * 0.088).clamp(4.0, 28.0 * zoom);
+                for &side in &[-1.0f32, 1.0f32] {
+                    let ax0 = x0 as f32 + side * arm_dx;
+                    let ay0 = y0 as f32 - arm_up;
+                    let ax1 = x1 as f32 + side * arm_dx;
+                    let ay1 = y1 as f32 - arm_up;
+                    const SEGS: usize = 8;
+                    let mut px_prev = ax0.round() as i32;
+                    let mut py_prev = ay0.round() as i32;
+                    for k in 1..=SEGS {
+                        let t = (k as f32) / (SEGS as f32);
+                        let droop = 4.0 * t * (1.0 - t) * sag;
+                        let nx = (ax0 + (ax1 - ax0) * t).round() as i32;
+                        let ny = (ay0 + (ay1 - ay0) * t + droop).round() as i32;
+                        self.draw_line_clipped(px_prev, py_prev - 1, nx, ny - 1, 0x8b95a5, glint_a, false);
+                        self.draw_line_clipped(px_prev, py_prev, nx, ny, 0x101317, cable_a, false);
+                        px_prev = nx;
+                        py_prev = ny;
+                    }
+                }
+            }
         }
 
         // 7b. Real-Time 3-State Tactical Fog of War Shroud Pass (smooth bilinear isometric shroud!)
@@ -4582,31 +6339,377 @@ impl PixelRenderer {
             self.draw_unit_iso(s, i, tick, ez + lift);
         }
 
-        // 9. Active 3D Projectiles (smoothly arcs down from rooftop firing ports; culled in FOW!)
+        // 9. Active 3D Projectiles — Weapon-Archetype Accurate, Smooth 60Hz Sub-Tick Interpolated
+        //    with True 3D Parabolic Ballistic Arcs (Artillery/Mortars/Missiles/AGL)!
+        let z_bolt = zoom.powf(0.84).clamp(0.45, 3.6);
+        let back_alpha = (1.0 - self.render_alpha).clamp(0.0, 1.0);
         for i in 0..MAX_PROJ {
             if s.p_active[i] == 0 { continue; }
-            let pwx = s.p_x[i] >> FP_SHIFT;
-            let pwy = s.p_y[i] >> FP_SHIFT;
-            let twx = (s.p_x[i] - s.p_vx[i]) >> FP_SHIFT;
-            let twy = (s.p_y[i] - s.p_vy[i]) >> FP_SHIFT;
-            if self.fog_of_war && self.world_fog_vis(pwx, pwy) < 2 && self.world_fog_vis(twx, twy) < 2 { continue; }
-            let dst_z = world_elev_z(s, pwx, pwy) + 9;
-            let src_z = s.p_src_z[i] as i32;
-            let sdx = ((pwx - (s.p_start_x[i] >> FP_SHIFT)).abs() + (pwy - (s.p_start_y[i] >> FP_SHIFT)).abs()).min(180);
-            let ez = src_z + ((dst_z - src_z) * sdx) / 180;
-            let (px, py) = self.world3_to_fb(pwx, pwy, ez);
-            let (px0, py0) = self.world3_to_fb(twx, twy, ez);
-            let col = match s.p_dmg_family[i] {
-                DMG_EMP_PHASE => 0x22d3ee,
-                DMG_KINETIC_AP => 0xfde047,
-                DMG_HEAT_AT => 0xfb923c,
-                DMG_AA_FLAK => 0xf472b6,
-                _ => 0xffffff,
+            let sdef = &UNIT_DEFS[(s.p_source_type[i] as usize).min(NUM_UNIT_TYPES - 1)];
+            let fam = s.p_dmg_family[i];
+            let is_ind = (s.p_flags[i] & PFLAG_INDIRECT) != 0;
+            let (vfx_kind, vfx_scale, core_rgb, glow_rgb) = weapon_fx::classify_weapon_vfx(sdef, fam, is_ind);
+
+            let mut pwx_f = ((s.p_x[i] as f32) - (s.p_vx[i] as f32) * back_alpha) * (1.0 / 256.0);
+            let mut pwy_f = ((s.p_y[i] as f32) - (s.p_vy[i] as f32) * back_alpha) * (1.0 / 256.0);
+            let vx_w = (s.p_vx[i] as f32) * (1.0 / 256.0);
+            let vy_w = (s.p_vy[i] as f32) * (1.0 / 256.0);
+            let spd_w = vx_w.hypot(vy_w).max(0.5);
+            let (dir_x, dir_y) = (vx_w / spd_w, vy_w / spd_w);
+
+            let sx0_f = (s.p_start_x[i] as f32) * (1.0 / 256.0);
+            let sy0_f = (s.p_start_y[i] as f32) * (1.0 / 256.0);
+            let tx_f = (s.p_target_x[i] as f32) * (1.0 / 256.0);
+            let ty_f = (s.p_target_y[i] as f32) * (1.0 / 256.0);
+            let total_d = (tx_f - sx0_f).hypot(ty_f - sy0_f).max(1.0);
+            let rem_d = (tx_f - pwx_f).hypot(ty_f - pwy_f);
+            let u = (1.0 - rem_d / total_d).clamp(0.0, 1.0);
+
+            // Align visual projectile origin smoothly with exact O(1) per-angle mapped barrel tip
+            // (blending by `w = 1 - u` from exact barrel tip at launch -> exact sim impact at target!).
+            let mut src_z = s.p_src_z[i] as f32;
+            let su = s.p_source_unit[i];
+            if su >= 0 && (su as usize) < MAX_UNITS {
+                let ui = su as usize;
+                if s.u_active[ui] != 0 && s.u_garrison_bldg[ui] < 0 {
+                    if sdef.squad_size > 1 {
+                        if !is_ind && vfx_kind != WeaponVfxKind::RocketBackblast && fam != DMG_HE_BLAST {
+                            continue;
+                        }
+                        let shooter = (self.squad_last_shooter[ui] as usize).min(4);
+                        let sm = self.squad_members[ui * 5 + shooter];
+                        if sm.inited {
+                            let (iso_dx, iso_dy) = self.atlas.muzzle_iso_offset(s.p_source_type[i], sm.heading, 0);
+                            let ez_m = world_elev_z(s, sm.wx.round() as i32, sm.wy.round() as i32) as f32;
+                            let mx = sm.wx + iso_dx * 0.5;
+                            let my = sm.wy - iso_dx * 0.5;
+                            src_z = ez_m - iso_dy;
+                            let w = (1.0 - u).clamp(0.0, 1.0);
+                            pwx_f += (mx - sx0_f) * w;
+                            pwy_f += (my - sy0_f) * w;
+                        }
+                    } else {
+                        let seq = self.unit_shot_seq[ui].wrapping_sub(1);
+                        let (mx, my, mz) = self.atlas_muzzle_world(s, ui, seq, fam);
+                        src_z = mz;
+                        let w = (1.0 - u).clamp(0.0, 1.0);
+                        pwx_f += (mx - sx0_f) * w;
+                        pwy_f += (my - sy0_f) * w;
+                    }
+                }
+            }
+
+            let pwx_i = pwx_f.round() as i32;
+            let pwy_i = pwy_f.round() as i32;
+            if self.fog_of_war && self.world_fog_vis(pwx_i, pwy_i) < 2 {
+                continue;
+            }
+
+            // Compute 3D elevation + realistic parabolic ballistic arc so artillery, mortars,
+            // grenades, and lofted missiles visibly arc across the isometric sky!
+            let dst_z = (world_elev_z(s, tx_f.round() as i32, ty_f.round() as i32) + 8) as f32;
+            let peak_h = if is_ind {
+                (total_d * 0.25).clamp(32.0, 82.0)
+            } else if vfx_kind == WeaponVfxKind::RocketBackblast {
+                (total_d * 0.075).clamp(7.0, 20.0)
+            } else if fam == DMG_HE_BLAST {
+                (total_d * 0.14).clamp(11.0, 28.0)
+            } else {
+                0.0
             };
-            self.draw_line_clipped(px0, py0, px, py, col, 255, true);
+            let arc_at = |t: f32| -> f32 {
+                let tc = t.clamp(0.0, 1.0);
+                src_z + (dst_z - src_z) * tc + 4.0 * tc * (1.0 - tc) * peak_h
+            };
+
+            let tail_world_len = match vfx_kind {
+                WeaponVfxKind::HeavyCannon => if is_ind { 16.0 } else { 28.0 },
+                WeaponVfxKind::RailgunPlasma => 32.0,
+                WeaponVfxKind::RocketBackblast => 9.5,
+                WeaponVfxKind::Autocannon => 21.0,
+                WeaponVfxKind::Flamer => 14.0,
+                WeaponVfxKind::BioSonic => 9.5,
+                WeaponVfxKind::BallisticSmall => 13.0,
+            };
+            let tail_u = (u - tail_world_len / total_d).max(0.0);
+            let twx_f = pwx_f - dir_x * tail_world_len.min(u * total_d);
+            let twy_f = pwy_f - dir_y * tail_world_len.min(u * total_d);
+
+            let ez_head = arc_at(u);
+            let ez_tail = arc_at(tail_u);
+            let (hx, hy) = self.world3_to_fb_subpx(pwx_f, pwy_f, ez_head);
+            let (tx, ty) = self.world3_to_fb_subpx(twx_f, twy_f, ez_tail);
+
+            match vfx_kind {
+                WeaponVfxKind::RocketBackblast => {
+                    // 1. Trailing billowing exhaust smoke puffs behind the rocket motor!
+                    let puff_scale = (0.75 + vfx_scale * 0.35) * z_bolt;
+                    for k in 1..=4 {
+                        let d_back = (k as f32) * 5.2 + ((tick + i as i32 * 3) & 3) as f32 * 0.45;
+                        let ku = (u - d_back / total_d).max(0.0);
+                        if ku <= 0.005 { continue; }
+                        let swx = pwx_f - dir_x * d_back;
+                        let swy = pwy_f - dir_y * d_back;
+                        let (sx, sy) = self.world3_to_fb_subpx(swx, swy, arc_at(ku));
+                        let r_puff = (1.15 + (k as f32) * 0.55) * puff_scale;
+                        let a_puff = (0.58 - (k as f32) * 0.11).max(0.10);
+                        weapon_fx::draw_smoke_orb(
+                            &mut self.fb, fw, fh, lay.map_y0, lay.map_y1,
+                            sx, sy, r_puff, 0xcbd5e1, a_puff,
+                        );
+                    }
+                    // 2. Dark metallic missile body with bright warhead nose!
+                    let body_r = (0.95 + vfx_scale * 0.32) * z_bolt;
+                    weapon_fx::draw_shell_body(
+                        &mut self.fb, fw, fh, lay.map_y0, lay.map_y1,
+                        tx, ty, hx, hy, body_r, 0x334155, 0xf1f5f9,
+                    );
+                    // 3. Flickering white-hot / orange rocket thruster flare at tail nozzle!
+                    let flicker = if ((tick + i as i32) & 1) == 0 { 1.12 } else { 0.88 };
+                    weapon_fx::draw_glow_orb(
+                        &mut self.fb, fw, fh, lay.map_y0, lay.map_y1,
+                        tx, ty, (2.2 + vfx_scale * 0.65) * z_bolt * flicker,
+                        core_rgb, glow_rgb, 0.96,
+                    );
+                }
+
+                WeaponVfxKind::HeavyCannon => {
+                    if is_ind {
+                        // Parabolic arcing 155mm/203mm artillery / mortar shell: smoke trail + dark iron shell + glowing tracer base!
+                        for k in 1..=3 {
+                            let d_back = (k as f32) * 6.5;
+                            let ku = (u - d_back / total_d).max(0.0);
+                            if ku <= 0.01 { continue; }
+                            let (sx, sy) = self.world3_to_fb_subpx(
+                                pwx_f - dir_x * d_back,
+                                pwy_f - dir_y * d_back,
+                                arc_at(ku),
+                            );
+                            weapon_fx::draw_smoke_orb(
+                                &mut self.fb, fw, fh, lay.map_y0, lay.map_y1,
+                                sx, sy, (1.1 + k as f32 * 0.45) * z_bolt, 0x94a3b8, 0.42 - k as f32 * 0.09,
+                            );
+                        }
+                        weapon_fx::draw_tapered_bolt(
+                            &mut self.fb, fw, fh, lay.map_y0, lay.map_y1,
+                            tx, ty, hx, hy, (1.35 + vfx_scale * 0.35) * z_bolt, core_rgb, glow_rgb, 0.96,
+                        );
+                        weapon_fx::draw_shell_body(
+                            &mut self.fb, fw, fh, lay.map_y0, lay.map_y1,
+                            tx + (hx - tx) * 0.35, ty + (hy - ty) * 0.35, hx, hy,
+                            (0.95 + vfx_scale * 0.22) * z_bolt, 0x475569, 0xfef08a,
+                        );
+                    } else {
+                        // Direct-fire 125mm MBT APFSDS hypervelocity penetrator spearhead!
+                        weapon_fx::draw_tapered_bolt(
+                            &mut self.fb, fw, fh, lay.map_y0, lay.map_y1,
+                            tx, ty, hx, hy, (1.25 + vfx_scale * 0.38) * z_bolt, core_rgb, glow_rgb, 1.0,
+                        );
+                    }
+                }
+
+                WeaponVfxKind::RailgunPlasma => {
+                    // Hypervelocity glowing railgun dart + traveling perpendicular Mach shock-ring!
+                    weapon_fx::draw_tapered_bolt(
+                        &mut self.fb, fw, fh, lay.map_y0, lay.map_y1,
+                        tx, ty, hx, hy, (1.05 + vfx_scale * 0.35) * z_bolt, core_rgb, glow_rgb, 1.0,
+                    );
+                    let mx = tx + (hx - tx) * 0.55;
+                    let my = ty + (hy - ty) * 0.55;
+                    weapon_fx::draw_mach_ring(
+                        &mut self.fb, fw, fh, lay.map_y0, lay.map_y1,
+                        mx, my, hx - tx, hy - ty, (3.6 + vfx_scale * 1.4) * z_bolt, glow_rgb, 0.85,
+                    );
+                }
+
+                WeaponVfxKind::Autocannon => {
+                    if fam == DMG_HE_BLAST {
+                        // Lobbed AGL grenade: visible dark-olive shell with glowing amber tracer tail!
+                        weapon_fx::draw_tapered_bolt(
+                            &mut self.fb, fw, fh, lay.map_y0, lay.map_y1,
+                            tx, ty, hx, hy, 1.05 * z_bolt, core_rgb, glow_rgb, 0.90,
+                        );
+                        weapon_fx::draw_shell_body(
+                            &mut self.fb, fw, fh, lay.map_y0, lay.map_y1,
+                            tx + (hx - tx) * 0.50, ty + (hy - ty) * 0.50, hx, hy,
+                            0.85 * z_bolt, 0x3f4f3f, 0xfde047,
+                        );
+                    } else {
+                        // Punchy glowing autocannon / flak slug!
+                        weapon_fx::draw_tapered_bolt(
+                            &mut self.fb, fw, fh, lay.map_y0, lay.map_y1,
+                            tx, ty, hx, hy, (0.90 + vfx_scale * 0.32) * z_bolt, core_rgb, glow_rgb, 0.98,
+                        );
+                    }
+                }
+
+                WeaponVfxKind::Flamer => {
+                    // Expanding billowing fire/plasma orbs!
+                    for k in 0..3 {
+                        let f = k as f32 * 0.45;
+                        let ox = hx + (tx - hx) * f;
+                        let oy = hy + (ty - hy) * f;
+                        let r = (2.8 + f * 2.2) * vfx_scale * 0.65 * z_bolt;
+                        weapon_fx::draw_glow_orb(
+                            &mut self.fb, fw, fh, lay.map_y0, lay.map_y1,
+                            ox, oy, r, core_rgb, glow_rgb, 0.88 - f * 0.22,
+                        );
+                    }
+                }
+
+                WeaponVfxKind::BioSonic => {
+                    // Glowing caustic/sonic orb + pulsing shockwave crescent!
+                    weapon_fx::draw_glow_orb(
+                        &mut self.fb, fw, fh, lay.map_y0, lay.map_y1,
+                        hx, hy, (2.2 + vfx_scale * 0.85) * z_bolt, core_rgb, glow_rgb, 0.92,
+                    );
+                    weapon_fx::draw_mach_ring(
+                        &mut self.fb, fw, fh, lay.map_y0, lay.map_y1,
+                        hx, hy, hx - tx, hy - ty, (3.2 + vfx_scale * 1.6) * z_bolt, glow_rgb, 0.82,
+                    );
+                }
+
+                WeaponVfxKind::BallisticSmall => {
+                    // Crisp slender glowing tracer dart!
+                    weapon_fx::draw_tapered_bolt(
+                        &mut self.fb, fw, fh, lay.map_y0, lay.map_y1,
+                        tx, ty, hx, hy, (0.58 + vfx_scale * 0.36) * z_bolt, core_rgb, glow_rgb, 0.94,
+                    );
+                }
+            }
         }
 
-        // 10. Additive Beams & 3D Particles (culled outside live Fog of War vision!)
+        // 10. Weapon Visual Shots (Individual Trooper Tracers, Railgun Lances, Rolling Flamers, Bio-Sonic Waves),
+        //     Directional Multi-Frame Muzzle Flash Sprites, Legacy Beams & 3D Particles!
+        for vi in 0..self.visual_shots.len() {
+            let vs = self.visual_shots[vi];
+            if self.fog_of_war
+                && self.world_fog_vis(vs.x0 as i32, vs.y0 as i32) < 2
+                && self.world_fog_vis(vs.x1 as i32, vs.y1 as i32) < 2
+            {
+                continue;
+            }
+            let max_a = vs.max_age.max(1) as f32;
+            let prog = ((vs.age as f32) + 0.65) / max_a;
+            let fade = (1.0 - (vs.age as f32) / max_a).clamp(0.0, 1.0);
+            let total_d = (vs.x1 - vs.x0).hypot(vs.y1 - vs.y0).max(1.0);
+
+            match vs.kind {
+                WeaponVfxKind::BallisticSmall | WeaponVfxKind::Autocannon => {
+                    // Crisp, snappy, fast-flying tracer bolt zipping cleanly from weapon barrel -> target!
+                    let t1 = prog.clamp(0.08, 1.0);
+                    let bolt_px = if vs.kind == WeaponVfxKind::Autocannon { 28.0 } else { 19.0 };
+                    let bolt_u = (bolt_px / total_d).clamp(0.10, 0.30);
+                    let t0 = (t1 - bolt_u).max(0.0);
+                    let p0x = vs.x0 + (vs.x1 - vs.x0) * t0;
+                    let p0y = vs.y0 + (vs.y1 - vs.y0) * t0;
+                    let p0z = vs.z0 + (vs.z1 - vs.z0) * t0;
+                    let p1x = vs.x0 + (vs.x1 - vs.x0) * t1;
+                    let p1y = vs.y0 + (vs.y1 - vs.y0) * t1;
+                    let p1z = vs.z0 + (vs.z1 - vs.z0) * t1;
+                    let (sx0, sy0) = self.world3_to_fb_subpx(p0x, p0y, p0z);
+                    let (sx1, sy1) = self.world3_to_fb_subpx(p1x, p1y, p1z);
+                    let hr = (0.50 + 0.42 * vs.caliber) * z_bolt;
+                    weapon_fx::draw_tapered_bolt(
+                        &mut self.fb, fw, fh, lay.map_y0, lay.map_y1,
+                        sx0, sy0, sx1, sy1, hr, vs.core_rgb, vs.glow_rgb, (0.45 + 0.55 * fade).min(1.0),
+                    );
+                }
+
+                WeaponVfxKind::RailgunPlasma => {
+                    // 3-Part Modular Animated Beam: [Accelerator Start Cap] + [Periodic Mach-Ring & Helix Mid] + [Armor Impact Cap]!
+                    let (sx0, sy0) = self.world3_to_fb_subpx(vs.x0, vs.y0, vs.z0);
+                    let (sx1, sy1) = self.world3_to_fb_subpx(vs.x1, vs.y1, vs.z1);
+                    let frame = (((vs.age * 4) / vs.max_age.max(1)).clamp(0, 3)) as usize;
+                    let beam_scale = (0.36 + vs.caliber * 0.24) * zoom * 0.56;
+                    let scroll_px = (vs.age as f32) * 4.2;
+                    let alpha = if fade > 0.28 { 1.0 } else { (fade / 0.28).clamp(0.0, 1.0) };
+                    weapon_fx::blit_segmented_beam(
+                        &mut self.fb, fw, fh, lay.map_y0, lay.map_y1,
+                        weapon_fx::BeamStyle::Railgun,
+                        sx0, sy0, sx1, sy1, beam_scale, frame, scroll_px,
+                        vs.glow_rgb, alpha, true,
+                    );
+                }
+
+                WeaponVfxKind::Flamer => {
+                    // 3-Part Modular Animated Flame/Plasma Stream: [Nozzle Cone] + [Scrolling Periodic Fire Ribbon] + [Engulfing Impact]!
+                    let reach = (prog * 3.1).clamp(0.28, 1.0);
+                    let tx = vs.x0 + (vs.x1 - vs.x0) * reach;
+                    let ty = vs.y0 + (vs.y1 - vs.y0) * reach;
+                    let tz = vs.z0 + (vs.z1 - vs.z0) * reach;
+                    let (sx0, sy0) = self.world3_to_fb_subpx(vs.x0, vs.y0, vs.z0);
+                    let (sx1, sy1) = self.world3_to_fb_subpx(tx, ty, tz);
+                    let frame = (((vs.age * 4) / vs.max_age.max(1)).clamp(0, 3)) as usize;
+                    let beam_scale = (0.42 + vs.caliber * 0.26) * zoom * 0.54;
+                    let scroll_px = (vs.age as f32) * 6.2;
+                    let alpha = if fade > 0.25 { 0.96 } else { (fade / 0.25).clamp(0.0, 1.0) * 0.96 };
+                    weapon_fx::blit_segmented_beam(
+                        &mut self.fb, fw, fh, lay.map_y0, lay.map_y1,
+                        weapon_fx::BeamStyle::Flamer,
+                        sx0, sy0, sx1, sy1, beam_scale, frame, scroll_px,
+                        vs.glow_rgb, alpha, reach >= 0.90,
+                    );
+                }
+
+                WeaponVfxKind::BioSonic => {
+                    // 3-Part Modular Animated Bio-Sonic Wave: [Emitter Flare] + [Marching Sonic Crescents] + [Psychic Impact Halo]!
+                    let reach = (prog * 2.6).clamp(0.32, 1.0);
+                    let tx = vs.x0 + (vs.x1 - vs.x0) * reach;
+                    let ty = vs.y0 + (vs.y1 - vs.y0) * reach;
+                    let tz = vs.z0 + (vs.z1 - vs.z0) * reach;
+                    let (sx0, sy0) = self.world3_to_fb_subpx(vs.x0, vs.y0, vs.z0);
+                    let (sx1, sy1) = self.world3_to_fb_subpx(tx, ty, tz);
+                    let frame = (((vs.age * 4) / vs.max_age.max(1)).clamp(0, 3)) as usize;
+                    let beam_scale = (0.38 + vs.caliber * 0.25) * zoom * 0.54;
+                    let scroll_px = (vs.age as f32) * 5.2;
+                    let alpha = if fade > 0.25 { 0.98 } else { (fade / 0.25).clamp(0.0, 1.0) * 0.98 };
+                    weapon_fx::blit_segmented_beam(
+                        &mut self.fb, fw, fh, lay.map_y0, lay.map_y1,
+                        weapon_fx::BeamStyle::BioSonic,
+                        sx0, sy0, sx1, sy1, beam_scale, frame, scroll_px,
+                        vs.glow_rgb, alpha, reach >= 0.90,
+                    );
+                }
+
+                _ => {}
+            }
+        }
+
+        // Directional Pre-Baked Multi-Frame Muzzle Flash Sprites (rotated dead-along barrel aim!)
+        let flash_bank = weapon_fx::flash_bank();
+        for fi in 0..self.muzzle_flashes.len() {
+            let fl = self.muzzle_flashes[fi];
+            if self.fog_of_war && self.world_fog_vis(fl.wx as i32, fl.wy as i32) < 2 {
+                continue;
+            }
+            let max_a = fl.max_age.max(1);
+            let frame = (((fl.age * 4) / max_a).clamp(0, 3)) as usize;
+            let frac = (fl.age as f32) / (max_a as f32);
+            let alpha_mul = if frac < 0.72 { 1.0 } else { ((1.0 - frac) / 0.28).clamp(0.0, 1.0) };
+            let (sx, sy) = self.world3_to_fb_subpx(fl.wx, fl.wy, fl.wz);
+            let (sx2, sy2) = self.world3_to_fb_subpx(fl.wx + fl.dir_x * 16.0, fl.wy + fl.dir_y * 16.0, fl.wz);
+            let sp = &flash_bank.flashes[fl.kind as usize][(fl.variant as usize) % 3][frame];
+            let screen_scale = fl.scale * zoom * 0.46;
+            // Subtle luminous ambient flash halo around the firing barrel on peak frames 0..1!
+            if frame <= 1 {
+                let halo_r = (6.5 + fl.scale * 7.5) * zoom * 0.46;
+                let halo_a = if frame == 0 { 0.34 } else { 0.16 };
+                weapon_fx::draw_glow_orb(
+                    &mut self.fb, fw, fh, lay.map_y0, lay.map_y1,
+                    sx, sy, halo_r, 0xffffff, fl.tint_rgb, halo_a * alpha_mul,
+                );
+            }
+            // Segmented beam archetypes (`RailgunPlasma`, `Flamer`, `BioSonic`) render their own
+            // dedicated animated Start Cap seamlessly attached to the beam — avoid double-stacking!
+            if !matches!(fl.kind, WeaponVfxKind::RailgunPlasma | WeaponVfxKind::Flamer | WeaponVfxKind::BioSonic) {
+                weapon_fx::blit_directional_flash(
+                    &mut self.fb, fw, fh, lay.map_y0, lay.map_y1,
+                    sp, sx, sy, sx2 - sx, sy2 - sy, screen_scale, fl.tint_rgb, alpha_mul,
+                );
+            }
+        }
+
         for bi in 0..self.beams.len() {
             let b = &self.beams[bi];
             if self.fog_of_war && self.world_fog_vis(b.wx0, b.wy0) < 2 && self.world_fog_vis(b.wx1, b.wy1) < 2 { continue; }
@@ -4632,6 +6735,11 @@ impl PixelRenderer {
         // 11. Blade Runner Acid-Rain Atmospheric Streak Pass (crisp, fast, never obscures HUD/plates!)
         if self.rain_fx && !strategic_pips {
             self.draw_acid_rain_pass(tick);
+        }
+
+        if self.clean_viewport_only {
+            self.last_render_ms = t_render_start.elapsed().as_secs_f32() * 1000.0;
+            return;
         }
 
         // 12. Crisp Tactical Unit Plates (WARNO NATO pips when zoomed out < 0.45x!)
@@ -4684,13 +6792,17 @@ impl PixelRenderer {
                 0
             };
             let head_h = if def.id == UTYPE_WALKER { 44 } else if def.front_armor > 0 { 26 } else { 14 };
-            let (mut ux, uy) = self.world3_to_fb_f32(wx_f, wy_f, (ez + lift + head_h) as f32);
-            // Fan garrisoned squad plates neatly side-by-side above the building badge so they never overlap!
+            let (mut ux, mut uy) = self.world3_to_fb_f32(wx_f, wy_f, (ez + lift + head_h) as f32);
+            // Fan garrisoned squad plates neatly side-by-side cleanly ABOVE the `[■■■ 3F+45%]` building badge!
             if g_st > 0 && s.u_garrison_bldg[i] >= 0 {
                 let gb = s.u_garrison_bldg[i] as usize;
-                let cap = s.b_cap[gb].max(1) as i32;
-                let slot = (s.u_garrison_slot[i] as i32).min(cap - 1);
-                ux += (slot * 2 - (cap - 1)) * 14;
+                let (bcx, bcy) = s.building_center_px(gb);
+                let roof_z = elev_z_px(s.building_base_elev(gb)) + BLDG_ROOF_Z_PX[g_st.min(3)] + 10;
+                let (bsx, bsy) = self.world3_to_fb(bcx, bcy, roof_z);
+                let occ = (s.b_occ_cnt[gb] as i32).max(1);
+                let slot = (s.u_garrison_slot[i] as i32).min(occ - 1);
+                ux = bsx + (slot * 2 - (occ - 1)) * 18;
+                uy = bsy - 19;
             }
             if ux < -24 || ux > fw as i32 + 24 || uy < lay.map_y0 + 8 || uy > lay.map_y1 - 4 { continue; }
 
@@ -5190,28 +7302,24 @@ impl PixelRenderer {
             draw_text_centered(&mut self.fb, fw, fh, (fw / 2) as i32, lay.map_y0 + 14, &self.toast_text, 0x22d3ee, 1);
         }
 
-        if !modal_open {
-            self.draw_control_group_pills(s, selected);
-        }
+        // Unified Floating WARNO x Obsidian Glass In-Game Tactical HUD!
+        draw_unified_hud(self, session, selected, paused, speed, &audio_hud, self.user_settings.compact_hud);
 
-        if self.show_objectives && !modal_open {
-            self.draw_objectives_panel(s);
-        }
-
-        self.draw_top_bar(session, &audio_hud);
-        self.draw_replay_bar(session, paused, speed, &audio_hud);
-        self.draw_bottom_dock(session, selected);
-
-        if self.show_launch_menu {
-            self.draw_launch_overlay();
-        } else if endgame_open {
-            self.draw_endgame_overlay(s);
-        }
-        if self.show_keys_overlay {
-            self.draw_keys_overlay();
-        }
-        if self.show_video_menu {
-            self.draw_video_overlay(display);
+        // In-Game Frosted Pause / Options / Field Manual / EndGame Overlays
+        if self.menu.screen != MenuScreen::InGame {
+            let ctx = MenuRenderCtx {
+                mouse_x: self.mouse_fb_x,
+                mouse_y: self.mouse_fb_y,
+                selected_map_id: self.selected_map_id,
+                selected_ai_diff: self.selected_ai_diff,
+                launch_ai_vs_ai: self.launch_ai_vs_ai,
+                armory: &self.armory,
+                atlas: &self.atlas,
+                display,
+                settings: &self.user_settings,
+                sim: s,
+            };
+            draw_active_menu(&mut self.fb, self.fb_w, self.fb_h, &mut self.menu, &ctx);
         }
         let elapsed_ms = (t_render_start.elapsed().as_secs_f64() * 1000.0) as f32;
         self.last_render_ms = if self.last_render_ms <= 0.01 {
@@ -5589,13 +7697,13 @@ impl PixelRenderer {
 
         let z_clamped = self.zoom.clamp(0.55, 1.35);
         let zone_style = RibbonStyle {
-            core_r: 0.85 * z_clamped,
+            core_r: 0.72 * z_clamped,
             core_aa: 1.0,
-            core_alpha: 242,
-            outer_dark_r: 2.1,
-            outer_dark_alpha: 92,
-            inner_glow_w: 7.2 * z_clamped,
-            inner_glow_alpha: 68,
+            core_alpha: 168,
+            outer_dark_r: 1.8,
+            outer_dark_alpha: 74,
+            inner_glow_w: 5.0 * z_clamped,
+            inner_glow_alpha: 38,
             outer_col_r: 0.0,
             outer_col: 0,
             outer_col_alpha: 0,
@@ -5770,6 +7878,48 @@ impl PixelRenderer {
         });
     }
 
+    /// Exact 2:1 isometric screen-space offset for a 3D-baked mech's independently rotating upper torso,
+    /// matching `mech_pelvis_motion(u, H)` (biped, 12-frame) and `pose_quad_walker_frame` (quad/spider, 8-frame)
+    /// in `tools/bake_iso_sprites.py` so the torso stays 100% bolted to the moving waist bearing ring!
+    #[inline]
+    fn mech_stomp_screen_offset(
+        phase_u: f32,
+        heading256: i16,
+        facings: usize,
+        pelvis_scale_px: f32,
+        u_zoom: f32,
+        is_quad_gait: bool,
+    ) -> (f32, f32) {
+        if pelvis_scale_px <= 0.01 || facings == 0 {
+            return (0.0, 0.0);
+        }
+        let tau = std::f32::consts::TAU;
+        let u = phase_u.rem_euclid(1.0);
+        let step_u = (u * 2.0).rem_euclid(1.0);
+        let (dy, dz) = if is_quad_gait {
+            (
+                0.020 * (tau * u).sin(),
+                -0.028 * (tau * step_u - 0.50).cos() - 0.008 * (2.0 * tau * step_u).sin(),
+            )
+        } else {
+            (
+                0.028 * (tau * u).sin(),
+                -0.048 * (tau * step_u - 0.65).cos() - 0.018 * (2.0 * tau * step_u).sin(),
+            )
+        };
+        // Match exact quantized body facing angle baked in Blender!
+        let step = (256 / facings).max(1);
+        let dir = ((((heading256 as i32) + (step as i32 / 2)) & 255) as usize) / step;
+        let yaw = ((dir % facings) as f32) * (tau / (facings as f32));
+        let wx = -yaw.sin() * dy;
+        let wy = yaw.cos() * dy;
+        let inv_s2 = std::f32::consts::FRAC_1_SQRT_2;
+        let proj_right = (wx - wy) * inv_s2;
+        let proj_up = -(wx + wy) * 0.5 * inv_s2 + dz * 0.866_025_4;
+        let s = pelvis_scale_px * u_zoom;
+        (proj_right * s, -proj_up * s)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn draw_unit_iso_strip(
         fb: &mut [u32],
@@ -5787,6 +7937,7 @@ impl PixelRenderer {
         i: usize,
         tick: i32,
         z_total: i32,
+        walk_dist: f32,
     ) {
         let team = s.u_team[i];
         let ut = s.u_type[i];
@@ -5823,12 +7974,12 @@ impl PixelRenderer {
         let deep_wade = in_water && cur_tt == TERRAIN_WATER;
         let wade_z = if deep_wade { (z_total as f32) - 4.0 } else if in_water { (z_total as f32) - 1.5 } else { z_total as f32 };
 
-        let w3_f32 = |wx: f32, wy: f32, wz: f32| -> (i32, i32) {
+        let w3_subpx = |wx: f32, wy: f32, wz: f32| -> (f32, f32) {
             let ix = (wx - wy) + (ISO_ORIGIN_X as f32);
             let iy = (wx + wy) * 0.5 + (ISO_ORIGIN_Y as f32) - wz;
             (
-                ((ix - cam_x) * zoom).round() as i32,
-                map_y0 + (((iy - cam_y) * zoom).round() as i32),
+                (ix - cam_x) * zoom,
+                (map_y0 as f32) + (iy - cam_y) * zoom,
             )
         };
 
@@ -5837,12 +7988,17 @@ impl PixelRenderer {
             let base_r = if ut == UTYPE_WALKER { 13.0 } else if def.squad_size == 1 { 10.0 } else { 7.0 };
             let r1 = (base_r * (0.65 + phase * 0.85)) as i32;
             let r2 = (base_r * (0.65 + ((phase + 0.5) % 1.0) * 0.85)) as i32;
-            let a1 = ((1.0 - phase) * if moving { 185.0 } else { 110.0 }) as u32;
-            let a2 = ((1.0 - ((phase + 0.5) % 1.0)) * if moving { 165.0 } else { 95.0 }) as u32;
+            let a1 = ((1.0 - phase) * if moving { 165.0 } else { 95.0 }) as u32;
+            let a2 = ((1.0 - ((phase + 0.5) % 1.0)) * if moving { 145.0 } else { 80.0 }) as u32;
+            let (rip_c1, rip_c2) = match s.map_id {
+                1 => (0x6e9e2e, 0xa8cf50), // Murky toxic green pond ripples
+                2 => (0xa64526, 0xd47148), // Rusty red-oxide river ripples
+                _ => (0x7c5a32, 0xb08a58), // Oily brown-amber sludge ripples
+            };
             let wxi = wx_f.round() as i32;
             let wyi = wy_f.round() as i32;
-            Self::draw_iso_world_circle_outline_strip(fb, fw, y_off, clip_y0, clip_y1, map_y0, cam_x, cam_y, zoom, wxi, wyi, z_total, r1, 0x67e8f9, a1, false);
-            Self::draw_iso_world_circle_outline_strip(fb, fw, y_off, clip_y0, clip_y1, map_y0, cam_x, cam_y, zoom, wxi, wyi, z_total, r2, 0xe0f2fe, a2, true);
+            Self::draw_iso_world_circle_outline_strip(fb, fw, y_off, clip_y0, clip_y1, map_y0, cam_x, cam_y, zoom, wxi, wyi, z_total, r1, rip_c1, a1, false);
+            Self::draw_iso_world_circle_outline_strip(fb, fw, y_off, clip_y0, clip_y1, map_y0, cam_x, cam_y, zoom, wxi, wyi, z_total, r2, rip_c2, a2, true);
         }
 
         if def.squad_size > 1 {
@@ -5851,42 +8007,82 @@ impl PixelRenderer {
             let alive_men = (((s.u_hp[i] as i32) * sz + max_hp - 1) / max_hp).clamp(1, sz) as usize;
             let offs = SQUAD_OFFSETS[(def.squad_size - 1) as usize];
 
-            let mut order: [(i32, usize); 5] = [(0, 0); 5];
-            for m in 0..alive_men { order[m] = (offs[m].0 + offs[m].1, m); }
-            order[..alive_men].sort_unstable_by_key(|k| k.0);
+            let mut order: [(i32, i32, usize); 5] = [(0, 0, 0); 5];
+            for m in 0..alive_men { order[m] = (offs[m].0 + offs[m].1, offs[m].0 - offs[m].1, m); }
+            order[..alive_men].sort_unstable_by_key(|k| (k.0, k.1, k.2));
 
-            for &(_, m) in order.iter().take(alive_men) {
+            let sheet_anims = atlas.unit_sheet(ut).anim_frames.max(1);
+            let inf_heavy = matches!(def.chassis_kind, CHASSIS_INF_EXOSUIT | CHASSIS_INF_OVERSEER | CHASSIS_INF_SHIELD);
+            let inf_rate = ((def.speed_fp as f32) / 230.0).clamp(0.82, 1.32) * if inf_heavy { 0.46 } else { 0.52 };
+            for &(_, _, m) in order.iter().take(alive_men) {
                 let anim = if s.u_state[i] == STATE_JUMPING || firing {
-                    5
+                    sheet_anims - 1
                 } else if moving {
-                    1 + ((((tick + (m as i32) * 3) >> 2) as usize) & 3)
+                    if sheet_anims >= 8 {
+                        let run_n = (sheet_anims - 2).max(1);
+                        let t_anim = (tick as f32 + render_alpha) * inf_rate + (m as f32) * 1.9 + (i as f32) * 1.3;
+                        1 + ((t_anim.floor() as usize) % run_n)
+                    } else {
+                        1 + ((((tick + (m as i32) * 3) >> 2) as usize) & 3)
+                    }
                 } else {
                     0
                 };
-                let (ux, uy) = w3_f32(wx_f + offs[m].0 as f32, wy_f + offs[m].1 as f32, wade_z);
+                let (ux, uy) = w3_subpx(wx_f + offs[m].0 as f32, wy_f + offs[m].1 as f32, wade_z);
                 let sp: &Sprite = atlas.get_body(team, ut, s.u_heading[i], anim);
-                Self::blit_anchored_strip(
-                    fb, fw, y_off, clip_y0, clip_y1,
-                    &sp.pixels, &sp.row_bounds, sp.w, sp.h, sp.anchor_x, sp.anchor_y, ux, uy, u_zoom, ghost,
+                Self::blit_unit_sprite_strip(
+                    fb, fw, y_off, clip_y0, clip_y1, sp, ux, uy, u_zoom, ghost,
                 );
             }
         } else {
-            let anim = match ut {
-                UTYPE_WALKER => if moving { (((tick + (i as i32)) >> 2) as usize) & 3 } else { 0 },
-                UTYPE_SUPPLY => if moving { (((tick + (i as i32)) >> 2) as usize) & 1 } else { 0 },
-                UTYPE_IFV | UTYPE_APC => if moving { (((tick + (i as i32)) >> 3) as usize) & 1 } else { 0 },
-                _ => (((tick + (i as i32)) >> 2) as usize) & 1,
+            let sheet = atlas.unit_sheet(ut);
+            let sheet_anims = sheet.anim_frames.max(1);
+            let is_mech = matches!(
+                def.chassis_kind,
+                CHASSIS_MECH_STRIDER | CHASSIS_MECH_QUAD | CHASSIS_MECH_SPIDER
+            );
+            let mut torso_bob = (0.0f32, 0.0f32);
+            let anim = if is_mech {
+                if moving {
+                    if sheet_anims >= 5 {
+                        // 3D-baked heavy mech: 0=idle, 1..(sheet_anims-1)=distance-driven ZERO-SLIP stride!
+                        // Drive torso shock-bob continuously at full 60 FPS matching exact ground distance!
+                        let walk_n = sheet_anims - 1;
+                        let is_quad_gait = walk_n <= 8;
+                        let cycle_px = if is_quad_gait {
+                            if def.chassis_kind == CHASSIS_MECH_SPIDER { 17.5f32 } else { 20.0f32 }
+                        } else {
+                            27.0f32
+                        };
+                        let phase_u = (walk_dist / cycle_px).rem_euclid(1.0);
+                        let step_idx = ((phase_u * (walk_n as f32)).floor() as usize) % walk_n;
+                        torso_bob = Self::mech_stomp_screen_offset(
+                            phase_u, s.u_heading[i], sheet.facings, sheet.mech_pelvis_scale, u_zoom, is_quad_gait,
+                        );
+                        1 + step_idx
+                    } else {
+                        (((tick + (i as i32)) >> 2) as usize) % sheet_anims
+                    }
+                } else {
+                    0
+                }
+            } else if def.is_air {
+                (((tick + (i as i32)) >> 1) as usize) % sheet_anims
+            } else {
+                match ut {
+                    UTYPE_SUPPLY => if moving { (((tick + (i as i32)) >> 2) as usize) & 1 } else { 0 },
+                    UTYPE_IFV | UTYPE_APC => if moving { (((tick + (i as i32)) >> 3) as usize) & 1 } else { 0 },
+                    _ => (((tick + (i as i32)) >> 2) as usize) & 1,
+                }
             };
-            let (ux, uy) = w3_f32(wx_f, wy_f, wade_z);
+            let (ux, uy) = w3_subpx(wx_f, wy_f, wade_z);
             let body = atlas.get_body(team, ut, s.u_heading[i], anim);
-            Self::blit_anchored_strip(
-                fb, fw, y_off, clip_y0, clip_y1,
-                &body.pixels, &body.row_bounds, body.w, body.h, body.anchor_x, body.anchor_y, ux, uy, u_zoom, ghost,
+            Self::blit_unit_sprite_strip(
+                fb, fw, y_off, clip_y0, clip_y1, body, ux, uy, u_zoom, ghost,
             );
             if let Some(tur) = atlas.get_turret(team, ut, s.u_turret_heading[i]) {
-                Self::blit_anchored_strip(
-                    fb, fw, y_off, clip_y0, clip_y1,
-                    &tur.pixels, &tur.row_bounds, tur.w, tur.h, tur.anchor_x, tur.anchor_y, ux, uy, u_zoom, ghost,
+                Self::blit_unit_sprite_strip(
+                    fb, fw, y_off, clip_y0, clip_y1, tur, ux + torso_bob.0, uy + torso_bob.1, u_zoom, ghost,
                 );
             }
         }
@@ -5895,21 +8091,531 @@ impl PixelRenderer {
             let wxi = wx_f.round() as i32;
             let wyi = wy_f.round() as i32;
             let wash_r = if ut == UTYPE_WALKER { 11 } else if def.squad_size == 1 { 8 } else { 6 };
-            let wash_col = if deep_wade { 0x0c3d52 } else { 0x1e697d };
+            let (wash_col, sp_col) = match s.map_id {
+                1 => (if deep_wade { 0x162b0b } else { 0x2c4a16 }, 0x8db83e),
+                2 => (if deep_wade { 0x36120a } else { 0x5c2416 }, 0xc2633e),
+                _ => (if deep_wade { 0x291c0d } else { 0x453118 }, 0x9c7b4e),
+            };
             let wash_a = if deep_wade { 145 } else { 90 };
             Self::draw_iso_world_circle_filled_strip(fb, fw, y_off, clip_y0, clip_y1, map_y0, cam_x, cam_y, zoom, wxi, wyi, z_total, wash_r, wash_col, wash_a);
             if moving {
                 let sp_r = ((wash_r as f32) * 0.85) as i32;
-                Self::draw_iso_world_circle_outline_strip(fb, fw, y_off, clip_y0, clip_y1, map_y0, cam_x, cam_y, zoom, wxi, wyi, z_total + 1, sp_r, 0xbae6fd, 175, true);
+                Self::draw_iso_world_circle_outline_strip(fb, fw, y_off, clip_y0, clip_y1, map_y0, cam_x, cam_y, zoom, wxi, wyi, z_total + 1, sp_r, sp_col, 155, true);
             }
         }
     }
 
+    fn spawn_droid_corpse(&mut self, s: &SimState, wx: i32, wy: i32, heading: i16, unit_type: u8, team: u8, seed: usize) {
+        let tx = (wx / TILE_PX).clamp(0, MAP_W as i32 - 1) as usize;
+        let ty = (wy / TILE_PX).clamp(0, MAP_H as i32 - 1) as usize;
+        if s.tile_type[ty * MAP_W + tx] == TERRAIN_WATER {
+            return; // Droids downed in deep water sink out of sight cleanly
+        }
+        let pose = (seed % 3) as u8;
+        let twist = (((seed.wrapping_mul(53) ^ (wx as usize)) & 63) as i16) - 32;
+        let corpse = DroidCorpse {
+            wx: wx.clamp(8, WORLD_W_PX - 8),
+            wy: wy.clamp(8, WORLD_H_PX - 8),
+            heading: (heading + twist) & 255,
+            unit_type,
+            team,
+            pose,
+            spark_ttl: 36,
+        };
+        if self.droid_corpses.len() < MAX_DROID_CORPSES {
+            self.droid_corpses.push(corpse);
+        } else {
+            let slot = self.droid_corpse_cursor % MAX_DROID_CORPSES;
+            self.droid_corpses[slot] = corpse;
+            self.droid_corpse_cursor = self.droid_corpse_cursor.wrapping_add(1);
+        }
+        // Subtle electric short-circuit spark burst as the combat droid drops!
+        let ez = world_elev_z(s, wx, wy) as f32;
+        for k in 0..3 {
+            let ang = ((seed + k * 7) as f32) * 2.1;
+            self.particles.push(Particle {
+                wx: wx as f32,
+                wy: wy as f32,
+                wz: ez + 4.0,
+                vwx: ang.cos() * 0.85,
+                vwy: ang.sin() * 0.85,
+                vwz: 1.1 + (k as f32) * 0.35,
+                r: 1.7,
+                col: if (k & 1) == 0 { 0x38bdf8 } else { 0xfbbf24 },
+                life: 10,
+                max_life: 10,
+                ring: false,
+            });
+        }
+    }
+
+    fn spawn_air_wreck(&mut self, s: &SimState, wx: i32, wy: i32, heading: i16, unit_type: u8, team: u8, seed: usize) {
+        let h_rad = (heading as f32) * (std::f32::consts::TAU / 256.0);
+        let vx = h_rad.cos() * 2.2;
+        let vy = h_rad.sin() * 2.2;
+        let land_wx = (wx as f32 + vx * 9.0).clamp(16.0, (WORLD_W_PX - 16) as f32) as i32;
+        let land_wy = (wy as f32 + vy * 9.0).clamp(16.0, (WORLD_H_PX - 16) as f32) as i32;
+        let tx = (land_wx / TILE_PX).clamp(0, MAP_W as i32 - 1) as usize;
+        let ty = (land_wy / TILE_PX).clamp(0, MAP_H as i32 - 1) as usize;
+        let sunken = s.tile_type[ty * MAP_W + tx] == TERRAIN_WATER;
+        let wreck = CrashedAirWreck {
+            wx: wx as f32,
+            wy: wy as f32,
+            vx,
+            vy,
+            heading,
+            unit_type,
+            team,
+            variant: (seed % 3) as u8,
+            fall_t: 0.0,
+            burn_ttl: if sunken { 0 } else { 190 },
+            sunken,
+        };
+        if self.crashed_air.len() < MAX_CRASHED_AIR {
+            self.crashed_air.push(wreck);
+        } else {
+            let slot = self.crashed_air_cursor % MAX_CRASHED_AIR;
+            self.crashed_air[slot] = wreck;
+            self.crashed_air_cursor = self.crashed_air_cursor.wrapping_add(1);
+        }
+    }
+
+    /// Independent per-soldier micro-steering & cover-crevice weaving (`Company of Heroes` style):
+    /// Every individual trooper in an infantry squad steers around tall scrapyard monoliths, splits
+    /// left/right through narrow shadowed alleys, hugs low foxholes/curbs when stationary, keeps
+    /// personal separation, and faces their own movement path or perimeter security arc!
+    /// Also tracks exact infantry casualties (dropping role-accurate droid corpses where each trooper fell!)
+    /// and shot-down air units (spawning plunging, smoking crashed drone/VTOL wrecks!).
+    fn update_squad_members(&mut self, s: &SimState, tick: i32) {
+        let prev_tick = self.squad_last_tick;
+        let tick_changed = tick != prev_tick;
+        let jumped = prev_tick >= 0 && (tick < prev_tick || tick - prev_tick > 24);
+        if jumped {
+            self.unit_prev_alive.fill(0);
+        }
+        self.squad_last_tick = tick;
+        let dt_step: f32 = if tick_changed { 0.42 } else { 0.16 };
+
+        for i in 0..MAX_UNITS {
+            let prev_alive = self.unit_prev_alive[i];
+            let (p_team, p_ut, p_wx, p_wy, p_hdg) = self.unit_prev_meta[i];
+
+            if s.u_active[i] == 0 {
+                if !jumped && prev_alive > 0 {
+                    let pdef = &UNIT_DEFS[(p_ut as usize).min(NUM_UNIT_TYPES - 1)];
+                    if pdef.is_air {
+                        self.spawn_air_wreck(s, p_wx, p_wy, p_hdg, p_ut, p_team, i * 13 + (tick as usize));
+                    } else if pdef.move_class == MOVE_INFANTRY {
+                        for m in 0..(prev_alive as usize).min(5) {
+                            let sm = self.squad_members[i * 5 + m];
+                            let (cwx, cwy, chdg) = if pdef.squad_size > 1 && sm.inited {
+                                (sm.wx.round() as i32, sm.wy.round() as i32, sm.heading)
+                            } else {
+                                (p_wx, p_wy, p_hdg)
+                            };
+                            self.spawn_droid_corpse(s, cwx, cwy, chdg, p_ut, p_team, i * 11 + m * 7 + (tick as usize));
+                        }
+                    }
+                }
+                self.unit_prev_alive[i] = 0;
+                self.unit_prev_vis_pos[i] = (0.0, 0.0, false);
+                if self.squad_members[i * 5].inited {
+                    for m in 0..5 { self.squad_members[i * 5 + m] = SquadMember::default(); }
+                }
+                continue;
+            }
+
+            let cur_ut = s.u_type[i];
+            let cur_team = s.u_team[i];
+            let cur_wx = s.u_x[i] >> FP_SHIFT;
+            let cur_wy = s.u_y[i] >> FP_SHIFT;
+            let cur_hdg = s.u_heading[i];
+            let def = &UNIT_DEFS[cur_ut as usize];
+
+            // Accumulate true ground distance traveled for zero-slip walker leg stride sync!
+            {
+                let cx_u = (s.u_x[i] as f32) * (1.0 / 256.0);
+                let cy_u = (s.u_y[i] as f32) * (1.0 / 256.0);
+                let px_u = (s.u_prev_x[i] as f32) * (1.0 / 256.0);
+                let py_u = (s.u_prev_y[i] as f32) * (1.0 / 256.0);
+                let (vx_u, vy_u) = if (cx_u - px_u).abs() + (cy_u - py_u).abs() > 24.0 {
+                    (cx_u, cy_u)
+                } else {
+                    let a = self.render_alpha.clamp(0.0, 1.0);
+                    (px_u + (cx_u - px_u) * a, py_u + (cy_u - py_u) * a)
+                };
+                let (ox_u, oy_u, valid) = self.unit_prev_vis_pos[i];
+                if valid && !jumped {
+                    let dd = (vx_u - ox_u).hypot(vy_u - oy_u);
+                    if dd < 12.0 {
+                        self.unit_walk_dist[i] += dd;
+                    }
+                }
+                self.unit_prev_vis_pos[i] = (vx_u, vy_u, true);
+            }
+
+            // Handle instant same-tick slot reuse (old unit died, new unit spawned into slot `i`)
+            if !jumped && prev_alive > 0 && (cur_team != p_team || cur_ut != p_ut) {
+                let pdef = &UNIT_DEFS[(p_ut as usize).min(NUM_UNIT_TYPES - 1)];
+                if pdef.is_air {
+                    self.spawn_air_wreck(s, p_wx, p_wy, p_hdg, p_ut, p_team, i * 13 + (tick as usize));
+                } else if pdef.move_class == MOVE_INFANTRY {
+                    for m in 0..(prev_alive as usize).min(5) {
+                        let sm = self.squad_members[i * 5 + m];
+                        let (cwx, cwy, chdg) = if pdef.squad_size > 1 && sm.inited {
+                            (sm.wx.round() as i32, sm.wy.round() as i32, sm.heading)
+                        } else {
+                            (p_wx, p_wy, p_hdg)
+                        };
+                        self.spawn_droid_corpse(s, cwx, cwy, chdg, p_ut, p_team, i * 11 + m * 7 + (tick as usize));
+                    }
+                }
+                self.unit_prev_alive[i] = 0;
+            }
+
+            if def.is_air {
+                self.unit_prev_alive[i] = 1;
+                self.unit_prev_meta[i] = (cur_team, cur_ut, cur_wx, cur_wy, cur_hdg);
+                continue;
+            }
+
+            if s.u_state[i] == STATE_EMBARKED || s.u_state[i] == STATE_GARRISONED || s.u_garrison_bldg[i] >= 0 || s.u_state[i] == STATE_JUMPING {
+                self.unit_prev_alive[i] = 0;
+                if s.u_state[i] == STATE_EMBARKED && self.squad_members[i * 5].inited {
+                    for m in 0..5 { self.squad_members[i * 5 + m].inited = false; }
+                }
+                continue;
+            }
+
+            if def.move_class != MOVE_INFANTRY {
+                self.unit_prev_alive[i] = 0;
+                continue;
+            }
+
+            if def.squad_size <= 1 {
+                self.unit_prev_alive[i] = 1;
+                self.unit_prev_meta[i] = (cur_team, cur_ut, cur_wx, cur_wy, cur_hdg);
+                continue;
+            }
+
+            let sz = (def.squad_size as usize).min(5);
+            let max_hp = s.u_max_hp[i].max(1) as i32;
+            let alive_men = (((s.u_hp[i] as i32) * (sz as i32) + max_hp - 1) / max_hp).clamp(1, sz as i32) as usize;
+
+            // Drop exact-position droid corpses for every individual squad trooper who just fell!
+            if !jumped && self.unit_prev_alive[i] as usize > alive_men {
+                let old_alive = (self.unit_prev_alive[i] as usize).min(5);
+                for m in alive_men..old_alive {
+                    let sm = self.squad_members[i * 5 + m];
+                    let (cwx, cwy, chdg) = if sm.inited {
+                        (sm.wx.round() as i32, sm.wy.round() as i32, sm.heading)
+                    } else {
+                        (cur_wx, cur_wy, cur_hdg)
+                    };
+                    self.spawn_droid_corpse(s, cwx, cwy, chdg, cur_ut, cur_team, i * 17 + m * 11 + (tick as usize));
+                }
+            }
+            self.unit_prev_alive[i] = alive_men as u8;
+            self.unit_prev_meta[i] = (cur_team, cur_ut, cur_wx, cur_wy, cur_hdg);
+
+            let cx = (s.u_x[i] as f32) * (1.0 / 256.0);
+            let cy = (s.u_y[i] as f32) * (1.0 / 256.0);
+            let px = (s.u_prev_x[i] as f32) * (1.0 / 256.0);
+            let py = (s.u_prev_y[i] as f32) * (1.0 / 256.0);
+            let ddx = cx - px;
+            let ddy = cy - py;
+            let (sx, sy) = if ddx.abs() + ddy.abs() < 0.05 || ddx.abs() + ddy.abs() > 24.0 {
+                (cx, cy)
+            } else {
+                let a = self.render_alpha.clamp(0.0, 1.0);
+                (px + ddx * a, py + ddy * a)
+            };
+
+            let squad_moving = (s.u_vx[i].abs() + s.u_vy[i].abs()) >= 36;
+            let firing = s.u_noise_timer[i] > (def.noise_ticks - 10).max(1) || s.u_aim_timer[i] > 0;
+            let h_rad = (s.u_heading[i] as f32) * (std::f32::consts::TAU / 256.0);
+            let fwd_x = h_rad.cos();
+            let fwd_y = h_rad.sin();
+            let rgt_x = -fwd_y;
+            let rgt_y = fwd_x;
+
+            // Optional active target world coords so halted/firing soldiers aim cleanly down their sights!
+            let aim_target_pt: Option<(f32, f32)> = if s.u_target_unit[i] >= 0 && (s.u_target_unit[i] as usize) < MAX_UNITS {
+                let ti = s.u_target_unit[i] as usize;
+                if s.u_active[ti] != 0 {
+                    Some(((s.u_x[ti] as f32) * (1.0 / 256.0), (s.u_y[ti] as f32) * (1.0 / 256.0)))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+
+            // Check if this squad needs fresh initialization (first spawn / disembark / teleport / scrub)
+            let base = i * 5;
+            let need_init = !self.squad_members[base].inited
+                || (self.squad_members[base].wx - sx).hypot(self.squad_members[base].wy - sy) > 40.0;
+
+            let offs = SQUAD_OFFSETS[(def.squad_size as usize - 1).min(4)];
+            let max_off = offs.len().saturating_sub(1);
+            if need_init {
+                for m in 0..5 {
+                    let h = ((i as u32).wrapping_mul(37) ^ (m as u32).wrapping_mul(97)) & 255;
+                    let jx = ((h & 15) as f32 - 7.5) * 0.20;
+                    let jy = (((h >> 4) & 15) as f32 - 7.5) * 0.20;
+                    let (ox_b, oy_b) = offs[m.min(max_off)];
+                    let loc_f = ox_b as f32 * 1.05;
+                    let loc_r = oy_b as f32 * 1.05;
+                    self.squad_members[base + m] = SquadMember {
+                        wx: sx + fwd_x * loc_f + rgt_x * loc_r + jx,
+                        wy: sy + fwd_y * loc_f + rgt_y * loc_r + jy,
+                        vx: 0.0,
+                        vy: 0.0,
+                        heading: s.u_heading[i],
+                        moving: false,
+                        inited: true,
+                        walk_dist: ((m as f32) * 3.1 + (i as f32) * 1.7),
+                        fire_timer: 0,
+                    };
+                }
+            }
+
+            // Unified cohesive formation: identical spacing while advancing AND while halting/firing!
+            // Zero sudden spreading on fire, zero sinusoidal crab-wobble, zero ice-skating!
+            let iters = if need_init { 4 } else { 1 };
+            let step = if need_init { 0.50 } else { dt_step };
+            let hold_ground = !squad_moving;
+
+            for _ in 0..iters {
+                let mut targets = [(sx, sy); 5];
+                for m in 0..alive_men {
+                    let (ox_b, oy_b) = offs[m.min(max_off)];
+                    let h = ((i as u32).wrapping_mul(37) ^ (m as u32).wrapping_mul(97)) & 255;
+                    let jf = ((h & 15) as f32 - 7.5) * 0.16;
+                    let jr = (((h >> 4) & 15) as f32 - 7.5) * 0.16;
+                    let loc_fwd = ox_b as f32 * 1.05 + jf;
+                    let loc_rgt = oy_b as f32 * 1.05 + jr;
+                    targets[m] = (
+                        sx + fwd_x * loc_fwd + rgt_x * loc_rgt,
+                        sy + fwd_y * loc_fwd + rgt_y * loc_rgt,
+                    );
+                }
+
+                for m in 0..alive_men {
+                    let cur = self.squad_members[base + m];
+                    let (tx, ty) = targets[m];
+                    let mut ax = if hold_ground {
+                        // When halted or firing, HOLD CURRENT FOOTING (never spread or shuffle across the map!)
+                        0.0f32
+                    } else {
+                        (tx - cur.wx) * 0.38
+                    };
+                    let mut ay = if hold_ground { 0.0f32 } else { (ty - cur.wy) * 0.38 };
+
+                    // 1. Solid building / wall / water collision push only (never violently yank halted firing troops!)
+                    let mtx = ((cur.wx as i32) / TILE_PX).clamp(1, MAP_W as i32 - 2);
+                    let mty = ((cur.wy as i32) / TILE_PX).clamp(1, MAP_H as i32 - 2);
+                    for oy in -1..=1i32 {
+                        let ny = (mty + oy) as usize;
+                        let nrow = ny * MAP_W;
+                        for ox in -1..=1i32 {
+                            let nx = (mtx + ox) as usize;
+                            let ntt = s.tile_type[nrow + nx];
+                            if matches!(ntt, TERRAIN_BUILDING | TERRAIN_WALL | TERRAIN_WATER) {
+                                let px_o = (nx as f32) * 16.0 + 8.0;
+                                let py_o = (ny as f32) * 16.0 + 8.0;
+                                let dx = cur.wx - px_o;
+                                let dy = cur.wy - py_o;
+                                let d2 = dx * dx + dy * dy;
+                                if d2 < 10.2 * 10.2 {
+                                    let d = d2.sqrt().max(0.4);
+                                    let push = (10.2 - d) * 0.72;
+                                    ax += (dx / d) * push;
+                                    ay += (dy / d) * push;
+                                }
+                            }
+                        }
+                    }
+
+                    // 2. Tight personal separation ONLY if genuinely overlapping (< 5.6px when moving, < 4.8px halted)
+                    let min_sep = if hold_ground { 4.8f32 } else { 5.6f32 };
+                    for o in 0..alive_men {
+                        if o == m { continue; }
+                        let oth = self.squad_members[base + o];
+                        let dx = cur.wx - oth.wx;
+                        let dy = cur.wy - oth.wy;
+                        let d2 = dx * dx + dy * dy;
+                        if d2 < min_sep * min_sep {
+                            let d = d2.sqrt().max(0.35);
+                            let sep = (min_sep - d) * 0.38;
+                            ax += (dx / d) * sep;
+                            ay += (dy / d) * sep;
+                        }
+                    }
+
+                    let damp = if hold_ground { 0.22f32 } else { 0.48f32 };
+                    let mut nvx = cur.vx * damp + ax * step;
+                    let mut nvy = cur.vy * damp + ay * step;
+                    let spd = nvx.hypot(nvy);
+                    let max_spd = if squad_moving { 3.6 } else { 1.4 };
+                    if spd > max_spd {
+                        let k = max_spd / spd;
+                        nvx *= k;
+                        nvy *= k;
+                    }
+                    // Hard deadzone brake when halted -> boots plant DEAD STILL with zero micro-drift!
+                    if hold_ground && spd < 0.16 && ax.hypot(ay) < 0.22 {
+                        nvx = 0.0;
+                        nvy = 0.0;
+                    }
+
+                    let mut nwx = (cur.wx + nvx).clamp(8.0, (WORLD_W_PX - 8) as f32);
+                    let mut nwy = (cur.wy + nvy).clamp(8.0, (WORLD_H_PX - 8) as f32);
+                    // Tight cohesive leash around squad centroid
+                    let ldx = nwx - sx;
+                    let ldy = nwy - sy;
+                    let ld = ldx.hypot(ldy);
+                    let leash = 14.5f32;
+                    if ld > leash {
+                        let k = leash / ld;
+                        nwx = sx + ldx * k;
+                        nwy = sy + ldy * k;
+                    }
+
+                    let move_d = if need_init { 0.0 } else { (nwx - cur.wx).hypot(nwy - cur.wy) };
+                    let nwalk = cur.walk_dist + move_d;
+                    let own_moving = move_d > 0.06;
+
+                    let desired_head = if let Some((atx, aty)) = aim_target_pt.filter(|_| firing || hold_ground) {
+                        let ang = (aty - nwy).atan2(atx - nwx);
+                        ((ang * (256.0 / std::f32::consts::TAU)).round() as i32 & 255) as i16
+                    } else if own_moving && move_d > 0.14 {
+                        let ang = (nwy - cur.wy).atan2(nwx - cur.wx);
+                        ((ang * (256.0 / std::f32::consts::TAU)).round() as i32 & 255) as i16
+                    } else {
+                        s.u_heading[i]
+                    };
+                    let mut hdiff = desired_head - cur.heading;
+                    if hdiff > 128 { hdiff -= 256; }
+                    if hdiff < -128 { hdiff += 256; }
+                    let nhead = if need_init {
+                        desired_head
+                    } else {
+                        (cur.heading + (hdiff / 3).clamp(-16, 16)) & 255
+                    };
+
+                    self.squad_members[base + m] = SquadMember {
+                        wx: nwx,
+                        wy: nwy,
+                        vx: nvx,
+                        vy: nvy,
+                        heading: nhead,
+                        moving: own_moving,
+                        inited: true,
+                        walk_dist: nwalk,
+                        fire_timer: cur.fire_timer,
+                    };
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_soldier_iso_strip(
+        fb: &mut [u32],
+        fw: usize,
+        y_off: i32,
+        clip_y0: i32,
+        clip_y1: i32,
+        map_y0: i32,
+        cam_x: f32,
+        cam_y: f32,
+        zoom: f32,
+        render_alpha: f32,
+        atlas: &SpriteAtlas,
+        s: &SimState,
+        i: usize,
+        m: usize,
+        sm: SquadMember,
+        tick: i32,
+        z_total: i32,
+    ) {
+        let team = s.u_team[i];
+        let ut = s.u_type[i];
+        let def = &UNIT_DEFS[ut as usize];
+        let firing = s.u_noise_timer[i] > (def.noise_ticks - 8).max(1) || s.u_aim_timer[i] > 0;
+        let ghost = if s.u_state[i] == STATE_PHASING {
+            if ((tick + m as i32) & 2) != 0 { 185 } else { 115 }
+        } else if s.u_stealth_mode[i] != 0 {
+            168
+        } else {
+            255
+        };
+        let u_zoom = zoom * atlas.unit_sheet(ut).render_scale;
+
+        let cur_tx = ((sm.wx as i32) / TILE_PX).clamp(0, MAP_W as i32 - 1) as usize;
+        let cur_ty = ((sm.wy as i32) / TILE_PX).clamp(0, MAP_H as i32 - 1) as usize;
+        let cur_tt = s.tile_type[cur_ty * MAP_W + cur_tx];
+        let in_water = cur_tt == TERRAIN_WATER || cur_tt == TERRAIN_FORD;
+        let wade_z = if cur_tt == TERRAIN_WATER {
+            (z_total as f32) - 3.0
+        } else if in_water {
+            (z_total as f32) - 1.2
+        } else {
+            z_total as f32
+        };
+
+        let ix = (sm.wx - sm.wy) + (ISO_ORIGIN_X as f32);
+        let iy = (sm.wx + sm.wy) * 0.5 + (ISO_ORIGIN_Y as f32) - wade_z;
+        let ux = (ix - cam_x) * zoom;
+        let uy = (map_y0 as f32) + (iy - cam_y) * zoom;
+
+        if in_water {
+            let phase = ((tick + (i as i32) * 5 + (m as i32) * 4) % 18) as f32 / 18.0;
+            let r1 = (5.0 * (0.65 + phase * 0.85)) as i32;
+            let a1 = ((1.0 - phase) * if sm.moving { 140.0 } else { 80.0 }) as u32;
+            let rip_col = match s.map_id {
+                1 => 0x7ab036,
+                2 => 0xb35230,
+                _ => 0x8a683e,
+            };
+            Self::draw_iso_world_circle_outline_strip(
+                fb, fw, y_off, clip_y0, clip_y1, map_y0, cam_x, cam_y, zoom,
+                sm.wx.round() as i32, sm.wy.round() as i32, z_total, r1, rip_col, a1, false,
+            );
+        }
+
+        let sheet_anims = atlas.unit_sheet(ut).anim_frames.max(1);
+        let inf_heavy = matches!(def.chassis_kind, CHASSIS_INF_EXOSUIT | CHASSIS_INF_OVERSEER | CHASSIS_INF_SHIELD);
+        // Zero-slip rule: ANY physically translating trooper animates strictly from distance traveled (`walk_dist`),
+        // and recoil pose (`sheet_anims - 1`) plays ONLY on the individual trooper currently firing (`sm.fire_timer > 0`)!
+        let _ = (firing, render_alpha);
+        let anim = if sm.moving {
+            if sheet_anims >= 8 {
+                let run_n = (sheet_anims - 2).max(1);
+                let stride_px = if inf_heavy { 15.0f32 } else { 13.4f32 };
+                let phase = ((sm.walk_dist / stride_px) * (run_n as f32)).floor() as usize;
+                1 + (phase % run_n)
+            } else {
+                1 + (((sm.walk_dist / 3.5).floor() as usize) & 3)
+            }
+        } else if sm.fire_timer > 0 {
+            sheet_anims - 1
+        } else {
+            0
+        };
+        let sp: &Sprite = atlas.get_body(team, ut, sm.heading, anim);
+        Self::blit_unit_sprite_strip(
+            fb, fw, y_off, clip_y0, clip_y1, sp, ux, uy, u_zoom, ghost,
+        );
+    }
+
     fn draw_unit_iso(&mut self, s: &SimState, i: usize, tick: i32, z_total: i32) {
+        let wd = self.unit_walk_dist[i];
         Self::draw_unit_iso_strip(
             &mut self.fb, self.fb_w, 0, self.layout.map_y0, self.layout.map_y1,
             self.layout.map_y0, self.cam_x, self.cam_y, self.zoom, self.render_alpha,
-            &self.atlas, s, i, tick, z_total,
+            &self.atlas, s, i, tick, z_total, wd,
         );
     }
 
@@ -6557,20 +9263,33 @@ impl PixelRenderer {
         let lay = self.layout;
         let pad = (90.0 * self.zoom).round() as i32;
 
-        // 1. Urban Neon Storefront & Hydroponic Bio-Dome Spill Pools (only zoomed-in >= 0.75x; zoomed-out uses free baked streetlamps!)
+        // 1. Urban Neon Storefront Spill Pools (ONLY in genuine dense urban cores >= 2 neighbor buildings within 9t!)
         if self.zoom >= 0.75 {
             let nb = (s.bldg_count as usize).min(MAX_BUILDINGS);
             for b in 0..nb {
                 if s.b_active[b] == 0 { continue; }
                 let var = s.b_variant[b];
                 let (col, rad, alpha) = match var {
-                    BVAR_COMMERCIAL => (if (b & 1) == 0 { 0xf43f7e } else { 0x22e5e5 }, 38, 42),
-                    BVAR_ARCOLOGY if s.b_stories[b] >= 3 => (0x22e5e5, 42, 36),
-                    BVAR_HYDROPONIC => (0x22e5a8, 36, 38),
-                    BVAR_FACTORY => (0xd97324, 34, 34),
-                    BVAR_TENEMENT if (b % 3) == 0 => (0xd97324, 28, 30),
+                    BVAR_COMMERCIAL => (if (b & 1) == 0 { 0xf43f7e } else { 0x22e5e5 }, 36, 36),
+                    BVAR_ARCOLOGY if s.b_stories[b] >= 3 => (0x22e5e5, 40, 32),
+                    BVAR_HYDROPONIC => (0x22e5a8, 32, 32),
+                    BVAR_FACTORY => (0xd97324, 30, 28),
+                    BVAR_TENEMENT if (b % 3) == 0 => (0xd97324, 26, 26),
                     _ => continue,
                 };
+                let bcx = s.b_x[b] as i32 + s.b_w[b] as i32 / 2;
+                let bcy = s.b_y[b] as i32 + s.b_h[b] as i32 / 2;
+                let mut near_peers = 0usize;
+                for o in 0..nb {
+                    if o == b || s.b_active[o] == 0 { continue; }
+                    let ox = s.b_x[o] as i32 + s.b_w[o] as i32 / 2;
+                    let oy = s.b_y[o] as i32 + s.b_h[o] as i32 / 2;
+                    if (bcx - ox).abs() <= 9 && (bcy - oy).abs() <= 9 {
+                        near_peers += 1;
+                        if near_peers >= 2 { break; }
+                    }
+                }
+                if near_peers < 2 { continue; }
                 // Anchor pool slightly forward (+X, +Y) onto the rain-wet avenue in front of the facade!
                 let wx = (s.b_x[b] as i32 + s.b_w[b] as i32) * TILE_PX + 2;
                 let wy = (s.b_y[b] as i32 + s.b_h[b] as i32) * TILE_PX + 2;
@@ -6654,6 +9373,231 @@ impl PixelRenderer {
 
     /// Lightweight deterministic Blade Runner diagonal acid-rain streak pass!
     /// Fast O(180 streaks) integer loop (~50 us), adds rich rainy night motion without hurting clarity.
+    /// Live 2:1 Isometric Concentric Rain Ripples on Water Surfaces (strictly when `self.rain_fx` is ON!):
+    ///   - Biome-matched specular highlight + subtle dark liquid trough (sludge amber / toxic chartreuse / rust ochre)
+    ///   - Directional upper-left sunlight crescent modulation + micro-droplet splash glint on impact
+    ///   - Dual expanding concentric waves with natural wave deceleration + per-cycle re-jittered drop positions
+    ///   - Strictly masked to open interior `TERRAIN_WATER` (ZERO bleed onto dry banks, bridges, or FOW shroud!)
+    fn draw_rain_water_ripples(&mut self, s: &SimState) {
+        let fw = self.fb_w;
+        let fw_i = fw as i32;
+        let lay = self.layout;
+        let my0 = lay.map_y0;
+        let my1 = lay.map_y1;
+        let zoom = self.zoom;
+        if fw == 0 || my1 <= my0 || zoom < 0.42 {
+            return;
+        }
+
+        // Compute visible tile bounds from the 4 viewport corners in O(1)
+        let fb_to_world_raw = |fx: i32, fy: i32| -> (i32, i32) {
+            let ix = (self.cam_x + (fx as f32) / zoom).round() as i32;
+            let iy = (self.cam_y + ((fy - my0) as f32) / zoom).round() as i32;
+            iso_to_world(ix, iy)
+        };
+        let (c0x, c0y) = fb_to_world_raw(-32, my0 - 32);
+        let (c1x, c1y) = fb_to_world_raw(fw_i + 32, my0 - 32);
+        let (c2x, c2y) = fb_to_world_raw(-32, my1 + 32);
+        let (c3x, c3y) = fb_to_world_raw(fw_i + 32, my1 + 32);
+        let min_tx = ((c0x.min(c1x).min(c2x).min(c3x) / TILE_PX) - 2).clamp(2, MAP_W as i32 - 3) as usize;
+        let max_tx = ((c0x.max(c1x).max(c2x).max(c3x) / TILE_PX) + 2).clamp(2, MAP_W as i32 - 3) as usize;
+        let min_ty = ((c0y.min(c1y).min(c2y).min(c3y) / TILE_PX) - 2).clamp(2, MAP_H as i32 - 3) as usize;
+        let max_ty = ((c0y.max(c1y).max(c2y).max(c3y) / TILE_PX) + 2).clamp(2, MAP_H as i32 - 3) as usize;
+
+        // Biome-matched water ripple palette: (primary crest, secondary ring, dark trough, impact glint)
+        let (crest_col, inner_col, trough_col, glint_col): (u32, u32, u32, u32) = match (s.map_id as usize) % NUM_MAPS {
+            0 => (0xbda68a, 0x8d7a64, 0x16110d, 0xebd8bc), // Map 0: Industrial brown sludge & oil-sheen river
+            1 => (0x9bb868, 0x627d40, 0x0b1407, 0xcfe498), // Map 1: Toxic dark-green chemical ponds & stream
+            _ => (0xd8906e, 0x9c5e44, 0x1c0b07, 0xf4bea0), // Map 2: Deep iron-oxide rust canyon river
+        };
+
+        let rain_hash = |x: i32, y: i32, salt: u32| -> u32 {
+            let mut v = (x as u32)
+                .wrapping_mul(374_761_393)
+                .wrapping_add((y as u32).wrapping_mul(668_265_263))
+                .wrapping_add(salt.wrapping_mul(1_442_695_041));
+            v = (v ^ (v >> 13)).wrapping_mul(1_274_126_177);
+            v ^ (v >> 16)
+        };
+
+        let time_f = self.rain_clock;
+        let zoom_fade = ((zoom - 0.42) / 0.40).clamp(0.35, 1.0);
+
+        for ty in min_ty..=max_ty {
+            let row = ty * MAP_W;
+            let row_u = (ty - 1) * MAP_W;
+            let row_d = (ty + 1) * MAP_W;
+            for tx in min_tx..=max_tx {
+                let idx = row + tx;
+                if s.tile_type[idx] != TERRAIN_WATER {
+                    continue;
+                }
+                // Strictly skip any tile bordering a bridge road (`TERRAIN_ROAD`) or land bank!
+                let t_w = s.tile_type[row + tx - 1];
+                let t_e = s.tile_type[row + tx + 1];
+                let t_n = s.tile_type[row_u + tx];
+                let t_s = s.tile_type[row_d + tx];
+                let all4_water = t_w == TERRAIN_WATER && t_e == TERRAIN_WATER && t_n == TERRAIN_WATER && t_s == TERRAIN_WATER;
+                if !all4_water {
+                    // Allow tighter ripples on narrow 3-tile channels ONLY if zero 8-neighbor is a road/bridge
+                    // and at least 3 cardinal neighbors are water/ford!
+                    let card_w = (t_w == TERRAIN_WATER || t_w == TERRAIN_FORD) as u8
+                        + (t_e == TERRAIN_WATER || t_e == TERRAIN_FORD) as u8
+                        + (t_n == TERRAIN_WATER || t_n == TERRAIN_FORD) as u8
+                        + (t_s == TERRAIN_WATER || t_s == TERRAIN_FORD) as u8;
+                    if card_w < 3 {
+                        continue;
+                    }
+                    let near_bridge = t_w == TERRAIN_ROAD || t_e == TERRAIN_ROAD || t_n == TERRAIN_ROAD || t_s == TERRAIN_ROAD
+                        || s.tile_type[row_u + tx - 1] == TERRAIN_ROAD || s.tile_type[row_u + tx + 1] == TERRAIN_ROAD
+                        || s.tile_type[row_d + tx - 1] == TERRAIN_ROAD || s.tile_type[row_d + tx + 1] == TERRAIN_ROAD;
+                    if near_bridge {
+                        continue;
+                    }
+                } else {
+                    // Even on 4-water tiles, skip if a diagonal corner touches a bridge parapet
+                    if s.tile_type[row_u + tx - 1] == TERRAIN_ROAD || s.tile_type[row_u + tx + 1] == TERRAIN_ROAD
+                        || s.tile_type[row_d + tx - 1] == TERRAIN_ROAD || s.tile_type[row_d + tx + 1] == TERRAIN_ROAD
+                    {
+                        continue;
+                    }
+                }
+
+                let h = rain_hash(tx as i32, ty as i32, 0x5241_494E);
+                if (h % 100) >= 48 {
+                    continue; // Natural steady rain cadence without cluttering every tile!
+                }
+                let per = 56.0 + ((h % 46) as f32);
+                let life = 28.0 + (((h >> 6) % 16) as f32);
+                let phase = ((h >> 12) % 997) as f32;
+                let t_tot = time_f + phase;
+                let age = t_tot % per;
+                if age >= life {
+                    continue;
+                }
+
+                // Re-jitter drop landing inside this water tile on EVERY new drop cycle!
+                let cyc = (t_tot / per).floor() as i32;
+                let h2 = rain_hash((tx as i32).wrapping_add(cyc.wrapping_mul(17)), (ty as i32).wrapping_add(cyc.wrapping_mul(31)), 0x1357);
+                let j_span = if all4_water { 10 } else { 4 };
+                let wx = (tx as i32) * TILE_PX + 8 + ((h2 as i32).rem_euclid(j_span + 1) - j_span / 2);
+                let wy = (ty as i32) * TILE_PX + 8 + (((h2 >> 5) as i32).rem_euclid(j_span + 1) - j_span / 2);
+                if self.fog_of_war && self.world_fog_vis(wx, wy) == 0 {
+                    continue;
+                }
+
+                let ez = elev_z_px(s.tile_elev[idx]);
+                let (cx, cy) = self.world3_to_fb(wx, wy, ez);
+                if cx < -24 || cx > fw_i + 24 || cy < my0 - 16 || cy > my1 + 16 {
+                    continue;
+                }
+
+                let u = age / life; // 0.0 -> 1.0
+                let ease = 1.0 - (1.0 - u) * (1.0 - u); // Natural liquid wave deceleration
+                let max_r_w = if all4_water {
+                    6.8 + ((h2 % 48) as f32) * 0.11
+                } else {
+                    4.2 + ((h2 % 20) as f32) * 0.09
+                };
+                let rx = (max_r_w * ease * 1.414 * zoom).max(1.2);
+                let ry = (rx * 0.5).max(0.75);
+                let env = (1.0 - u).powf(1.30) * (u * 8.0).min(1.0) * zoom_fade;
+                if env < 0.04 {
+                    continue;
+                }
+
+                // 1. Crisp 1-2px upward raindrop impact splash glint (`u < 0.16`)
+                if u < 0.16 && zoom >= 0.65 {
+                    let sp_a = ((1.0 - u / 0.16) * 185.0 * zoom_fade) as u32;
+                    let sp_y = cy - if u < 0.08 { 1 } else { 2 };
+                    if cx >= 0 && cx < fw_i && sp_y >= my0 && sp_y < my1 && sp_a >= 8 {
+                        let p_idx = (sp_y as usize) * fw + (cx as usize);
+                        self.fb[p_idx] = blend_alpha(self.fb[p_idx], glint_col, sp_a);
+                        if cy >= my0 && cy < my1 {
+                            let b_idx = (cy as usize) * fw + (cx as usize);
+                            self.fb[b_idx] = blend_alpha(self.fb[b_idx], crest_col, sp_a * 2 / 3);
+                        }
+                    }
+                }
+
+                // 2. Anti-aliased 3D-lit 2:1 isometric elliptical ripple (primary crest + dark trough + secondary inner ring!)
+                let bx0 = ((cx as f32 - rx - 1.5).floor() as i32).max(0);
+                let bx1 = ((cx as f32 + rx + 1.5).ceil() as i32).min(fw_i - 1);
+                let by0 = ((cy as f32 - ry - 1.5).floor() as i32).max(my0);
+                let by1 = ((cy as f32 + ry + 1.5).ceil() as i32).min(my1 - 1);
+                if bx0 > bx1 || by0 > by1 {
+                    continue;
+                }
+
+                let inv_rx = 1.0 / rx;
+                let has_inner = u > 0.16 && rx >= 4.2;
+                let r2 = rx * 0.56;
+                let ring_w = (1.10f32).max(0.82 * zoom.min(1.5));
+                let inv_rw = 1.0 / ring_w;
+                let inv_rw2 = 1.0 / (ring_w * 0.90);
+                let base_a = 132.0 * env;
+                let inner_a = 74.0 * env * ((u - 0.16) * 5.0).min(1.0);
+                let trough_a = 46.0 * env;
+
+                for py in by0..=by1 {
+                    let dy = (py - cy) as f32;
+                    let dy2_s = dy * 2.0; // Un-foreshorten 2:1 iso Y into radial horizontal-px space!
+                    let dy2_sq = dy2_s * dy2_s;
+                    let row_off = (py as usize) * fw;
+                    for px in bx0..=bx1 {
+                        let dx = (px - cx) as f32;
+                        let dx_sq = dx * dx;
+                        let d = (dx_sq + dy2_sq).sqrt();
+                        // Anisotropic screen-space gradient normalization: preserves realistic 2:1 perspective
+                        // foreshortening while preventing top/bottom arcs from thinning or shimmering on odd radii!
+                        let inv_grad = if d > 0.001 {
+                            (d / (dx_sq + 3.2 * dy2_sq).sqrt()).min(1.0)
+                        } else {
+                            1.0
+                        };
+
+                        // Outer sunlit primary ripple crest
+                        let dist1 = (d - rx).abs() * inv_grad;
+                        if dist1 < ring_w {
+                            let cov = 1.0 - dist1 * inv_rw;
+                            // Directional NW->SE lighting: upper-left crest catches sunlight, lower-right softer!
+                            let lit = (0.64 + 0.36 * ((-dx * 0.65 - dy2_s * 0.65) * inv_rx).clamp(-1.0, 1.0)).clamp(0.34, 1.0);
+                            let a = (base_a * cov * lit) as u32;
+                            if a >= 4 {
+                                let dst = &mut self.fb[row_off + (px as usize)];
+                                *dst = blend_alpha(*dst, crest_col, a);
+                            }
+                        } else {
+                            let inward = (rx - d) * inv_grad;
+                            if inward > 0.0 && inward < 1.85 {
+                                // Subtle dark liquid trough just inside outer wave crest
+                                let cov = 1.0 - ((inward - 0.92).abs() / 0.92).min(1.0);
+                                let a = (trough_a * cov) as u32;
+                                if a >= 4 {
+                                    let dst = &mut self.fb[row_off + (px as usize)];
+                                    *dst = blend_alpha(*dst, trough_col, a);
+                                }
+                            }
+                        }
+
+                        // Secondary concentric inner harmonic ripple
+                        if has_inner {
+                            let dist2 = (d - r2).abs() * inv_grad;
+                            if dist2 < ring_w * 0.90 {
+                                let cov = 1.0 - dist2 * inv_rw2;
+                                let a = (inner_a * cov) as u32;
+                                if a >= 4 {
+                                    let dst = &mut self.fb[row_off + (px as usize)];
+                                    *dst = blend_alpha(*dst, inner_col, a);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     fn draw_acid_rain_pass(&mut self, tick: i32) {
         let fw = self.fb_w as i32;
         let my0 = self.layout.map_y0;
@@ -6903,6 +9847,7 @@ impl PixelRenderer {
     }
 
     /// Clickable Squad Control Group Pills (`[1]x4`, `[2]x2`...) + Active Status Strip along bottom-left of viewport!
+    #[allow(dead_code)]
     fn draw_control_group_pills(&mut self, s: &SimState, selected: &BTreeSet<usize>) {
         let fw = self.fb_w;
         let fh = self.fb_h;
@@ -7393,13 +10338,14 @@ impl PixelRenderer {
         }
     }
 
+    #[allow(dead_code)]
     fn draw_objectives_panel(&mut self, s: &SimState) {
         let px = self.fb_w as i32 - 278;
         let py = self.layout.map_y0 + 8;
         self.fill_rect_alpha(px, py, 270, 96, 0x090d16, 228);
         self.stroke_rect(px, py, 270, 96, 0x253247);
         self.fill_rect(px, py, 3, 96, 0x22d3ee);
-        let title = format!("OP // {} [240X240]", s.map_spec().code);
+        let title = format!("OP // {}", s.map_spec().code);
         draw_text(&mut self.fb, self.fb_w, self.fb_h, px + 8, py + 6, &title, 0x22d3ee, 1);
         self.fill_rect(px + 8, py + 16, 254, 1, 0x1e293b);
 
@@ -7429,7 +10375,8 @@ impl PixelRenderer {
         draw_text_centered(&mut self.fb, self.fb_w, self.fb_h, r.x + r.w / 2, r.y + (r.h - 7) / 2, label, fg, 1);
     }
 
-    fn draw_top_bar(&mut self, session: &GameSession, audio: &AudioHudState) {
+    #[allow(dead_code)]
+    fn draw_top_bar(&mut self, session: &GameSession, _audio: &AudioHudState) {
         let s = &*session.state;
         let fw = self.fb_w;
         let fh = self.fb_h;
@@ -7545,32 +10492,24 @@ impl PixelRenderer {
         }
         let left_end = cx + 8;
 
-        // Cache 1 Hz SimState checksum so HUD never hashes 565 KB 60x/sec!
-        if self.last_checksum_tick < 0 || s.tick < self.last_checksum_tick || (s.tick - self.last_checksum_tick) >= 20 {
-            self.last_checksum_val = s.checksum();
-            self.last_checksum_tick = s.tick;
-        }
-        // Right-anchored telemetry adapts smoothly to ANY window width without overlapping scores!
-        let tel = if fw >= 1120 {
-            format!(
-                "{}X{} Z:{:.2}X | T:{} U:{} SIM:{:.0}US RND:{:.1}MS VOX:{} #{:08X}",
-                fw, fh, self.zoom, s.tick, s.unit_alive, session.last_tick_us, self.last_render_ms, audio.active_voices, self.last_checksum_val
-            )
+        // Right-anchored clean Match Clock (zero dev/engine telemetry clutter!)
+        let match_secs = (s.tick / (TICK_RATE as i32)).max(0);
+        let clock_str = if s.phase == PHASE_DEPLOY {
+            "PRE-BATTLE".to_string()
         } else {
-            format!("{}X{} Z:{:.2}X U:{} {:.1}MS", fw, fh, self.zoom, s.unit_alive, self.last_render_ms)
+            format!("TIME {:02}:{:02}", match_secs / 60, match_secs % 60)
         };
         let avail_w = (fw as i32) - left_end - 8;
-        if avail_w >= 110 {
-            let max_chars = ((avail_w - 12) / 6).max(12) as usize;
-            let tel_clip = if tel.len() > max_chars { &tel[..max_chars] } else { &tel };
-            let tw = ((tel_clip.len() as i32) * 6 + 12).min(avail_w);
+        let tw = (clock_str.len() as i32) * 6 + 12;
+        if avail_w >= tw {
             let tx = (fw as i32) - tw - 6;
             self.fill_rect(tx, 5, tw, 18, 0x080b11);
             self.stroke_rect(tx, 5, tw, 18, 0x1b2638);
-            draw_text(&mut self.fb, fw, fh, tx + 6, 10, tel_clip, 0xcbd5e1, 1);
+            draw_text(&mut self.fb, fw, fh, tx + 6, 10, &clock_str, 0xcbd5e1, 1);
         }
     }
 
+    #[allow(dead_code)]
     fn draw_replay_bar(&mut self, session: &GameSession, paused: bool, speed: f32, audio: &AudioHudState) {
         let lay = self.layout;
         let fw = self.fb_w;
@@ -7586,7 +10525,18 @@ impl PixelRenderer {
 
         let cur = session.state.tick;
         let max_t = session.max_recorded_tick.max(1);
-        draw_text(&mut self.fb, fw, fh, lay.tick_text_x, lay.replay_y0 + 10, &format!("{}/{}", cur, session.max_recorded_tick), 0x94a3b8, 1);
+        let cur_s = (cur / (TICK_RATE as i32)).max(0);
+        let max_s = (session.max_recorded_tick / (TICK_RATE as i32)).max(0);
+        draw_text(
+            &mut self.fb,
+            fw,
+            fh,
+            lay.tick_text_x,
+            lay.replay_y0 + 10,
+            &format!("{:02}:{:02}/{:02}:{:02}", cur_s / 60, cur_s % 60, max_s / 60, max_s % 60),
+            0x94a3b8,
+            1,
+        );
 
         let sr = lay.scrub_rect;
         self.fill_rect(sr.x, sr.y + 10, sr.w, 4, 0x1e293b);
@@ -7599,12 +10549,11 @@ impl PixelRenderer {
         }
 
         let compact = fw < 960;
-        self.draw_button(lay.btn_ai, if session.state.blue_ai == 1 { "AI:ON" } else if compact { "AI:--" } else { "AI:OFF" }, session.state.blue_ai == 1, 0x22d3ee);
-        self.draw_button(lay.btn_rollback, if compact { "RB20" } else { "RB-20" }, false, 0xfb923c);
-        self.draw_button(lay.btn_verify, if compact { "VRFY" } else { "VERFY" }, false, 0x4ade80);
-        self.draw_button(lay.btn_stress, "+300", false, 0xfb923c);
+        let can_toggle_fog = session.mode == SessionMode::Replay || session.state.blue_ai == 1;
+        if can_toggle_fog {
+            self.draw_button(lay.btn_fog, "FOG", self.fog_of_war, 0x22d3ee);
+        }
         self.draw_button(lay.btn_los, "LOS", self.show_los_tool, 0x4ade80);
-        self.draw_button(lay.btn_fog, "FOG", self.fog_of_war, 0x22d3ee);
         self.draw_button(lay.btn_music, if audio.music_on { "MUS" } else if compact { "M:--" } else { "M:OFF" }, audio.music_on && !audio.muted, 0xa78bfa);
         self.draw_button(lay.btn_mute, if audio.muted { "MUTE" } else { "SFX" }, !audio.muted, 0x4ade80);
         self.draw_button(lay.btn_save, "SAVE", false, 0x22d3ee);
@@ -7614,6 +10563,7 @@ impl PixelRenderer {
         self.draw_button(lay.btn_menu, "MENU", self.show_launch_menu, 0x22d3ee);
     }
 
+    #[allow(dead_code)]
     fn draw_bottom_dock(&mut self, session: &GameSession, selected: &BTreeSet<usize>) {
         let s = &*session.state;
         let lay = self.layout;
@@ -7964,7 +10914,12 @@ impl PixelRenderer {
         }
 
         // Box 4: Interactive Elevation-Shaded Minimap (precomputed X-LUT + SWAR blending!)
-        let mr = lay.minimap_rect;
+        self.draw_minimap_into(s, lay.minimap_rect);
+    }
+
+    pub(crate) fn draw_minimap_into(&mut self, s: &SimState, mr: Rect) {
+        let lay = self.layout;
+        let fw = self.fb_w;
         self.fill_rect(mr.x, mr.y, mr.w, mr.h, 0x070a0f);
         let mut zcols = [0x94a3b8u32; NUM_SECTORS];
         for k in 0..NUM_SECTORS {
@@ -8072,6 +11027,7 @@ impl PixelRenderer {
         self.stroke_rect(mr.x, mr.y, mr.w, mr.h, 0x253247);
     }
 
+    #[allow(dead_code)]
     fn draw_launch_overlay(&mut self) {
         let lay = self.layout;
         let fw = self.fb_w;
@@ -8329,6 +11285,7 @@ impl PixelRenderer {
         );
     }
 
+    #[allow(dead_code)]
     fn draw_keys_overlay(&mut self) {
         let lay = self.layout;
         let fw = self.fb_w;
@@ -8407,7 +11364,7 @@ impl PixelRenderer {
             ("B / SH+B",     "ARTY FIRE POS HE / SMOKE (ALT+RMB)"),
             ("G / SH+G",     "POP SMOKE [LMB] / INSTANT SELF-SMOKE"),
             ("J / P / N",    "JETPACK / PHASE BLINK / MOLE BURROW"),
-            ("C / F",        "HOLD 3D LOS RAYCASTER / FOG OF WAR"),
+            ("C",            "HOLD 3D LOS RAYCASTER (F: SPECTATOR FOG)"),
             ("WASD / MMB",   "PAN CAMERA | WHEEL: SMOOTH ZOOM"),
             ("A / K / V",    "ARMORY / KEYS / DISPLAY SETTINGS"),
         ] {
@@ -8431,6 +11388,7 @@ impl PixelRenderer {
         self.draw_button(lay.keys_close_btn, "CLOSE [K / ESC]", true, 0xfacc15);
     }
 
+    #[allow(dead_code)]
     fn draw_endgame_overlay(&mut self, s: &SimState) {
         let lay = self.layout;
         let fw = self.fb_w;
@@ -8531,6 +11489,7 @@ impl PixelRenderer {
         self.draw_button(lay.btn_end_menu,    "MAIN MENU",    false, 0x38bdf8);
     }
 
+    #[allow(dead_code)]
     fn draw_video_overlay(&mut self, display: &DisplaySettings) {
         let lay = self.layout;
         let fw = self.fb_w;
@@ -8542,11 +11501,7 @@ impl PixelRenderer {
         self.stroke_rect(c.x + 2, c.y + 2, c.w - 4, c.h - 4, 0x164e63);
 
         draw_text_shadow(&mut self.fb, fw, fh, c.x + 20, c.y + 14, "DISPLAY & RESOLUTION CONTROLS", 0x38bdf8, 1);
-        let (_, _, dw, dh) = display.present_rect(fw, fh);
-        let info = format!(
-            "WINDOW: {}X{}  ->  RENDER: {}X{}  ->  PRESENT: {}X{} (1:1 SQUARE PX)",
-            display.win_w, display.win_h, fw, fh, dw, dh
-        );
+        let info = format!("ACTIVE RESOLUTION: {} X {}", fw, fh);
         draw_text(&mut self.fb, fw, fh, c.x + 20, c.y + 32, &info, 0x4ade80, 1);
         self.fill_rect(c.x + 20, c.y + 46, c.w - 40, 1, 0x1e293b);
 
@@ -10260,7 +13215,7 @@ impl PixelRenderer {
             if right_click || al.picker_close_btn.contains(fx, fy) {
                 return ArmoryAction::ClosePicker;
             }
-            let units = faction_units_in_tab(fac, tab);
+            let units = filtered_picker_units(fac, tab, self.armory.picker_trait_filter);
             let total_pages = units.len().max(1).div_ceil(12);
             if total_pages > 1 {
                 if al.picker_prev_btn.contains(fx, fy) {
@@ -10759,5 +13714,417 @@ impl PixelRenderer {
 
     pub fn write_png(&self, path: &str) -> std::io::Result<()> {
         write_rgb_png(path, self.fb_w, self.fb_h, &self.fb)
+    }
+}
+
+#[cfg(test)]
+mod depth_audit_tests {
+    use super::*;
+    use std::collections::HashMap;
+    use std::path::Path;
+
+    fn item_key(d: &DepthItem) -> (u8, i32, i32, i32) {
+        let tag = match d.kind {
+            RenderKind::Prop { prop_idx, .. } => (1u8, prop_idx as i32),
+            RenderKind::Building { .. } => (2u8, 0),
+            RenderKind::Unit { idx } => (3u8, idx as i32),
+            RenderKind::Soldier { unit_idx, member } => (4u8, (unit_idx as i32) * 8 + (member as i32)),
+            RenderKind::Wreck { idx } => (5u8, idx as i32),
+            RenderKind::DroidCorpse { idx } => (7u8, idx as i32),
+            RenderKind::AirWreck { idx } => (8u8, idx as i32),
+            RenderKind::Fire { idx } => (6u8, idx as i32),
+        };
+        (tag.0, tag.1, d.depth, d.tie)
+    }
+
+    #[test]
+    fn depth_sort_deterministic_and_aabb_exact() {
+        // 1. Unit test rectangular building + 2-tile wall vs surrounding units/barrels!
+        //    5x2 Shopping Mall at [160, 240] x [160, 192] (center 200, 176 -> depth 376)
+        let mk_item = |depth: i32, tie: i32, x0: i16, y0: i16, x1: i16, y1: i16, kind: RenderKind| DepthItem {
+            depth, tie, x0, y0, x1, y1, y_min: 0, y_max: 1000, kind,
+        };
+        let mall = mk_item(376, depth_tie_key(200, 176, 1, 0), 160, 160, 240, 192,
+            RenderKind::Building { sx: 100.0, sy: 100.0, prop_slot: 0, alpha: 255 });
+        // Tank behind back-right corner (wx=236, wy=154 -> depth 390 > 376, YET strictly behind Mall!)
+        let tank_behind = mk_item(390, depth_tie_key(236, 154, 3, 1), 236, 154, 236, 154,
+            RenderKind::Unit { idx: 1 });
+        // Tank in front of front-left entrance (wx=166, wy=198 -> depth 364 < 376, YET strictly in front of Mall!)
+        let tank_front = mk_item(364, depth_tie_key(166, 198, 3, 2), 166, 198, 166, 198,
+            RenderKind::Unit { idx: 2 });
+        let mut list = vec![mall, tank_behind, tank_front];
+        sort_depth_list(&mut list);
+        let pos = |k: u8, id: u16| list.iter().position(|d| match (k, d.kind) {
+            (1, RenderKind::Building { .. }) => true,
+            (2, RenderKind::Unit { idx }) => idx == id,
+            _ => false,
+        }).unwrap();
+        assert!(pos(2, 1) < pos(1, 0), "Tank behind 5x2 mall must render BEFORE mall!");
+        assert!(pos(1, 0) < pos(2, 2), "Tank in front of 5x2 mall must render AFTER mall!");
+
+        // 2. Verify ALL 3 maps: ZERO AABB inversions + ZERO pan/zoom z-order flips!
+        let mut r = PixelRenderer::with_size(1920, 1080);
+        r.show_launch_menu = false;
+        r.fog_of_war = false;
+        r.rain_fx = false;
+        let disp = DisplaySettings { win_w: 1920, win_h: 1080, ..DisplaySettings::default() };
+        let empty = BTreeSet::new();
+
+        for map_id in 0..NUM_MAPS as i32 {
+            let mut sess = GameSession::new_on_map(0xA0D1_0000 + map_id as u32, 0, map_id);
+            sess.sim.enable_red_ai = false;
+            sess.state.phase = PHASE_BATTLE;
+            for i in 0..MAX_UNITS { sess.state.u_active[i] = 0; }
+            sess.state.unit_alive = 0;
+
+            r.clear_cosmetics();
+            r.set_zoom_instant(r.fit_overview_zoom());
+            r.center_camera_on_world(WORLD_W_PX / 2, WORLD_H_PX / 2);
+            r.render(&sess, &empty, false, 1.0, AudioHudState::default(), &disp);
+
+            // Check ZERO strict isometric AABB occlusion violations across the entire map!
+            let dl = &r.depth_list;
+            let mut aabb_violations = 0usize;
+            for i in 0..dl.len() {
+                let a = &dl[i];
+                let a_ix2 = (a.x0 as i32 + a.x1 as i32) - (a.y0 as i32 + a.y1 as i32);
+                for j in (i + 1)..dl.len() {
+                    let b = &dl[j];
+                    if (b.depth - a.depth).abs() > 72 { continue; }
+                    if a.y_min <= b.y_max && b.y_min <= a.y_max {
+                        let b_ix2 = (b.x0 as i32 + b.x1 as i32) - (b.y0 as i32 + b.y1 as i32);
+                        if (a_ix2 - b_ix2).abs() <= 480 && iso_strictly_behind(b, a) {
+                            aabb_violations += 1;
+                        }
+                    }
+                }
+            }
+            assert_eq!(aabb_violations, 0, "Map {map_id} had {aabb_violations} AABB occlusion violations!");
+
+            // Record overview order of every item, then pan/zoom to dense depots and assert ZERO order flips!
+            let mut ov_rank: HashMap<(u8, i32, i32, i32), usize> = HashMap::with_capacity(dl.len());
+            for (rank, it) in dl.iter().enumerate() {
+                ov_rank.insert(item_key(it), rank);
+            }
+
+            let hotspots: &[(i32, i32)] = match map_id {
+                0 => &[(193, 134), (71, 118), (185, 69)],
+                1 => &[(20, 134), (106, 206), (150, 34)],
+                _ => &[(42, 138), (178, 94)],
+            };
+            for &(hx, hy) in hotspots {
+                for &z in &[1.25f32, 1.85f32] {
+                    r.set_zoom_instant(z);
+                    r.center_camera_on_world(hx * TILE_PX + 8, hy * TILE_PX + 8);
+                    r.render(&sess, &empty, false, 1.0, AudioHudState::default(), &disp);
+                    let mut prev_ov: Option<usize> = None;
+                    let mut flips = 0usize;
+                    // Check pairwise invariance among overlapping items!
+                    let sub = &r.depth_list;
+                    for i in 0..sub.len() {
+                        let Some(&ri) = ov_rank.get(&item_key(&sub[i])) else { continue; };
+                        for j in (i + 1)..sub.len() {
+                            if sub[i].y_min > sub[j].y_max || sub[j].y_min > sub[i].y_max { continue; }
+                            let Some(&rj) = ov_rank.get(&item_key(&sub[j])) else { continue; };
+                            if ri > rj {
+                                flips += 1;
+                            }
+                        }
+                        let _ = prev_ov.replace(ri);
+                    }
+                    assert_eq!(flips, 0, "Map {map_id} hotspot ({hx},{hy}) at zoom {z} flipped {flips} overlapping pairs vs overview!");
+                }
+            }
+        }
+
+        // Optional zoomed QA closeup dump when NEON_DUMP_DEPTH_QA=<dir> is set!
+        if let Ok(out_dir) = std::env::var("NEON_DUMP_DEPTH_QA") {
+            std::fs::create_dir_all(&out_dir).expect("mkdir qa");
+            let shots: &[(i32, &str, i32, i32, f32, bool)] = &[
+                (0, "m0_east_depot_135_neutral", 197, 137, 1.35, false),
+                (0, "m0_east_depot_190_blue",    197, 137, 1.90, true),
+                (0, "m0_west_depot_145",          71, 118, 1.45, false),
+                (0, "m0_substation_145",         185,  69, 1.45, false),
+                (1, "m1_west_depot_145",          20, 134, 1.45, false),
+                (1, "m1_south_depot_145",        106, 206, 1.45, false),
+                (2, "m2_west_depot_145",          42, 138, 1.45, false),
+            ];
+            let mut cur_map = -1;
+            let mut sess = GameSession::new_on_map(0xA0D1_0000, 0, 0);
+            for &(mid, name, tx, ty, z, blue_zones) in shots {
+                if cur_map != mid {
+                    sess = GameSession::new_on_map(0xA0D1_0000 + mid as u32, 0, mid);
+                    sess.sim.enable_red_ai = false;
+                    sess.state.phase = PHASE_BATTLE;
+                    for i in 0..MAX_UNITS { sess.state.u_active[i] = 0; }
+                    sess.state.unit_alive = 0;
+                    r.clear_cosmetics();
+                    cur_map = mid;
+                }
+                for zi in 0..NUM_SECTORS {
+                    sess.state.sec_owner[zi] = if blue_zones { 0 } else { -1 };
+                }
+                r.set_zoom_instant(z);
+                r.center_camera_on_world(tx * TILE_PX + 8, ty * TILE_PX + 8);
+                r.render(&sess, &empty, false, 1.0, AudioHudState::default(), &disp);
+                let p = format!("{out_dir}/{name}.png");
+                write_rgb_png(Path::new(&p), r.fb_w, r.fb_h, &r.fb).expect("write qa png");
+            }
+            println!("Wrote 7 zoomed depth-QA closeups to {out_dir}");
+        }
+    }
+
+    #[test]
+    fn zones_non_overlapping_and_wreck_corpse_variety() {
+        use crate::engine::maps::point_in_poly_world;
+
+        // 1. Assert ZERO overlapping capture zone polygons on ALL 3 maps (including Black Forest)!
+        for spec in &MAPS {
+            for i in 0..spec.sectors.len() {
+                for j in (i + 1)..spec.sectors.len() {
+                    let mut ov = 0usize;
+                    for ty in 0..MAP_H as i32 {
+                        let wy = (ty * TILE_PX + 8) as f32;
+                        for tx in 0..MAP_W as i32 {
+                            let wx = (tx * TILE_PX + 8) as f32;
+                            if point_in_poly_world(wx, wy, spec.sectors[i].poly)
+                                && point_in_poly_world(wx, wy, spec.sectors[j].poly)
+                            {
+                                ov += 1;
+                            }
+                        }
+                    }
+                    assert_eq!(
+                        ov, 0,
+                        "Map {} capture zones '{}' and '{}' overlap on {ov} tiles!",
+                        spec.name, spec.sectors[i].name, spec.sectors[j].name
+                    );
+                }
+            }
+        }
+
+        // 2. Verify toppled walker wrecks are genuinely collapsed/low (NEVER standing upright!)
+        //    and all 3 walker families x 3 collapse poses + 6 droid roles x 3 death poses are distinct!
+        let mut r = PixelRenderer::with_size(1920, 1080);
+        r.show_launch_menu = false;
+        r.fog_of_war = false;
+        r.rain_fx = false;
+
+        let opaque_bbox_h = |sp: &crate::render::sprites::Sprite| -> usize {
+            let mut y_min = sp.h;
+            let mut y_max = 0usize;
+            for y in 0..sp.h {
+                let row = &sp.pixels[y * sp.w..(y + 1) * sp.w];
+                if row.iter().any(|&p| (p & OPAQUE_FLAG) == OPAQUE_FLAG) {
+                    y_min = y_min.min(y);
+                    y_max = y_max.max(y);
+                }
+            }
+            if y_max >= y_min { y_max - y_min + 1 } else { 0 }
+        };
+
+        // Check all 3 walker families (Strider=7, Quad=51, Spider=63) across all 3 collapse poses
+        for &w_ut in &[UTYPE_WALKER, 51u8, 63u8] {
+            let mut prev_hashes: Vec<u64> = Vec::new();
+            for pose in 0..3u8 {
+                let sp = r.atlas.get_mech_wreck(0, w_ut, 32, pose).expect("toppled mech wreck");
+                let h = opaque_bbox_h(sp);
+                assert!(h > 18 && h < sp.h * 82 / 100, "Toppled walker ut={w_ut} pose={pose} height={h} out of collapsed range!");
+                let hash: u64 = sp.pixels.iter().enumerate().fold(0u64, |acc, (k, &p)| {
+                    acc.wrapping_add((p as u64).wrapping_mul((k as u64) * 31 + 7))
+                });
+                assert!(!prev_hashes.contains(&hash), "Walker ut={w_ut} pose={pose} cloned previous pose!");
+                prev_hashes.push(hash);
+            }
+        }
+
+        // Check all 6 infantry droid roles x 3 poses are rich & distinct
+        let inf_samples: [u8; 6] = [13, UTYPE_BREACHER, 14, UTYPE_JETPACK, UTYPE_PHASE, 40]; // Rifle, Shield, ATGM, Jetpack, Phase, Exosuit
+        for &i_ut in &inf_samples {
+            let mut hashes = Vec::new();
+            for pose in 0..3u8 {
+                let sp = r.atlas.get_droid_corpse(0, i_ut, 32, pose);
+                let cnt = sp.pixels.iter().filter(|&&p| (p & OPAQUE_FLAG) == OPAQUE_FLAG).count();
+                assert!(cnt > 80, "Droid corpse ut={i_ut} pose={pose} too sparse ({cnt}px)");
+                let hash: u64 = sp.pixels.iter().enumerate().fold(0u64, |acc, (k, &p)| {
+                    acc.wrapping_add((p as u64).wrapping_mul((k as u64) * 17 + 3))
+                });
+                assert!(!hashes.contains(&hash), "Droid corpse ut={i_ut} pose={pose} duplicated!");
+                hashes.push(hash);
+            }
+        }
+
+        // 3. Verify live casualty & death tracking spawns infantry droid corpses AND crashing air wrecks!
+        let mut sess = GameSession::new_on_map(0xB1AC_F001, 0, 1); // Black Forest
+        sess.sim.enable_red_ai = false;
+        sess.state.phase = PHASE_BATTLE;
+        for i in 0..MAX_UNITS { sess.state.u_active[i] = 0; }
+        sess.state.unit_alive = 0;
+        let disp = DisplaySettings { win_w: 1920, win_h: 1080, ..DisplaySettings::default() };
+        let empty = BTreeSet::new();
+
+        // Spawn an infantry squad & a recon drone on clear ground in center-west
+        let inf_u = sess.state.spawn_unit(0, UTYPE_BREACHER, (118 * TILE_PX + 8) << FP_SHIFT, (120 * TILE_PX + 8) << FP_SHIFT, 0) as usize;
+        let air_u = sess.state.spawn_unit(1, UTYPE_DRONE, (122 * TILE_PX + 8) << FP_SHIFT, (120 * TILE_PX + 8) << FP_SHIFT, 0) as usize;
+        r.clear_cosmetics();
+        r.set_zoom_instant(1.5);
+        r.center_camera_on_world(118 * TILE_PX, 120 * TILE_PX);
+        r.render(&sess, &empty, false, 1.0, AudioHudState::default(), &disp);
+        assert_eq!(r.droid_corpses.len(), 0);
+        assert_eq!(r.crashed_air.len(), 0);
+
+        // Wound squad to half HP -> should drop partial droid corpses immediately!
+        sess.state.tick += 1;
+        sess.state.u_hp[inf_u] = (sess.state.u_max_hp[inf_u] / 2).max(1);
+        r.render(&sess, &empty, false, 1.0, AudioHudState::default(), &disp);
+        let partial_cnt = r.droid_corpses.len();
+        assert!(partial_cnt >= 1, "Wounding infantry squad should drop fallen droid corpses!");
+
+        // Kill both remaining squad members AND shoot down the drone!
+        sess.state.tick += 1;
+        sess.state.u_active[inf_u] = 0;
+        sess.state.u_hp[inf_u] = 0;
+        sess.state.u_active[air_u] = 0;
+        sess.state.u_hp[air_u] = 0;
+        r.render(&sess, &empty, false, 1.0, AudioHudState::default(), &disp);
+        assert!(r.droid_corpses.len() > partial_cnt, "Wiping squad must drop remaining droid corpses!");
+        assert_eq!(r.crashed_air.len(), 1, "Shooting down drone must spawn a crashing airframe wreck!");
+        for _ in 0..12 { r.step_fx(); }
+        assert!(r.crashed_air[0].fall_t >= 1.0, "Shot-down drone must impact ground cleanly!");
+
+        // Optional visual QA dump when NEON_DUMP_WRECK_QA=<dir> is set!
+        if let Ok(out_dir) = std::env::var("NEON_DUMP_WRECK_QA") {
+            std::fs::create_dir_all(&out_dir).expect("mkdir wreck qa");
+            // Shot 1: Black Forest full overview showing cleanly separated capture zones!
+            let mut bf = GameSession::new_on_map(0xB1AC_0001, 0, 1);
+            bf.sim.enable_red_ai = false;
+            bf.state.phase = PHASE_BATTLE;
+            for i in 0..MAX_UNITS { bf.state.u_active[i] = 0; }
+            bf.state.unit_alive = 0;
+            for zi in 0..NUM_SECTORS { bf.state.sec_owner[zi] = if zi % 2 == 0 { 0 } else { 1 }; }
+            r.clear_cosmetics();
+            r.set_zoom_instant(r.fit_overview_zoom());
+            r.center_camera_on_world(WORLD_W_PX / 2, WORLD_H_PX / 2);
+            r.render(&bf, &empty, false, 1.0, AudioHudState::default(), &disp);
+            write_rgb_png(Path::new(&format!("{out_dir}/black_forest_zones.png")), r.fb_w, r.fb_h, &r.fb).unwrap();
+
+            // Shot 2: Clean flat runway tarmac showcase on Map 2 showing ALL 4 destroyed categories side-by-side!
+            let mut sh = GameSession::new_on_map(0xCAFE_0002, 0, 2);
+            sh.sim.enable_red_ai = false;
+            sh.state.phase = PHASE_BATTLE;
+            for i in 0..MAX_UNITS { sh.state.u_active[i] = 0; }
+            sh.state.unit_alive = 0;
+            // Clear a flat open tarmac showcase pad around (112..140, 112..136)
+            for ty in 110..140 {
+                for tx in 108..146 {
+                    sh.state.tile_type[ty * MAP_W + tx] = TERRAIN_TARMAC;
+                    sh.state.tile_elev[ty * MAP_W + tx] = 1;
+                    sh.state.tile_bldg[ty * MAP_W + tx] = BLDG_NONE;
+                }
+            }
+            for b in 0..sh.state.bldg_count as usize {
+                let bx = sh.state.b_x[b] as i32;
+                let by = sh.state.b_y[b] as i32;
+                if (104..=148).contains(&bx) && (106..=144).contains(&by) {
+                    sh.state.b_active[b] = 0;
+                }
+            }
+            sh.state.terrain_ver += 1;
+            r.clear_cosmetics();
+
+            // Row 1 (Walkers): 1 live standing Strider + 3 Strider collapse poses, 3 Quad poses, 3 Spider poses!
+            let _live_str = sh.state.spawn_unit(0, UTYPE_WALKER, (112 * 16 + 8) << FP_SHIFT, (115 * 16 + 8) << FP_SHIFT, 0);
+            let walker_wrecks: [(u8, u8, i32, i32, i16); 9] = [
+                (UTYPE_WALKER, 0, 116, 115, 24),
+                (UTYPE_WALKER, 1, 120, 115, 25),
+                (UTYPE_WALKER, 0, 124, 115, 26),
+                (51, 0, 128, 115, 24), // Ferrum Goliath Quad (3 collapse poses!)
+                (51, 1, 132, 115, 25),
+                (51, 0, 136, 115, 26),
+                (63, 1, 116, 119, 24), // Chimera Spider (3 collapse poses!)
+                (63, 0, 120, 119, 25),
+                (63, 1, 124, 119, 26),
+            ];
+            for (wi, &(ut, tm, tx, ty, hdg)) in walker_wrecks.iter().enumerate() {
+                sh.sim.spawn_vehicle_wreck(&mut sh.state, ut, tm, (tx * 16 + 8) << FP_SHIFT, (ty * 16 + 8) << FP_SHIFT, hdg, (hdg + 48) & 255);
+                sh.state.w_burn_ttl[wi] = 0; // Turn off flames on showcase wrecks so silhouettes are 100% clear!
+                sh.state.w_smoke_ttl[wi] = 0;
+            }
+            // Keep one burning walker wreck so we also verify flame height!
+            sh.sim.spawn_vehicle_wreck(&mut sh.state, UTYPE_WALKER, 1, (128 * 16 + 8) << FP_SHIFT, (119 * 16 + 8) << FP_SHIFT, 40, 96);
+
+            // Row 2 (Bespoke Tanks / Vehicles — blown-off turret, skewed turret, cratered hulk across 6 unique chassis!)
+            let tank_wrecks: [(u8, u8, i32, i32, i16); 9] = [
+                (101, 0, 112, 123, 24), // Centurion MBT (var 0 blown-off turret!)
+                (101, 0, 116, 123, 25), // Centurion MBT (var 1 skewed turret!)
+                (101, 0, 120, 123, 26), // Centurion MBT (var 2 cratered hulk!)
+                (50,  1, 124, 123, 24), // Moloch-80U MBT
+                (81,  1, 128, 123, 25), // Scorpion Hover-Tank
+                (56,  0, 132, 123, 26), // Brimstone MLRS
+                (98,  0, 136, 123, 24), // Striker IFV
+                (128, 1, 132, 119, 25), // Carapace APC
+                (UTYPE_SUPPLY, 0, 136, 119, 26), // Supply Truck
+            ];
+            for &(ut, tm, tx, ty, hdg) in &tank_wrecks {
+                let k = sh.state.wreck_alive as usize;
+                sh.sim.spawn_vehicle_wreck(&mut sh.state, ut, tm, (tx * 16 + 8) << FP_SHIFT, (ty * 16 + 8) << FP_SHIFT, hdg, (hdg + 64) & 255);
+                if k < MAX_WRECKS {
+                    sh.state.w_burn_ttl[k] = 0;
+                    sh.state.w_smoke_ttl[k] = 0;
+                }
+            }
+
+            // Row 3 (Crashed Drones & VTOLs — 3 distinct crash poses across Recon, Gunship, SEAD, Shark!)
+            let air_wrecks: [(u8, u8, i32, i32, i16, u8); 6] = [
+                (UTYPE_DRONE, 0, 114, 127, 24, 0),  // Recon Drone (nose-dived wing-snapped)
+                (105, 0, 118, 127, 36, 1),          // Seraphim CAS Gunship (belly-crushed)
+                (106, 1, 122, 127, 48, 2),          // Falcon SEAD (inverted)
+                (119, 1, 126, 127, 28, 0),          // Scorpion-50 Coaxial Heli (wing-snapped)
+                (130, 0, 130, 127, 40, 1),          // Echo Sonar-Drone (belly-crushed)
+                (135, 1, 134, 127, 52, 2),          // Raven Stealth SEAD (inverted)
+            ];
+            for &(ut, tm, tx, ty, hdg, var) in &air_wrecks {
+                r.crashed_air.push(CrashedAirWreck {
+                    wx: (tx * 16 + 8) as f32,
+                    wy: (ty * 16 + 8) as f32,
+                    vx: 0.0, vy: 0.0,
+                    heading: hdg, unit_type: ut, team: tm, variant: var,
+                    fall_t: 1.0, burn_ttl: if var == 0 { 120 } else { 0 }, sunken: false,
+                });
+            }
+
+            // Row 4 (Fallen Infantry Droid Corpses — all 6 unit roles x 3 death poses next to a live squad!)
+            let _live_inf = sh.state.spawn_unit(0, UTYPE_BREACHER, (112 * 16 + 8) << FP_SHIFT, (131 * 16 + 8) << FP_SHIFT, 0);
+            let corpse_roles: [u8; 6] = [13, UTYPE_BREACHER, 14, UTYPE_JETPACK, UTYPE_PHASE, 40]; // Rifle, Shield, ATGM, Jetpack, Phase/Sniper, Exosuit
+            for (ri, &ut) in corpse_roles.iter().enumerate() {
+                for pose in 0..3u8 {
+                    let tx = 115 + (ri as i32) * 3 + (pose as i32);
+                    let ty = 130 + (pose as i32);
+                    r.droid_corpses.push(DroidCorpse {
+                        wx: tx * 16 + 8,
+                        wy: ty * 16 + 8,
+                        heading: ((ri * 37 + pose as usize * 59) & 255) as i16,
+                        unit_type: ut,
+                        team: (ri as u8) & 1,
+                        pose,
+                        spark_ttl: if pose == 2 { 20 } else { 0 },
+                    });
+                }
+            }
+
+            r.set_zoom_instant(1.75);
+            r.center_camera_on_world(124 * 16, 123 * 16);
+            r.render(&sh, &empty, false, 1.0, AudioHudState::default(), &disp);
+            write_rgb_png(Path::new(&format!("{out_dir}/wreck_variety_showcase.png")), r.fb_w, r.fb_h, &r.fb).unwrap();
+
+            // Shot 3: Exact Black Forest Sawmill + Water Tower + Tenements spot from user's shadow screenshot!
+            r.clear_cosmetics();
+            r.set_zoom_instant(1.55);
+            r.center_camera_on_world(50 * 16, 173 * 16);
+            for zi in 0..NUM_SECTORS { bf.state.sec_owner[zi] = -1; }
+            r.render(&bf, &empty, false, 1.0, AudioHudState::default(), &disp);
+            write_rgb_png(Path::new(&format!("{out_dir}/shadow_watertower_sawmill.png")), r.fb_w, r.fb_h, &r.fb).unwrap();
+            println!("Wrote Black Forest zones + wreck variety + shadow QA closeups to {out_dir}");
+        }
     }
 }

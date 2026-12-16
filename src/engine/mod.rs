@@ -7,6 +7,7 @@ pub mod maps;
 pub mod math;
 pub mod pathfinding;
 pub mod replay;
+pub mod settings;
 pub mod sim;
 pub mod state;
 pub mod types;

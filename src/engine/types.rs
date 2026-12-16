@@ -36,17 +36,17 @@ pub const MAX_FIRES: usize = 64;
 pub const MAX_WRECKS: usize = 64;
 pub const MAX_BUILDINGS: usize = 480; // divisible by 4 -> sprawling asymmetric cities, villages & airbases!
 pub const BLDG_NONE: u16 = 0xFFFF;
-pub const BLDG_VARIANT_COUNT: usize = 8;
+pub const BLDG_VARIANT_COUNT: usize = 16;
 pub const MAX_EVENTS: usize = 160;
 pub const NUM_SECTORS: usize = 5;
 pub const NUM_MAPS: usize = 3;
 
 // Building Height Tiers (Stories -> Weapon Range Bonus, Optics Bonus, Accuracy Bonus, Roof Z)
-//   stories = 1: Low Bunker / Hangar / Warehouse / Bio-Dome (1-2F) -> +12% range, +10% optics
-//   stories = 2: Mid Hab-Block / Tenement / Foundry (3-4F)         -> +24% range, +18% optics
-//   stories = 3: Tall Arcology Spire / Commercial Tower (5F+)      -> +38% range, +28% optics
-pub const BLDG_RANGE_PCT: [i32; 4] = [100, 112, 124, 138];
-pub const BLDG_OPTICS_PCT: [i32; 4] = [100, 110, 118, 128];
+//   stories = 1: Low Bunker / Hangar / Warehouse / Substation (1-2F) -> +12% range, +10% optics
+//   stories = 2: Mid Hab-Block / Tenement / Civic Hall / Foundry (3F) -> +26% range, +22% optics
+//   stories = 3: Tall Brutalist Spire / Glassless Tower / Watchtower  -> +45% range, +40% optics
+pub const BLDG_RANGE_PCT: [i32; 4] = [100, 112, 126, 145];
+pub const BLDG_OPTICS_PCT: [i32; 4] = [100, 110, 122, 140];
 pub const BLDG_ACC_ADD: [i32; 4] = [0, 8, 12, 15];
 pub const BLDG_ROOF_Z_PX: [i32; 4] = [0, 20, 34, 52];
 pub const BLDG_TIER_NAME: [&str; 4] = ["OPEN", "LOW BLDG [1-2F]", "MID BLOCK [3-4F]", "TALL SPIRE [5F+]"];
@@ -60,6 +60,14 @@ pub const BVAR_RELAY: u8 = 4;      // Comms / Radar Relay Complex
 pub const BVAR_TENEMENT: u8 = 5;   // Lived-In Town Residential Block (warm amber windows)
 pub const BVAR_SILO: u8 = 6;       // Industrial Refinery Storage Silo / Tanks
 pub const BVAR_HANGAR: u8 = 7;     // Civic Transit Hub / Armored Hangar
+pub const BVAR_FARMHOUSE: u8 = 8;    // Desolate Rural Stone/Corrugated Farmhouse (1F/2F garrisonable!)
+pub const BVAR_BARN: u8 = 9;         // Run-Down Corrugated Barn & Rural Grain Silo Shed (1F/2F garrisonable!)
+pub const BVAR_MALL: u8 = 10;        // Brutalist Shopping Mall / Commercial Retail Arcade (anchors CarParks!)
+pub const BVAR_AIR_TERMINAL: u8 = 11;// Brutalist Airbase Passenger & Cargo Terminal Hall
+pub const BVAR_RAIL_STATION: u8 = 12;// Post-Industrial Freight & Commuter Railhead Terminal Station
+pub const BVAR_UTILITY: u8 = 13;     // Municipal Brick Pump House (1F) / HV Substation Control Blockhouse (2F)
+pub const BVAR_TOWER_UTIL: u8 = 14;  // Hyperbolic Concrete Cooling Tower (3x3/3F) / Elevated Rusted Water Tower (2x2)
+pub const BVAR_SAWMILL: u8 = 15;     // Corrugated Timber Sawmill & Sawdust Cyclone Processing Hall
 
 // Spatial Hash Grid (8x8 tiles = 128x128 px per cell -> 30x30 = 900 cells!)
 pub const GRID_SHIFT: i32 = 7 + FP_SHIFT;
@@ -119,20 +127,20 @@ pub struct TerrainProps {
 }
 
 pub const TERRAIN_PROPS: [TerrainProps; TERRAIN_COUNT] = [
-    TerrainProps { name: "OPEN MEADOW",         blocks_inf: false, blocks_veh: false, blocks_walker: false, blocks_vision: false, optical_height: 0, conceal_mul10: 10, inf_dmg_pct: 100, speed_inf_pct: 95,  speed_wlk_pct: 92,  speed_whl_pct: 82,  flammability_pct: 15 },
+    TerrainProps { name: "ASH WASTES",          blocks_inf: false, blocks_veh: false, blocks_walker: false, blocks_vision: false, optical_height: 0, conceal_mul10: 10, inf_dmg_pct: 100, speed_inf_pct: 95,  speed_wlk_pct: 92,  speed_whl_pct: 82,  flammability_pct: 0  },
     TerrainProps { name: "MAG-HIGHWAY",         blocks_inf: false, blocks_veh: false, blocks_walker: false, blocks_vision: false, optical_height: 0, conceal_mul10: 10, inf_dmg_pct: 100, speed_inf_pct: 120, speed_wlk_pct: 125, speed_whl_pct: 175, flammability_pct: 0  },
-    TerrainProps { name: "LIGHT WOODS",         blocks_inf: false, blocks_veh: false, blocks_walker: false, blocks_vision: false, optical_height: 0, conceal_mul10: 32, inf_dmg_pct: 60,  speed_inf_pct: 76,  speed_wlk_pct: 64,  speed_whl_pct: 40,  flammability_pct: 60 },
-    TerrainProps { name: "DENSE FOREST",        blocks_inf: false, blocks_veh: true,  blocks_walker: true,  blocks_vision: true,  optical_height: 1, conceal_mul10: 32, inf_dmg_pct: 52,  speed_inf_pct: 60,  speed_wlk_pct: 0,   speed_whl_pct: 0,   flammability_pct: 80 },
+    TerrainProps { name: "LOW WALLS / COVER",   blocks_inf: false, blocks_veh: true,  blocks_walker: true,  blocks_vision: false, optical_height: 0, conceal_mul10: 32, inf_dmg_pct: 60,  speed_inf_pct: 76,  speed_wlk_pct: 0,   speed_whl_pct: 0,   flammability_pct: 55 },
+    TerrainProps { name: "DENSE SCRAPYARD",     blocks_inf: false, blocks_veh: true,  blocks_walker: true,  blocks_vision: true,  optical_height: 1, conceal_mul10: 32, inf_dmg_pct: 52,  speed_inf_pct: 60,  speed_wlk_pct: 0,   speed_whl_pct: 0,   flammability_pct: 75 },
     TerrainProps { name: "HAB-BLOCK (GARRISON)",blocks_inf: true,  blocks_veh: true,  blocks_walker: true,  blocks_vision: true,  optical_height: 2, conceal_mul10: 34, inf_dmg_pct: 40,  speed_inf_pct: 50,  speed_wlk_pct: 0,   speed_whl_pct: 0,   flammability_pct: 25 },
     TerrainProps { name: "COLLAPSED RUINS",     blocks_inf: false, blocks_veh: true,  blocks_walker: true,  blocks_vision: false, optical_height: 0, conceal_mul10: 28, inf_dmg_pct: 52,  speed_inf_pct: 55,  speed_wlk_pct: 0,   speed_whl_pct: 0,   flammability_pct: 20 },
-    TerrainProps { name: "DEEP RIVER",          blocks_inf: true,  blocks_veh: true,  blocks_walker: false, blocks_vision: false, optical_height: 0, conceal_mul10: 10, inf_dmg_pct: 100, speed_inf_pct: 0,   speed_wlk_pct: 42,  speed_whl_pct: 0,   flammability_pct: 0  },
+    TerrainProps { name: "TOXIC WATER",         blocks_inf: true,  blocks_veh: true,  blocks_walker: false, blocks_vision: false, optical_height: 0, conceal_mul10: 10, inf_dmg_pct: 100, speed_inf_pct: 0,   speed_wlk_pct: 42,  speed_whl_pct: 0,   flammability_pct: 0  },
     TerrainProps { name: "ARCOLOGY BLAST WALL", blocks_inf: true,  blocks_veh: true,  blocks_walker: true,  blocks_vision: true,  optical_height: 2, conceal_mul10: 10, inf_dmg_pct: 100, speed_inf_pct: 0,   speed_wlk_pct: 0,   speed_whl_pct: 0,   flammability_pct: 0  },
     TerrainProps { name: "HILL PASS / RAMP",    blocks_inf: false, blocks_veh: false, blocks_walker: false, blocks_vision: false, optical_height: 0, conceal_mul10: 10, inf_dmg_pct: 100, speed_inf_pct: 100, speed_wlk_pct: 105, speed_whl_pct: 125, flammability_pct: 0  },
     TerrainProps { name: "AIRFIELD TARMAC",     blocks_inf: false, blocks_veh: false, blocks_walker: false, blocks_vision: false, optical_height: 0, conceal_mul10: 10, inf_dmg_pct: 105, speed_inf_pct: 110, speed_wlk_pct: 120, speed_whl_pct: 155, flammability_pct: 0  },
-    TerrainProps { name: "HYDROPONIC FARM",     blocks_inf: false, blocks_veh: false, blocks_walker: false, blocks_vision: false, optical_height: 0, conceal_mul10: 22, inf_dmg_pct: 75,  speed_inf_pct: 78,  speed_wlk_pct: 72,  speed_whl_pct: 54,  flammability_pct: 40 },
-    TerrainProps { name: "INDUSTRIAL FOUNDRY",  blocks_inf: false, blocks_veh: false, blocks_walker: false, blocks_vision: false, optical_height: 0, conceal_mul10: 18, inf_dmg_pct: 80,  speed_inf_pct: 95,  speed_wlk_pct: 100, speed_whl_pct: 110, flammability_pct: 30 },
+    TerrainProps { name: "SLAG BASIN",          blocks_inf: false, blocks_veh: false, blocks_walker: false, blocks_vision: false, optical_height: 0, conceal_mul10: 22, inf_dmg_pct: 75,  speed_inf_pct: 78,  speed_wlk_pct: 72,  speed_whl_pct: 54,  flammability_pct: 12 },
+    TerrainProps { name: "INDUSTRIAL FOUNDRY",  blocks_inf: false, blocks_veh: false, blocks_walker: false, blocks_vision: false, optical_height: 0, conceal_mul10: 18, inf_dmg_pct: 80,  speed_inf_pct: 95,  speed_wlk_pct: 100, speed_whl_pct: 110, flammability_pct: 8  },
     TerrainProps { name: "CIVIC PLAZA",         blocks_inf: false, blocks_veh: false, blocks_walker: false, blocks_vision: false, optical_height: 0, conceal_mul10: 12, inf_dmg_pct: 95,  speed_inf_pct: 115, speed_wlk_pct: 110, speed_whl_pct: 135, flammability_pct: 0  },
-    TerrainProps { name: "RIVER FORD",          blocks_inf: false, blocks_veh: false, blocks_walker: false, blocks_vision: false, optical_height: 0, conceal_mul10: 10, inf_dmg_pct: 115, speed_inf_pct: 52,  speed_wlk_pct: 68,  speed_whl_pct: 48,  flammability_pct: 0  },
+    TerrainProps { name: "SLUDGE CAUSEWAY",     blocks_inf: false, blocks_veh: false, blocks_walker: false, blocks_vision: false, optical_height: 0, conceal_mul10: 10, inf_dmg_pct: 115, speed_inf_pct: 52,  speed_wlk_pct: 68,  speed_whl_pct: 48,  flammability_pct: 0  },
     TerrainProps { name: "VEHICLE WRECK",       blocks_inf: false, blocks_veh: true,  blocks_walker: true,  blocks_vision: false, optical_height: 0, conceal_mul10: 24, inf_dmg_pct: 58,  speed_inf_pct: 62,  speed_wlk_pct: 0,   speed_whl_pct: 0,   flammability_pct: 20 },
 ];
 
@@ -661,12 +669,13 @@ pub struct VisualEvent {
     pub x1: i16,
     pub y1: i16,
     pub val: i16,
+    pub src_unit: i16,
     pub text: &'static str,
 }
 
 impl Default for VisualEvent {
     fn default() -> Self {
-        Self { kind: 0, team: 0, x0: 0, y0: 0, x1: 0, y1: 0, val: 0, text: "" }
+        Self { kind: 0, team: 0, x0: 0, y0: 0, x1: 0, y1: 0, val: 0, src_unit: -1, text: "" }
     }
 }
 

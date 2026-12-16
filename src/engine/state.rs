@@ -188,7 +188,7 @@ pub struct SimState {
 
     // Dynamic Fires SoA (MAX_FIRES = 64)
     pub f_active: [u8; MAX_FIRES],
-    pub _pad_f: [u8; MAX_FIRES],
+    pub f_age: [u8; MAX_FIRES],
     pub f_radius: [i16; MAX_FIRES],
     pub f_ttl: [i16; MAX_FIRES],
     pub f_x: [i32; MAX_FIRES],

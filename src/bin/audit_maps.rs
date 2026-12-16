@@ -8,7 +8,8 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use neon_order::engine::maps::{
-    dist_point_to_seg, map_farm_parcels, map_road_splines, map_urban_features, FeatureKind,
+    dist_point_to_seg, map_farm_parcels, map_farmsteads, map_pylon_corridors, map_road_splines,
+    map_ruin_landmarks, map_urban_features, point_in_poly_world, resolve_pylon_tile, FeatureKind,
     MAP2_RUNWAY_CROSS, MAP2_RUNWAY_MAIN, MAPS,
 };
 use neon_order::engine::replay::GameSession;
@@ -453,6 +454,16 @@ fn audit_map(map_id: i32) -> (GameSession, Vec<Issue>) {
                 }
             }
             if !connected {
+                for fs in map_farmsteads(map_id) {
+                    let fcx = (fs.cx * TILE_PX + 8) as f32;
+                    let fcy = (fs.cy * TILE_PX + 8) as f32;
+                    if (ex - fcx).abs() <= 132.0 && (ey - fcy).abs() <= 120.0 {
+                        connected = true;
+                        break;
+                    }
+                }
+            }
+            if !connected {
                 issues.push(Issue {
                     id: next_id,
                     category: "LOOSE ROAD END",
@@ -538,6 +549,154 @@ fn audit_map(map_id: i32) -> (GameSession, Vec<Issue>) {
                 col: 0x38bdf8,
             });
             next_id += 1;
+        }
+        // 8. Check EVERY CarPark is directly paired with a real host building within 5 tiles of its curb!
+        let mut has_host_bldg = false;
+        let nb = s.bldg_count as usize;
+        for b in 0..nb {
+            if s.b_active[b] == 0 { continue; }
+            let bx0 = s.b_x[b] as i32;
+            let by0 = s.b_y[b] as i32;
+            let bx1 = bx0 + s.b_w[b] as i32;
+            let by1 = by0 + s.b_h[b] as i32;
+            let dx = (f.x0 - bx1).max(bx0 - (f.x0 + f.w)).max(0);
+            let dy = (f.y0 - by1).max(by0 - (f.y0 + f.h)).max(0);
+            if dx <= 5 && dy <= 5 {
+                has_host_bldg = true;
+                break;
+            }
+        }
+        if !has_host_bldg {
+            issues.push(Issue {
+                id: next_id,
+                category: "ORPHAN CARPARK",
+                wx: (f.x0 + f.w / 2) * TILE_PX,
+                wy: (f.y0 + f.h / 2) * TILE_PX,
+                w_px: f.w * TILE_PX + 24,
+                h_px: f.h * TILE_PX + 24,
+                desc: format!("CarPark #{fi} at ({},{}) has NO adjacent host building!", f.x0, f.y0),
+                col: 0xfb923c,
+            });
+            next_id += 1;
+        }
+    }
+
+    // 9. Check ZERO power pylons collide with CarParks, Farmsteads, or Landmarks!
+    let farms = map_farmsteads(map_id);
+    let landmarks = map_ruin_landmarks(map_id);
+    for (li, line) in map_pylon_corridors(map_id).iter().enumerate() {
+        for (ni, node) in line.iter().enumerate() {
+            if let Some((ptx, pty)) = resolve_pylon_tile(s, node.tx, node.ty) {
+                let in_feat = feats.iter().any(|f| ptx >= f.x0 && ptx < f.x0 + f.w && pty >= f.y0 && pty < f.y0 + f.h);
+                let in_farm = farms.iter().any(|fs| (ptx - fs.cx).abs() <= 7 && (pty - fs.cy).abs() <= 6);
+                let on_lm = landmarks.iter().any(|lm| (ptx - lm.tx).abs() <= 2 && (pty - lm.ty).abs() <= 2);
+                if in_feat || in_farm || on_lm {
+                    issues.push(Issue {
+                        id: next_id,
+                        category: "PYLON OVERLAP",
+                        wx: ptx * TILE_PX + 8,
+                        wy: pty * TILE_PX + 8,
+                        w_px: 96,
+                        h_px: 96,
+                        desc: format!("Pylon line #{li} node #{ni} at ({ptx},{pty}) overlaps feature/farm/landmark!"),
+                        col: 0xef4444,
+                    });
+                    next_id += 1;
+                }
+            }
+        }
+    }
+
+    // 10. Check EVERY Farmstead actually built >= 2 buildings (farmhouse + barn, ZERO empty slabs!)
+    for (fi, fs) in farms.iter().enumerate() {
+        let mut cnt = 0usize;
+        let nb = s.bldg_count as usize;
+        for b in 0..nb {
+            if s.b_active[b] == 0 { continue; }
+            let bcx = s.b_x[b] as i32 + s.b_w[b] as i32 / 2;
+            let bcy = s.b_y[b] as i32 + s.b_h[b] as i32 / 2;
+            if (bcx - fs.cx).abs() <= 7 && (bcy - fs.cy).abs() <= 6 {
+                cnt += 1;
+            }
+        }
+        if cnt < 2 {
+            issues.push(Issue {
+                id: next_id,
+                category: "EMPTY FARMSTEAD",
+                wx: fs.cx * TILE_PX + 8,
+                wy: fs.cy * TILE_PX + 8,
+                w_px: 180,
+                h_px: 140,
+                desc: format!("Farmstead #{fi} at ({},{}) only built {cnt}/2 buildings!", fs.cx, fs.cy),
+                col: 0xfacc15,
+            });
+            next_id += 1;
+        }
+    }
+
+    // 10b. Check Map 2 runway thresholds are 100% clear of ALL utility landmarks (`COVER 109..=118`)!
+    if (map_id as usize) % NUM_MAPS == 2 {
+        let (ax, ay, bx, by, rhw) = MAP2_RUNWAY_MAIN;
+        let (cx0, cy0, cx1, cy1, chw) = MAP2_RUNWAY_CROSS;
+        for lm in landmarks {
+            if matches!(lm.cover_idx, 109..=118) {
+                let dm = dist_point_to_seg(lm.tx as f32, lm.ty as f32, ax, ay, bx, by);
+                let dc = dist_point_to_seg(lm.tx as f32, lm.ty as f32, cx0, cy0, cx1, cy1);
+                if dm <= rhw + 2.0 || dc <= chw + 2.0 {
+                    issues.push(Issue {
+                        id: next_id,
+                        category: "RUNWAY LANDMARK",
+                        wx: lm.tx * TILE_PX + 8,
+                        wy: lm.ty * TILE_PX + 8,
+                        w_px: 120,
+                        h_px: 120,
+                        desc: format!("Utility landmark cover {} at ({},{}) encroaches Map 2 runway!", lm.cover_idx, lm.tx, lm.ty),
+                        col: 0xef4444,
+                    });
+                    next_id += 1;
+                }
+            }
+        }
+    }
+
+    // 11. Check ZERO overlapping capture zone polygons on EVERY map!
+    let spec_map = &MAPS[(map_id as usize) % NUM_MAPS];
+    for i in 0..spec_map.sectors.len() {
+        for j in (i + 1)..spec_map.sectors.len() {
+            let mut ov_cnt = 0usize;
+            let mut sum_x = 0i64;
+            let mut sum_y = 0i64;
+            for ty in 0..MAP_H as i32 {
+                let wy = (ty * TILE_PX + 8) as f32;
+                for tx in 0..MAP_W as i32 {
+                    let wx = (tx * TILE_PX + 8) as f32;
+                    if point_in_poly_world(wx, wy, spec_map.sectors[i].poly)
+                        && point_in_poly_world(wx, wy, spec_map.sectors[j].poly)
+                    {
+                        ov_cnt += 1;
+                        sum_x += tx as i64;
+                        sum_y += ty as i64;
+                    }
+                }
+            }
+            if ov_cnt > 0 {
+                let cx = (sum_x / ov_cnt as i64) as i32;
+                let cy = (sum_y / ov_cnt as i64) as i32;
+                issues.push(Issue {
+                    id: next_id,
+                    category: "ZONE OVERLAP",
+                    wx: cx * TILE_PX + 8,
+                    wy: cy * TILE_PX + 8,
+                    w_px: 240,
+                    h_px: 180,
+                    desc: format!(
+                        "Capture zones '{}' and '{}' overlap on {} tiles around ({},{})!",
+                        spec_map.sectors[i].name, spec_map.sectors[j].name, ov_cnt, cx, cy
+                    ),
+                    col: 0xef4444,
+                });
+                next_id += 1;
+            }
         }
     }
 

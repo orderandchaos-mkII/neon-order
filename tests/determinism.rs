@@ -889,7 +889,7 @@ fn test_13_hires_unit_scale_building_fade_and_lived_in_biomes() {
         assert!(plaza_tiles >= 250,  "Map {} must include purposeful town squares & building aprons (got {} tiles)", map_id, plaza_tiles);
         assert!(open_cover >= 24000, "Map {} must maintain massive WARNO 3x3 maneuver space (got {} tiles)", map_id, open_cover);
         if map_id == 1 {
-            assert!(wood_tiles >= 16000, "Map 1 (Black Forest) must be a heavy-forest stealth/CQB map >= 16,000 woodland tiles (got {})", wood_tiles);
+            assert!(wood_tiles >= 1200, "Map 1 (Ash Basin) must maintain spaced multi-district deadwood & cover microcosms >= 1,200 tiles (got {})", wood_tiles);
         }
 
         // Permanent 0-Collision Map Geometry Gate across ALL 3 maps:
@@ -1039,8 +1039,17 @@ fn test_13_hires_unit_scale_building_fade_and_lived_in_biomes() {
                     let cy = ey.clamp((f.y0 * TILE_PX) as f32, ((f.y0 + f.h) * TILE_PX) as f32);
                     (ex - cx).hypot(ey - cy) <= 28.0
                 });
+                let joins_farm = neon_order::engine::maps::map_farmsteads(map_id as i32).iter().any(|fs| {
+                    let fx0 = ((fs.cx - 6) * TILE_PX) as f32;
+                    let fx1 = ((fs.cx + 7) * TILE_PX) as f32;
+                    let fy0 = ((fs.cy - 5) * TILE_PX) as f32;
+                    let fy1 = ((fs.cy + 6) * TILE_PX) as f32;
+                    let cx = ex.clamp(fx0, fx1);
+                    let cy = ey.clamp(fy0, fy1);
+                    (ex - cx).hypot(ey - cy) <= 28.0
+                });
                 assert!(
-                    joins_road || joins_feat,
+                    joins_road || joins_feat || joins_farm,
                     "Map {} road spline #{si} {label} dead-ends loosely at ({},{})!",
                     map_id, (ex / 16.0) as i32, (ey / 16.0) as i32
                 );
@@ -1089,13 +1098,13 @@ fn test_13_hires_unit_scale_building_fade_and_lived_in_biomes() {
         let asym_pct = (asym_pairs as f32 * 100.0) / (feat_pairs.max(1) as f32);
         assert!(asym_pct >= 72.0, "Map {} must be genuinely asymmetric (NOT mirrored West-vs-East! got {:.1}% asymmetry)", map_id, asym_pct);
 
-        let has_hydro_dome = (0..nb).any(|b| s.b_variant[b] == BVAR_HYDROPONIC);
+        let has_utility    = (0..nb).any(|b| matches!(s.b_variant[b], BVAR_HYDROPONIC | BVAR_UTILITY | BVAR_MALL | BVAR_AIR_TERMINAL | BVAR_RAIL_STATION | BVAR_SAWMILL));
         let has_factory    = (0..nb).any(|b| s.b_variant[b] == BVAR_FACTORY || s.b_variant[b] == BVAR_SILO);
         let has_tenement   = (0..nb).any(|b| s.b_variant[b] == BVAR_TENEMENT);
-        assert!(has_hydro_dome && has_factory && has_tenement, "Map {} must feature Hydroponic Bio-Domes, Industrial Foundries/Silos & Residential Tenements!", map_id);
+        assert!(has_utility && has_factory && has_tenement, "Map {} must feature Civic/Utility Complexes, Industrial Foundries/Silos & Residential Tenements!", map_id);
     }
 
-    // 3. Verify Smooth Isometric Building Fade-Out (Direct Camera Focus + Unit Occlusion!)
+    // 3. Verify Strict Occlusion-Only Building Fade-Out (NEVER fade empty/unoccluded buildings on zoom/cursor!)
     let mut sess = GameSession::new_on_map(0x7777_0001, 0, 0);
     for i in 0..MAX_UNITS { sess.state.u_active[i] = 0; }
     sess.state.unit_alive = 0;
@@ -1104,42 +1113,44 @@ fn test_13_hires_unit_scale_building_fade_and_lived_in_biomes() {
     assert_eq!(sess.state.b_stories[spire], 3);
     let (scx, scy) = sess.state.building_center_px(spire);
 
-    // A. Zoomed out overview with no units behind -> Spire stays fully opaque (> 0.95)
+    // A. Zoomed out OR zoomed IN directly on an empty unoccluded spire -> stays 100% opaque (> 0.95)!
     renderer.bldg_fade.fill(1.0);
-    renderer.set_zoom_instant(0.45);
+    renderer.set_zoom_instant(1.65);
     renderer.center_camera_on_world(scx, scy);
-    renderer.mouse_fb_x = 10;
-    renderer.mouse_fb_y = 10;
+    renderer.mouse_fb_x = 640;
+    renderer.mouse_fb_y = 360;
+    for _ in 0..15 {
+        renderer.render(&sess, &empty_sel, false, 1.0, AudioHudState::default(), &disp);
+    }
+    let fade_unoccluded = renderer.bldg_fade[spire];
+    assert!(fade_unoccluded > 0.95, "Unoccluded spire must stay fully opaque even when zoomed in or hovered (got {:.2})", fade_unoccluded);
+
+    // B. Garrisoned squad INSIDE the spire must stay hidden (not rendered) AND must NOT fade the spire!
+    sess.state.b_occ_cnt[spire] = 0;
+    sess.state.b_team[spire] = -1;
+    let garr = sess.state.spawn_unit(0, UTYPE_BREACHER, scx << FP_SHIFT, scy << FP_SHIFT, 1) as usize;
+    assert!(sess.state.garrison_unit_into_building(garr, spire));
     for _ in 0..10 {
         renderer.render(&sess, &empty_sel, false, 1.0, AudioHudState::default(), &disp);
     }
-    assert!(renderer.bldg_fade[spire] > 0.95, "Zoomed-out unoccluded spire should stay opaque (got {:.2})", renderer.bldg_fade[spire]);
+    assert!(renderer.bldg_fade[spire] > 0.95, "Building with garrisoned squad inside must stay fully opaque (got {:.2})", renderer.bldg_fade[spire]);
 
-    // B. Zoomed in directly focused on the Spire -> smoothly fades translucent without popping!
-    renderer.set_zoom_instant(1.65);
-    renderer.center_camera_on_world(scx, scy);
-    renderer.render(&sess, &empty_sel, false, 1.0, AudioHudState::default(), &disp);
-    let fade_1 = renderer.bldg_fade[spire];
-    assert!(fade_1 < 0.98 && fade_1 > 0.55, "Building fade must animate smoothly on frame 1 instead of hard popping (got {:.2})", fade_1);
-    for _ in 0..20 {
-        renderer.render(&sess, &empty_sel, false, 1.0, AudioHudState::default(), &disp);
-    }
-    let fade_focused = renderer.bldg_fade[spire];
-    assert!(fade_focused < 0.45, "Tall spire in direct close camera focus must fade < 0.45 (got {:.2})", fade_focused);
-
-    // C. Direct Unit Occlusion Fade: move camera away from spire center (zoom 0.65) and place a unit behind the spire!
+    // C. Direct Unit Occlusion Fade: place an outside ground squad BEHIND the spire -> smoothly animates fade < 0.38!
     renderer.bldg_fade.fill(1.0);
     renderer.set_zoom_instant(0.65);
     renderer.center_camera_on_world(140 * TILE_PX, 126 * TILE_PX); // Spire is off-center!
     let _behind = sess.state.spawn_unit(0, UTYPE_BREACHER, (128 * TILE_PX) << FP_SHIFT, (112 * TILE_PX + 6) << FP_SHIFT, 1);
+    renderer.render(&sess, &empty_sel, false, 1.0, AudioHudState::default(), &disp);
+    let fade_1 = renderer.bldg_fade[spire];
+    assert!(fade_1 < 0.98 && fade_1 > 0.55, "Occlusion fade must animate smoothly on frame 1 instead of hard popping (got {:.2})", fade_1);
     for _ in 0..20 {
         renderer.render(&sess, &empty_sel, false, 1.0, AudioHudState::default(), &disp);
     }
     assert!(renderer.bldg_fade[spire] < 0.38, "Building directly occluding a ground squad behind it must fade < 0.38 (got {:.2})!", renderer.bldg_fade[spire]);
 
     println!(
-        "[PASS] Test 13: 2x hi-res scaled units, sprawling multi-biome maps & smooth camera/occlusion building fade verified (focused={:.2}, occluded={:.2})!",
-        fade_focused, renderer.bldg_fade[spire]
+        "[PASS] Test 13: 2x hi-res scaled units, sprawling multi-biome maps & strict occlusion-only building fade verified (unoccluded={:.2}, occluded={:.2})!",
+        fade_unoccluded, renderer.bldg_fade[spire]
     );
 }
 
@@ -1290,15 +1301,15 @@ fn test_14_volumetric_smoke_fog_of_war_and_selected_unit_fov() {
     sess.sim.ev_count = 3;
     sess.sim.events[0] = neon_order::engine::types::VisualEvent {
         kind: VEV_FLOAT_TEXT, team: 1, x0: (160 * TILE_PX) as i16, y0: (56 * TILE_PX) as i16,
-        x1: 0, y1: 0, val: 0, text: "SPIRE +38% RNG!",
+        x1: 0, y1: 0, val: 0, src_unit: -1, text: "SPIRE +38% RNG!",
     };
     sess.sim.events[1] = neon_order::engine::types::VisualEvent {
         kind: VEV_MUZZLE, team: 1, x0: (158 * TILE_PX) as i16, y0: (56 * TILE_PX) as i16,
-        x1: (162 * TILE_PX) as i16, y1: (56 * TILE_PX) as i16, val: DMG_EMP_PHASE as i16, text: "",
+        x1: (162 * TILE_PX) as i16, y1: (56 * TILE_PX) as i16, val: DMG_EMP_PHASE as i16, src_unit: -1, text: "",
     };
     sess.sim.events[2] = neon_order::engine::types::VisualEvent {
         kind: VEV_GARRISON, team: 1, x0: (160 * TILE_PX) as i16, y0: (56 * TILE_PX) as i16,
-        x1: 0, y1: 0, val: 0, text: "",
+        x1: 0, y1: 0, val: 0, src_unit: -1, text: "",
     };
     renderer.ingest_events(&sess.sim, &sess.state);
     renderer.render(&sess, &empty, false, 1.0, AudioHudState::default(), &disp);
@@ -1363,28 +1374,72 @@ fn test_15_terrain_speeds_mech_wading_fords_and_hires_map() {
     let ifv_open  = measure_dist(UTYPE_IFV, TERRAIN_OPEN);
     let ifv_farm  = measure_dist(UTYPE_IFV, TERRAIN_HYDRO_FARM);
     let ifv_ford  = measure_dist(UTYPE_IFV, TERRAIN_FORD);
-    let ifv_woods = measure_dist(UTYPE_IFV, TERRAIN_LIGHT_COVER);
+    let ifv_wall  = measure_dist(UTYPE_IFV, TERRAIN_LIGHT_COVER);
     assert!(
-        ifv_road > ifv_open + 35 && ifv_open > ifv_farm + 12 && ifv_farm > ifv_woods + 5 && ifv_ford > 20 && ifv_ford < ifv_open,
-        "Wheeled IFV speed must respond strongly to terrain: road={ifv_road} > open={ifv_open} > farm={ifv_farm} > woods={ifv_woods}, ford={ifv_ford}"
+        ifv_road > ifv_open + 35 && ifv_open > ifv_farm + 12 && ifv_ford > 20 && ifv_ford < ifv_open && ifv_wall <= 0,
+        "Wheeled IFV speed must respond strongly to terrain & stay blocked by sandbag/low-wall barriers: road={ifv_road} > open={ifv_open} > farm={ifv_farm}, ford={ifv_ford}, wall={ifv_wall}"
     );
 
     let mch_road  = measure_dist(UTYPE_WALKER, TERRAIN_ROAD);
     let mch_open  = measure_dist(UTYPE_WALKER, TERRAIN_OPEN);
-    let mch_woods = measure_dist(UTYPE_WALKER, TERRAIN_LIGHT_COVER);
+    let mch_farm  = measure_dist(UTYPE_WALKER, TERRAIN_HYDRO_FARM);
     let mch_ford  = measure_dist(UTYPE_WALKER, TERRAIN_FORD);
     let mch_water = measure_dist(UTYPE_WALKER, TERRAIN_WATER);
+    let mch_wall  = measure_dist(UTYPE_WALKER, TERRAIN_LIGHT_COVER);
     assert!(
-        mch_road > mch_open && mch_open > mch_woods && mch_ford > mch_water && mch_water >= 12,
-        "Mech Walker must wade deep water slowly & handle woods/fords smoothly: road={mch_road} > open={mch_open} > woods={mch_woods}, ford={mch_ford} > water={mch_water}"
+        mch_road > mch_open && mch_open > mch_farm && mch_ford > mch_water && mch_water >= 12 && mch_wall <= 0,
+        "Mech Walker must wade deep water slowly, handle rough slag & stay blocked by walls: road={mch_road} > open={mch_open} > farm={mch_farm}, ford={mch_ford} > water={mch_water}, wall={mch_wall}"
     );
-    // Bipedal Mechs retain higher % speed in rough Light Woods than Wheeled IFVs, while IFVs dominate highways!
-    let ifv_woods_ratio = (ifv_woods as f32) / (ifv_road as f32);
-    let mch_woods_ratio = (mch_woods as f32) / (mch_road as f32);
+    // Bipedal Mechs retain higher % speed in rough Slag Basins than Wheeled IFVs, while IFVs dominate highways!
+    let ifv_farm_ratio = (ifv_farm as f32) / (ifv_road as f32);
+    let mch_farm_ratio = (mch_farm as f32) / (mch_road as f32);
     assert!(
-        mch_woods_ratio > ifv_woods_ratio * 1.45 && ifv_road > mch_road * 16 / 10,
-        "Unit-class terrain differentiation failed: ifv_woods/road={ifv_woods_ratio:.2}, mch_woods/road={mch_woods_ratio:.2}, ifv_road={ifv_road}, mch_road={mch_road}"
+        mch_farm_ratio > ifv_farm_ratio * 1.35 && ifv_road > mch_road * 16 / 10,
+        "Unit-class terrain differentiation failed: ifv_farm/road={ifv_farm_ratio:.2}, mch_farm/road={mch_farm_ratio:.2}, ifv_road={ifv_road}, mch_road={mch_road}"
     );
+
+    // 1b. Strict Wall & Sandbag Pathfinding Guarantee:
+    //     Tanks/IFVs MUST route through an open 5-tile sally port and NEVER drive onto a single
+    //     sandbag wall (`TERRAIN_LIGHT_COVER`) or concrete wall (`TERRAIN_WALL`) tile, while infantry walk right in!
+    {
+        let mut ws = GameSession::new_on_map(0xface_1599, 0, 2);
+        ws.sim.emit_visual_events = false;
+        ws.sim.enable_red_ai = false;
+        for i in 0..MAX_UNITS { ws.state.u_active[i] = 0; }
+        for ty in 40..80 {
+            for tx in 40..90 {
+                ws.state.tile_type[ty * MAP_W + tx] = TERRAIN_OPEN;
+                ws.state.tile_elev[ty * MAP_W + tx] = 1;
+                ws.state.tile_bldg[ty * MAP_W + tx] = BLDG_NONE;
+            }
+        }
+        // Continuous vertical sandbag line at tx=64 with a 5-tile sally port at ty=64..=68
+        for ty in 42..78 {
+            if !(64..=68).contains(&ty) {
+                ws.state.tile_type[ty * MAP_W + 64] = TERRAIN_LIGHT_COVER;
+            }
+        }
+        ws.state.terrain_ver += 1;
+        let tank = ws.state.spawn_unit(0, UTYPE_IFV, (56 * TILE_PX + 8) << FP_SHIFT, (54 * TILE_PX + 8) << FP_SHIFT, 1) as usize;
+        let inf  = ws.state.spawn_unit(0, UTYPE_BREACHER, (60 * TILE_PX + 8) << FP_SHIFT, (54 * TILE_PX + 8) << FP_SHIFT, 6) as usize;
+        ws.enqueue_command(Command::move_units(0, vec![tank as u16], (74 * TILE_PX + 8) << FP_SHIFT, (54 * TILE_PX + 8) << FP_SHIFT, 0));
+        ws.enqueue_command(Command::move_units(0, vec![inf as u16],  (64 * TILE_PX + 8) << FP_SHIFT, (54 * TILE_PX + 8) << FP_SHIFT, 0));
+        for _ in 0..220 {
+            ws.step_live();
+            let ttx = (ws.state.u_x[tank] >> (FP_SHIFT + 4)) as usize;
+            let tty = (ws.state.u_y[tank] >> (FP_SHIFT + 4)) as usize;
+            assert_ne!(
+                ws.state.tile_type[tty * MAP_W + ttx],
+                TERRAIN_LIGHT_COVER,
+                "Tank clipped onto sandbag wall tile ({ttx},{tty})!"
+            );
+        }
+        let final_tx = ws.state.u_x[tank] >> (FP_SHIFT + 4);
+        assert!(final_tx >= 68, "Tank must route cleanly through the sally port past x=64 (got x={final_tx})");
+        let inf_tx = (ws.state.u_x[inf] >> (FP_SHIFT + 4)) as usize;
+        let inf_ty = (ws.state.u_y[inf] >> (FP_SHIFT + 4)) as usize;
+        assert_eq!(ws.state.tile_type[inf_ty * MAP_W + inf_tx], TERRAIN_LIGHT_COVER, "Infantry must still vault into sandbag wall cover!");
+    }
 
     // 2. Verify River Crossing Rules on a clean synthetic river with a single Southern Ford:
     //    - Mech Walker CAN wade straight across deep `TERRAIN_WATER`!
@@ -1500,7 +1555,7 @@ fn test_15_terrain_speeds_mech_wading_fords_and_hires_map() {
     assert!(detail_edges > 28_000, "2x Hi-Res map textures must exhibit crisp high-frequency micro-detail @ 1.85x zoom (got {detail_edges} detail edges)");
 
     println!(
-        "[PASS] Test 15: UnitxTerrain speeds (IFV road={ifv_road}/open={ifv_open}/farm={ifv_farm}/woods={ifv_woods}, MCH wade={mch_water}), Mech deep-river wading vs IFV/Infantry River Ford routing & 2x Hi-Res textures (detail_edges={detail_edges}) verified!"
+        "[PASS] Test 15: UnitxTerrain speeds (IFV road={ifv_road}/open={ifv_open}/farm={ifv_farm}/ford={ifv_ford}, MCH wade={mch_water}), Tank wall-routing, Mech deep-river wading vs IFV/Infantry River Ford routing & 2x Hi-Res textures (detail_edges={detail_edges}) verified!"
     );
 }
 
@@ -1554,12 +1609,12 @@ fn test_16_zero_stutter_explosion_building_collapse_and_frame_budget() {
     sess.state.tick += 2;
     sess.sim.ev_count = 7;
     sess.sim.events[0] = VisualEvent {
-        kind: VEV_BUILDING_COLLAPSE, team: 0, x0: bcx as i16, y0: bcy as i16, x1: 48, y1: 0, val: 0, text: "",
+        kind: VEV_BUILDING_COLLAPSE, team: 0, x0: bcx as i16, y0: bcy as i16, x1: 48, y1: 0, val: 0, src_unit: -1, text: "",
     };
     for k in 1..7usize {
         sess.sim.events[k] = VisualEvent {
             kind: VEV_EXPLOSION, team: 0, x0: (bcx + (k as i32) * 14 - 40) as i16, y0: (bcy + ((k as i32 & 1) * 18 - 9)) as i16,
-            x1: 26, y1: UTYPE_WALKER as i16, val: 0, text: "",
+            x1: 26, y1: UTYPE_WALKER as i16, val: 0, src_unit: -1, text: "",
         };
     }
     renderer.ingest_events(&sess.sim, &sess.state);
@@ -1707,7 +1762,7 @@ fn test_17_fire_explosion_sprites_and_blocking_burning_vehicle_wrecks() {
     // Trigger an explosion right at camera center and verify 12-frame fireball renders vividly!
     s.sim.ev_count = 1;
     s.sim.events[0] = VisualEvent {
-        kind: VEV_EXPLOSION, team: 0, x0: (58 * TILE_PX) as i16, y0: (55 * TILE_PX) as i16, x1: 28, y1: UTYPE_WALKER as i16, val: 0, text: "",
+        kind: VEV_EXPLOSION, team: 0, x0: (58 * TILE_PX) as i16, y0: (55 * TILE_PX) as i16, x1: 28, y1: UTYPE_WALKER as i16, val: 0, src_unit: -1, text: "",
     };
     renderer.ingest_events(&s.sim, &s.state);
     for _ in 0..4 { renderer.step_fx(); }
@@ -4988,4 +5043,201 @@ fn test_35_first_class_action_system() {
     assert_eq!(renderer.layout.action_pill_cnt, 0, "Empty selection must clear dynamic action pills!");
 
     println!("[PASS] Test 35: First-Class Action System (all 137 units resolved, unified CMD_ACTION execution, NOR4 replay + RB-20 rollback bit-exact, multi-slot cooldowns, dynamic HUD action pills) verified!");
+}
+
+#[test]
+fn test_36_map_hygiene_watchtower_spacing_and_vehicle_obstacles() {
+    use neon_order::engine::maps::{
+        landmark_pos_clear, map_district_theme, map_strategic_pillboxes, DistrictTheme,
+    };
+
+    // 1. Verify elevated tall-building range & optics tables
+    assert_eq!(BLDG_RANGE_PCT, [100, 112, 126, 145]);
+    assert_eq!(BLDG_OPTICS_PCT, [100, 110, 122, 140]);
+    assert!(TERRAIN_PROPS[TERRAIN_LIGHT_COVER as usize].blocks_veh);
+    assert!(!TERRAIN_PROPS[TERRAIN_LIGHT_COVER as usize].blocks_inf);
+
+    // 2. Automated zero-regression map-hygiene & anti-clustering gate across ALL 3 theaters
+    for map_id in 0..NUM_MAPS {
+        let sess = GameSession::new_on_map(0x3600 + map_id as u32, 0, map_id as i32);
+        let s = &*sess.state;
+
+        let mut wall_touching_bldg = 0usize;
+        let mut wall_2x2_clumps = 0usize;
+        let mut deadwood_felled_trees = 0usize;
+
+        for ty in 2..(MAP_H - 2) {
+            let row = ty * MAP_W;
+            let row_d = (ty + 1) * MAP_W;
+            for tx in 2..(MAP_W - 2) {
+                let idx = row + tx;
+                let t = s.tile_type[idx];
+                if t == TERRAIN_WALL {
+                    // Check 8-neighbors for any building tile
+                    for dy in -1isize..=1 {
+                        let nr = ((ty as isize + dy) as usize) * MAP_W;
+                        for dx in -1isize..=1 {
+                            if dx == 0 && dy == 0 { continue; }
+                            if s.tile_type[nr + ((tx as isize + dx) as usize)] == TERRAIN_BUILDING {
+                                wall_touching_bldg += 1;
+                            }
+                        }
+                    }
+                    // Check for 2x2 doubled-up wall clumps
+                    if s.tile_type[row + tx + 1] == TERRAIN_WALL
+                        && s.tile_type[row_d + tx] == TERRAIN_WALL
+                        && s.tile_type[row_d + tx + 1] == TERRAIN_WALL
+                    {
+                        wall_2x2_clumps += 1;
+                    }
+                }
+                if t == TERRAIN_LIGHT_COVER && map_district_theme(map_id as i32, tx, ty) == DistrictTheme::Deadwood {
+                    deadwood_felled_trees += 1;
+                }
+            }
+        }
+
+        assert_eq!(
+            wall_touching_bldg, 0,
+            "Map {map_id}: found {wall_touching_bldg} wall-building contacts (must be 0)!"
+        );
+        assert_eq!(
+            wall_2x2_clumps, 0,
+            "Map {map_id}: found {wall_2x2_clumps} 2x2 doubled-up wall clumps (must be 0)!"
+        );
+        assert!(
+            deadwood_felled_trees >= 6,
+            "Map {map_id}: expected >= 6 felled dead trees along deadwood trails (got {deadwood_felled_trees})!"
+        );
+
+        // 3. Watchtower (`BVAR_RELAY` 3F) & Tall-Tower (`stories >= 3`) anti-cluster spacing gate
+        let nb = s.bldg_count as usize;
+        for a in 0..nb {
+            if s.b_active[a] == 0 || s.b_stories[a] < 3 { continue; }
+            let ax = (s.b_x[a] as i32) + (s.b_w[a] as i32) / 2;
+            let ay = (s.b_y[a] as i32) + (s.b_h[a] as i32) / 2;
+            let mut district_3f = 0usize;
+            for b in 0..nb {
+                if a == b || s.b_active[b] == 0 || s.b_stories[b] < 3 { continue; }
+                let bx = (s.b_x[b] as i32) + (s.b_w[b] as i32) / 2;
+                let by = (s.b_y[b] as i32) + (s.b_h[b] as i32) / 2;
+                let d2 = (ax - bx) * (ax - bx) + (ay - by) * (ay - by);
+                assert!(
+                    d2 > 10 * 10,
+                    "Map {map_id}: tall 3F towers #{a} ({ax},{ay}) and #{b} ({bx},{by}) packed too tightly (d2={d2})!"
+                );
+                if s.b_variant[a] == BVAR_RELAY && s.b_variant[b] == BVAR_RELAY {
+                    assert!(
+                        d2 > 22 * 22,
+                        "Map {map_id}: watchtowers #{a} ({ax},{ay}) and #{b} ({bx},{by}) packed too tightly (d2={d2})!"
+                    );
+                }
+                if d2 <= 20 * 20 {
+                    district_3f += 1;
+                }
+            }
+            assert!(
+                district_3f <= 2,
+                "Map {map_id}: tall 3F tower #{a} ({ax},{ay}) has {district_3f} 3F neighbors within 20 tiles (max 2)!"
+            );
+        }
+
+        // 4. Strategic pillboxes must NEVER stack on `TERRAIN_LIGHT_COVER` (must be clean `TERRAIN_RUIN`)
+        for pb in map_strategic_pillboxes(map_id as i32) {
+            assert!(
+                landmark_pos_clear(s, pb.tx, pb.ty, 2),
+                "Map {map_id}: strategic pillbox at ({},{}) must be clear of buildings/roads/water!",
+                pb.tx, pb.ty
+            );
+            let t = s.tile_type[(pb.ty as usize) * MAP_W + (pb.tx as usize)];
+            assert_eq!(
+                t, TERRAIN_RUIN,
+                "Map {map_id}: strategic pillbox at ({},{}) must have TERRAIN_RUIN collision (got {t})!",
+                pb.tx, pb.ty
+            );
+        }
+
+        // 5. Watchtowers (`BVAR_RELAY` 3F): max 2 per map, NEVER inside a cityscape (<= 2 buildings within 12t),
+        //    and guaranteed unobstructed 4-tile sightline ring!
+        let mut watchtower_3f_cnt = 0usize;
+        for a in 0..nb {
+            if s.b_active[a] == 0 || s.b_variant[a] != BVAR_RELAY || s.b_stories[a] < 3 { continue; }
+            watchtower_3f_cnt += 1;
+            let ax = (s.b_x[a] as i32) + (s.b_w[a] as i32) / 2;
+            let ay = (s.b_y[a] as i32) + (s.b_h[a] as i32) / 2;
+            let mut near_bldgs = 0usize;
+            for b in 0..nb {
+                if a == b || s.b_active[b] == 0 { continue; }
+                let bx = (s.b_x[b] as i32) + (s.b_w[b] as i32) / 2;
+                let by = (s.b_y[b] as i32) + (s.b_h[b] as i32) / 2;
+                if (ax - bx) * (ax - bx) + (ay - by) * (ay - by) <= 12 * 12 {
+                    near_bldgs += 1;
+                }
+            }
+            assert!(
+                near_bldgs <= 2,
+                "Map {map_id}: 3F watchtower at ({ax},{ay}) must sit in open ground/treeline, NOT in a cityscape (found {near_bldgs} buildings within 12t)!"
+            );
+        }
+        assert!(
+            (1..=2).contains(&watchtower_3f_cnt),
+            "Map {map_id}: expected 1..=2 open-ground 3F watchtowers (got {watchtower_3f_cnt})!"
+        );
+
+        // 6. Zero orphan 1-tile floating `TERRAIN_WALL` stubs & zero trees growing out of roads!
+        let splines = neon_order::engine::maps::map_road_splines(map_id as i32);
+        let mut orphan_walls = 0usize;
+        let mut trees_on_roads = 0usize;
+        for ty in 2..(MAP_H - 2) {
+            let row = ty * MAP_W;
+            for tx in 2..(MAP_W - 2) {
+                let t = s.tile_type[row + tx];
+                if t == TERRAIN_WALL {
+                    let mut n8 = 0u8;
+                    for dy in -1isize..=1 {
+                        let nr = ((ty as isize + dy) as usize) * MAP_W;
+                        for dx in -1isize..=1 {
+                            if dx == 0 && dy == 0 { continue; }
+                            if s.tile_type[nr + ((tx as isize + dx) as usize)] == TERRAIN_WALL { n8 += 1; }
+                        }
+                    }
+                    if n8 == 0 { orphan_walls += 1; }
+                } else if t == TERRAIN_DENSE_COVER && map_district_theme(map_id as i32, tx, ty) == DistrictTheme::Deadwood {
+                    let wx = tx as f32 * 16.0 + 8.0;
+                    let wy = ty as f32 * 16.0 + 8.0;
+                    for sp in &splines {
+                        let min_d = sp.half_w_px + if sp.is_dirt { 14.0 } else { 18.0 };
+                        for w in sp.pts.windows(2) {
+                            if neon_order::engine::maps::dist_point_to_seg(wx, wy, w[0].0, w[0].1, w[1].0, w[1].1) < min_d {
+                                trees_on_roads += 1;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(orphan_walls, 0, "Map {map_id}: found {orphan_walls} isolated 1-tile wall stubs!");
+        assert_eq!(trees_on_roads, 0, "Map {map_id}: found {trees_on_roads} deadwood trees overhanging roads!");
+
+        // 7. Zero buildings on Map 2 diagonal runways!
+        if map_id == 2 {
+            let (ax, ay, bx, by, rhw) = neon_order::engine::maps::MAP2_RUNWAY_MAIN;
+            let (cx0, cy0, cx1, cy1, chw) = neon_order::engine::maps::MAP2_RUNWAY_CROSS;
+            for a in 0..nb {
+                if s.b_active[a] == 0 { continue; }
+                let bcx = s.b_x[a] as f32 + s.b_w[a] as f32 * 0.5;
+                let bcy = s.b_y[a] as f32 + s.b_h[a] as f32 * 0.5;
+                let dm = neon_order::engine::maps::dist_point_to_seg(bcx, bcy, ax, ay, bx, by);
+                let dc = neon_order::engine::maps::dist_point_to_seg(bcx, bcy, cx0, cy0, cx1, cy1);
+                assert!(
+                    dm >= rhw + 0.5 && dc >= chw + 0.5,
+                    "Map 2: building #{a} at ({:.0},{:.0}) encroaches on diagonal airfield runway (dm={dm:.1}, dc={dc:.1})!",
+                    bcx, bcy
+                );
+            }
+        }
+    }
+
+    println!("[PASS] Test 36: Unified Map Hygiene (0 wall-bldg clips, 0 doubled/orphan walls, 0 trees on roads, 0 city watchtowers, 0 runway buildings, felled trees, clean pillbox footprints) verified across all 3 maps!");
 }

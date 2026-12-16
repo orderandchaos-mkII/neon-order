@@ -153,7 +153,8 @@ pub fn explosion_in_smoke_factor(s: &SimState, wx: i32, wy: i32) -> f32 {
         }
         let sx = s.w_x[k] >> FP_SHIFT;
         let sy = s.w_y[k] >> FP_SHIFT;
-        let is_big = s.w_unit_type[k] == UTYPE_WALKER || s.w_unit_type[k] == UTYPE_SUPPLY;
+        let w_def = &UNIT_DEFS[(s.w_unit_type[k] as usize).min(NUM_UNIT_TYPES - 1)];
+        let is_big = w_def.move_class == MOVE_WALKER || w_def.is_supply;
         let eff_r = if is_big { 44.0f32 } else { 36.0f32 };
         let dx0 = (wx - sx) as f32;
         let dy0 = (wy - sy) as f32;
@@ -849,15 +850,28 @@ pub fn render_volumetric_smoke_and_explosions(
             fog_tier = best;
         }
         let fog_mul = if fog_tier == 1 { 0.55f32 } else { 1.0f32 };
-        for p in 0..5usize {
+        let is_small_flare = s.f_radius[k] <= 16;
+        let n_puffs: usize = if is_small_flare { 2 } else { 5 };
+        // Rising soot plume grows upward over ~45 sim ticks instead of popping 50px high on ignition tick 0!
+        let max_phase = if s.f_age[k] == 0 && s.f_ttl[k] <= 120 {
+            1.0f32
+        } else {
+            ((s.f_age[k] as f32) / 45.0).clamp(0.0, 1.0)
+        };
+        let ttl_mul = ((s.f_ttl[k] as f32) / 28.0).clamp(0.25, 1.0);
+        for p in 0..n_puffs {
             let phase = ((tick as usize + k * 11 + p * 12) % 60) as f32 * (1.0 / 60.0);
+            if phase > max_phase {
+                continue;
+            }
+            let height_scale = if is_small_flare { 22.0 } else { 48.0 };
             let drift_x = (phase * 18.0 + (phase * std::f32::consts::TAU + p as f32).sin() * 3.0) as i32;
             let drift_y = (-phase * 10.0) as i32;
             let pwx = wx + drift_x;
             let pwy = wy + drift_y;
-            let pz = ez + 10 + (phase * 48.0) as i32;
-            let sc = zoom * (0.42 + phase * 0.58);
-            let a = ((1.0 - phase * 0.85) * 230.0 * fog_mul).round() as u32;
+            let pz = ez + 10 + (phase * height_scale) as i32;
+            let sc = zoom * (if is_small_flare { 0.28 + phase * 0.34 } else { 0.42 + phase * 0.58 });
+            let a = ((1.0 - phase * 0.85) * (if is_small_flare { 135.0 } else { 220.0 }) * fog_mul * ttl_mul).round() as u32;
             if a < 8 {
                 continue;
             }
@@ -916,10 +930,12 @@ pub fn render_volumetric_smoke_and_explosions(
         let smoke_ttl = s.w_smoke_ttl[k] as f32;
         let fade = (smoke_ttl * (1.0 / 140.0)).clamp(0.0, 1.0);
         let fog_mul = if fog_tier == 1 { 0.52f32 } else { 1.0f32 };
-        let is_big = s.w_unit_type[k] == UTYPE_WALKER || s.w_unit_type[k] == UTYPE_SUPPLY;
+        let w_def = &UNIT_DEFS[(s.w_unit_type[k] as usize).min(NUM_UNIT_TYPES - 1)];
+        let is_walker = w_def.move_class == MOVE_WALKER;
+        let is_big = is_walker || w_def.is_supply;
         let still_burning = s.w_burn_ttl[k] > 0;
         let n_puffs = if still_burning { 6usize } else { 4usize };
-        let base_z = if s.w_unit_type[k] == UTYPE_WALKER { 15 } else { 10 };
+        let base_z = if is_walker { 7 } else { 9 };
         let alpha_base = fade * fog_mul * if still_burning { 238.0 } else { 175.0 };
 
         for p in 0..n_puffs {

@@ -1019,6 +1019,123 @@ fn eval_local_engagement(
     }
 }
 
+#[inline]
+fn is_ground_cover_tile(tt: u8) -> bool {
+    matches!(tt, TERRAIN_DENSE_COVER | TERRAIN_LIGHT_COVER | TERRAIN_RUIN | TERRAIN_WRECK)
+}
+
+/// Find the best available nearby ground cover tile (`TERRAIN_LIGHT_COVER` battlements/pillboxes/barrels/low-walls/cars,
+/// `TERRAIN_DENSE_COVER` deadwood/crags/yards, `TERRAIN_RUIN`, `TERRAIN_WRECK`) within `max_r_tiles` for stationary
+/// or fighting infantry! Respects control-zone membership (`stay_in_zone`), avoids stacking on top of friendly squads,
+/// prefers enemy-facing deadwood rims & open-LOS waist-high cover, and never sprints closer into enemy point-blank fire.
+#[allow(clippy::too_many_arguments)]
+fn find_nearest_ground_cover(
+    s: &SimState,
+    team: u8,
+    unit_idx: usize,
+    ux: i32,
+    uy: i32,
+    max_r_tiles: i32,
+    foe_opt: Option<(i32, i32)>,
+    push_dir: i32,
+    stay_in_zone: i8,
+) -> Option<(i32, i32)> {
+    let btx = (ux / TILE_PX).clamp(4, MAP_W as i32 - 5);
+    let bty = (uy / TILE_PX).clamp(4, MAP_H as i32 - 5);
+    let def = &UNIT_DEFS[s.u_type[unit_idx] as usize];
+    let nav_mc = unit_nav_move_class(s.u_type[unit_idx]);
+    let r = max_r_tiles.clamp(2, 12);
+    let r2_max = r * r;
+
+    // Gather nearby friendly ground units once so squads fan out across cover instead of stacking on 1 tile!
+    let mut friend_pos: [(i32, i32); 24] = [(0, 0); 24];
+    let mut friend_cnt = 0usize;
+    let scan_r_sq = ((r + 3) * TILE_PX) as i64;
+    let scan_r_sq = scan_r_sq * scan_r_sq;
+    for m in 0..MAX_UNITS {
+        if m == unit_idx || s.u_active[m] == 0 || s.u_team[m] != team { continue; }
+        if matches!(s.u_state[m], STATE_EMBARKED | STATE_GARRISONED) { continue; }
+        if UNIT_DEFS[s.u_type[m] as usize].is_air { continue; }
+        let fx = s.u_x[m] >> FP_SHIFT;
+        let fy = s.u_y[m] >> FP_SHIFT;
+        if dist_sq_px(ux, uy, fx, fy) <= scan_r_sq {
+            friend_pos[friend_cnt] = (fx, fy);
+            friend_cnt += 1;
+            if friend_cnt >= friend_pos.len() { break; }
+        }
+    }
+
+    let cur_foe_d2 = foe_opt.map(|(fx, fy)| dist_sq_px(ux, uy, fx, fy)).unwrap_or(0);
+    let mut best: Option<(i32, i32, i32)> = None;
+
+    for dy in -r..=r {
+        for dx in -r..=r {
+            let d2_t = dx * dx + dy * dy;
+            if d2_t == 0 || d2_t > r2_max { continue; }
+            let tx = btx + dx;
+            let ty = bty + dy;
+            if tx < 4 || tx >= MAP_W as i32 - 4 || ty < 4 || ty >= MAP_H as i32 - 4 { continue; }
+            let tidx = (ty as usize) * MAP_W + (tx as usize);
+            let tt = s.tile_type[tidx];
+            if !is_ground_cover_tile(tt) || !is_tile_passable(nav_mc, tt) {
+                continue;
+            }
+            if stay_in_zone >= 0 && s.tile_zone[tidx] != stay_in_zone {
+                continue;
+            }
+            let wx = tx * TILE_PX + 8;
+            let wy = ty * TILE_PX + 8;
+
+            // Avoid dashing significantly closer into enemy point-blank fire (allow tiny <=3 tile sidesteps!)
+            if let Some((fx, fy)) = foe_opt {
+                let d2_f = dist_sq_px(wx, wy, fx, fy);
+                if d2_t > 9 && d2_f + 48 * 48 < cur_foe_d2 {
+                    continue;
+                }
+            }
+
+            // Prefer outer rim of TERRAIN_DENSE_COVER (keeps clean LOS out of deadwood/crags!)
+            // and reward waist-high TERRAIN_LIGHT_COVER (sandbags/pillboxes/barrels/low walls/cars) cleanly!
+            let mut cov_val = match tt {
+                TERRAIN_DENSE_COVER => {
+                    let is_rim = s.tile_type[tidx - 1] != TERRAIN_DENSE_COVER
+                        || s.tile_type[tidx + 1] != TERRAIN_DENSE_COVER
+                        || s.tile_type[tidx - MAP_W] != TERRAIN_DENSE_COVER
+                        || s.tile_type[tidx + MAP_W] != TERRAIN_DENSE_COVER;
+                    let base = if is_rim { 165 } else { 128 };
+                    base + if def.terrain_affinity == AFFINITY_WOODS { 28 } else { 0 }
+                }
+                TERRAIN_RUIN => 145 + if def.terrain_affinity == AFFINITY_URBAN { 28 } else { 0 },
+                TERRAIN_LIGHT_COVER | TERRAIN_WRECK => 142,
+                _ => 0,
+            };
+            cov_val += (s.tile_elev[tidx] as i32) * 14;
+            if foe_opt.is_some() && (wx - ux) * push_dir <= 0 {
+                cov_val += 18;
+            }
+
+            // Penalize tiles already crowded by a friendly squad so troops spread along cover lines!
+            let mut crowded = false;
+            for &(fx, fy) in &friend_pos[..friend_cnt] {
+                if dist_sq_px(wx, wy, fx, fy) <= 22 * 22 {
+                    crowded = true;
+                    break;
+                }
+            }
+            if crowded {
+                cov_val -= 125;
+            }
+
+            let dist_px = isqrt((d2_t * 256) as i64);
+            let sc = cov_val - (dist_px * 13) / 10;
+            if sc > 15 && best.is_none_or(|(_, _, bs)| sc > bs) {
+                best = Some((wx, wy, sc));
+            }
+        }
+    }
+    best.map(|(x, y, _)| (x, y))
+}
+
 /// Find nearest woods/light-cover tile away from enemy fire for outnumbered infantry seeking cover!
 fn find_nearest_cover_tile(
     s: &SimState,
@@ -1038,7 +1155,7 @@ fn find_nearest_cover_tile(
             let tx = (btx + dx).clamp(4, MAP_W as i32 - 5);
             let ty = (bty + dy).clamp(4, MAP_H as i32 - 5);
             let tt = s.tile_type[(ty as usize) * MAP_W + (tx as usize)];
-            if !matches!(tt, TERRAIN_DENSE_COVER | TERRAIN_LIGHT_COVER | TERRAIN_RUIN) {
+            if !is_ground_cover_tile(tt) {
                 continue;
             }
             let wx = tx * TILE_PX + 8;
@@ -1047,7 +1164,7 @@ fn find_nearest_cover_tile(
             if dist_sq_px(wx, wy, foe_x, foe_y) < dist_sq_px(ux, uy, foe_x, foe_y) - 64 * 64 {
                 continue;
             }
-            let cov_val = if tt == TERRAIN_DENSE_COVER { 160 } else { 110 };
+            let cov_val = if tt == TERRAIN_DENSE_COVER { 160 } else { 125 };
             let retreat_bias = if (wx - ux) * push_dir <= 0 { 25 } else { 0 };
             let sc = cov_val + retreat_bias - isqrt((d2_t * 256) as i64);
             if best.is_none_or(|(_, _, bs)| sc > bs) {
@@ -4581,13 +4698,16 @@ pub fn run_team_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
                         handled[i] = true;
                     } else if !ev.in_cover && ev.odds_pct < 68 {
                         if def.can_garrison {
-                            // Seek nearest building or woods cover via player Garrison/Move command!
+                            let cur_z = s.zone_at_world(ux, uy);
+                            // Seek nearest building or ground cover via player Garrison/Move command!
                             if let Some(b) = find_best_tactical_building(s, &idx.open_bldgs, ux, uy, 240, false) {
                                 let cmd = Command::garrison(team, vec![i as u16], b);
                                 if budget.try_issue(sim, s, &cmd, ux, uy, false) {
                                     handled[i] = true;
                                 }
-                            } else if let Some((cx_cov, cy_cov)) = find_nearest_cover_tile(s, ux, uy, ev.avg_foe_x, ev.avg_foe_y, push_dir) {
+                            } else if let Some((cx_cov, cy_cov)) = find_nearest_ground_cover(
+                                s, team, i, ux, uy, 10, Some((ev.avg_foe_x, ev.avg_foe_y)), push_dir, cur_z,
+                            ).or_else(|| find_nearest_cover_tile(s, ux, uy, ev.avg_foe_x, ev.avg_foe_y, push_dir)) {
                                 let cmd = Command::move_units(team, vec![i as u16], cx_cov << FP_SHIFT, cy_cov << FP_SHIFT, 0);
                                 if budget.try_issue(sim, s, &cmd, ux, uy, false) {
                                     handled[i] = true;
@@ -4606,6 +4726,17 @@ pub fn run_team_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
                                 if budget.try_issue(sim, s, &rev, ux, uy, false) {
                                     handled[i] = true;
                                 }
+                            }
+                        }
+                    } else if !ev.in_cover && def.move_class == MOVE_INFANTRY && s.u_state[i] == STATE_IDLE {
+                        // Even in a fair firefight, stationary infantry duck into nearby battlements/barrels/walls/deadwood!
+                        let cur_z = s.zone_at_world(ux, uy);
+                        if let Some((cx_cov, cy_cov)) = find_nearest_ground_cover(
+                            s, team, i, ux, uy, 6, Some((ev.avg_foe_x, ev.avg_foe_y)), push_dir, cur_z,
+                        ) {
+                            let cmd = Command::move_units(team, vec![i as u16], cx_cov << FP_SHIFT, cy_cov << FP_SHIFT, 1);
+                            if budget.try_issue(sim, s, &cmd, ux, uy, false) {
+                                handled[i] = true;
                             }
                         }
                     } else if is_heavy_armor(def) && (s.u_hp[i] as i32 * 100) / s.u_max_hp[i].max(1) as i32 <= 45 {
@@ -5321,17 +5452,36 @@ pub fn run_team_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
             let sec = &sectors[sec_idx];
 
             if def.can_garrison {
+                let cur_tx = (ux / TILE_PX).clamp(0, MAP_W as i32 - 1) as usize;
+                let cur_ty = (uy / TILE_PX).clamp(0, MAP_H as i32 - 1) as usize;
+                let cur_tt = s.tile_type[cur_ty * MAP_W + cur_tx];
+                let cur_z = s.zone_at_world(ux, uy);
                 let sec_cx = sec.x_tiles * TILE_PX + 8;
                 let sec_cy = sec.y_tiles * TILE_PX + 8;
-                let near_target_or_fight = s.zone_at_world(ux, uy) == sec_idx as i8
+                let near_foe = nearest_from_list(s, &idx.spotted_enemies, ux, uy, 420);
+                let near_target_or_fight = cur_z == sec_idx as i8
                     || dist_sq_px(ux, uy, sec_cx, sec_cy) <= 400 * 400
-                    || nearest_from_list(s, &idx.spotted_enemies, ux, uy, 420).is_some();
-                if near_target_or_fight
-                    && let Some(b) = find_best_tactical_building(s, &idx.open_bldgs, ux, uy, 280, false)
-                {
-                    let cmd = Command::garrison(team, vec![i as u16], b);
-                    budget.try_issue(sim, s, &cmd, ux, uy, false);
-                    continue;
+                    || near_foe.is_some();
+                if near_target_or_fight {
+                    if let Some(b) = find_best_tactical_building(s, &idx.open_bldgs, ux, uy, 280, false) {
+                        let cmd = Command::garrison(team, vec![i as u16], b);
+                        budget.try_issue(sim, s, &cmd, ux, uy, false);
+                        continue;
+                    }
+                    // Stationary infantry near objective/frontline take nearest available ground cover!
+                    if !is_ground_cover_tile(cur_tt) {
+                        let foe_xy = near_foe.map(|(eid, _)| (s.u_x[eid] >> FP_SHIFT, s.u_y[eid] >> FP_SHIFT));
+                        if let Some((cx_cov, cy_cov)) = find_nearest_ground_cover(
+                            s, team, i, ux, uy, 8, foe_xy, push_dir, cur_z,
+                        ) {
+                            let cmd = Command::move_units(team, vec![i as u16], cx_cov << FP_SHIFT, cy_cov << FP_SHIFT, 1);
+                            budget.try_issue(sim, s, &cmd, ux, uy, false);
+                            continue;
+                        }
+                    } else if near_foe.is_some() || cur_z == sec_idx as i8 {
+                        // Already anchored in ground cover inside the target sector or facing contact -> hold!
+                        continue;
+                    }
                 }
             }
 
@@ -5370,6 +5520,16 @@ pub fn run_team_ai(sim: &mut Simulation, s: &mut SimState, team: u8) {
                     if dist_sq_px(ux, uy, stage_x, stage_y) > 170 * 170 {
                         let cmd = Command::move_units(team, vec![i as u16], stage_x << FP_SHIFT, stage_y << FP_SHIFT, 1);
                         budget.try_issue(sim, s, &cmd, ux, uy, false);
+                    } else if def.move_class == MOVE_INFANTRY {
+                        // Stationary staging infantry step into nearby ground cover while awaiting the wave!
+                        let cur_tx = (ux / TILE_PX).clamp(0, MAP_W as i32 - 1) as usize;
+                        let cur_ty = (uy / TILE_PX).clamp(0, MAP_H as i32 - 1) as usize;
+                        if !is_ground_cover_tile(s.tile_type[cur_ty * MAP_W + cur_tx])
+                            && let Some((cx_cov, cy_cov)) = find_nearest_ground_cover(s, team, i, ux, uy, 8, None, push_dir, -1)
+                        {
+                            let cmd = Command::move_units(team, vec![i as u16], cx_cov << FP_SHIFT, cy_cov << FP_SHIFT, 1);
+                            budget.try_issue(sim, s, &cmd, ux, uy, false);
+                        }
                     }
                     continue;
                 }
@@ -5456,6 +5616,32 @@ fn pick_frontline_spread_target(
         if score > best_score {
             best_score = score;
             best = (tx, ty);
+        }
+    }
+    // Fine cover-snap for infantry: if any ground cover tile sits within ±3 tiles of the chosen sector spot,
+    // snap right onto it so advancing squads land behind battlements, barrels, walls, ruins, or deadwood!
+    if is_inf {
+        let (bx, by) = best;
+        let b_idx = (by as usize) * MAP_W + (bx as usize);
+        if !is_ground_cover_tile(s.tile_type[b_idx]) {
+            let mut best_cov: Option<(i32, i32, i32)> = None;
+            for dy in -3..=3i32 {
+                for dx in -3..=3i32 {
+                    let tx = (bx + dx).clamp(4, MAP_W as i32 - 5);
+                    let ty = (by + dy).clamp(4, MAP_H as i32 - 5);
+                    let idx = (ty as usize) * MAP_W + (tx as usize);
+                    let tt = s.tile_type[idx];
+                    if !is_ground_cover_tile(tt) || !is_tile_passable(nav_mc, tt) { continue; }
+                    let zone_b = if s.tile_zone[idx] == target_z { 40 } else if s.tile_zone_ring[idx] == target_z { 16 } else { 0 };
+                    let sc = zone_b + if tt == TERRAIN_DENSE_COVER { 36 } else { 30 } - (dx * dx + dy * dy) * 4;
+                    if best_cov.is_none_or(|(_, _, bs)| sc > bs) {
+                        best_cov = Some((tx, ty, sc));
+                    }
+                }
+            }
+            if let Some((cx, cy, _)) = best_cov {
+                best = (cx, cy);
+            }
         }
     }
     best
@@ -5671,6 +5857,15 @@ fn ai_step_aa(
             let (cx, cy) = find_dispersed_cover_anchor(s, team, i, stx - 6, stx + 6, sty, nav_mc, false, 96);
             let cmd = Command::move_units(team, vec![i as u16], cx << FP_SHIFT, cy << FP_SHIFT, 1);
             budget.try_issue(sim, s, &cmd, ux, uy, false);
+        } else if def.move_class == MOVE_INFANTRY {
+            let cur_tx = (ux / TILE_PX).clamp(0, MAP_W as i32 - 1) as usize;
+            let cur_ty = (uy / TILE_PX).clamp(0, MAP_H as i32 - 1) as usize;
+            if !is_ground_cover_tile(s.tile_type[cur_ty * MAP_W + cur_tx])
+                && let Some((cx, cy)) = find_nearest_ground_cover(s, team, i, ux, uy, 8, None, push_dir, s.zone_at_world(ux, uy))
+            {
+                let cmd = Command::move_units(team, vec![i as u16], cx << FP_SHIFT, cy << FP_SHIFT, 1);
+                budget.try_issue(sim, s, &cmd, ux, uy, false);
+            }
         }
     }
 }
@@ -5737,6 +5932,17 @@ fn ai_step_standoff_at(
             let cmd = Command::move_units(team, vec![i as u16], wx << FP_SHIFT, wy << FP_SHIFT, 1);
             if budget.try_issue(sim, s, &cmd, ux, uy, false) {
                 return true;
+            }
+        } else if def.move_class == MOVE_INFANTRY {
+            let cur_tx = (ux / TILE_PX).clamp(0, MAP_W as i32 - 1) as usize;
+            let cur_ty = (uy / TILE_PX).clamp(0, MAP_H as i32 - 1) as usize;
+            if !is_ground_cover_tile(s.tile_type[cur_ty * MAP_W + cur_tx])
+                && let Some((cx, cy)) = find_nearest_ground_cover(s, team, i, ux, uy, 8, None, push_dir, s.zone_at_world(ux, uy))
+            {
+                let cmd = Command::move_units(team, vec![i as u16], cx << FP_SHIFT, cy << FP_SHIFT, 1);
+                if budget.try_issue(sim, s, &cmd, ux, uy, false) {
+                    return true;
+                }
             }
         }
         return true;
@@ -6851,12 +7057,20 @@ fn ai_step_command(
         if is_garrisoned && k != home_sec { return; }
         if sector_needs_cv(s, k, team) {
             if is_garrisoned { return; }
-            if def.can_garrison
-                && let Some(b) = pick_friendly_bldg_in_zone(cur_z)
-            {
-                let cmd = Command::garrison(team, vec![i as u16], b as i16);
-                budget.try_issue(sim, s, &cmd, ux, uy, true);
-                return;
+            if def.can_garrison {
+                if let Some(b) = pick_friendly_bldg_in_zone(cur_z) {
+                    let cmd = Command::garrison(team, vec![i as u16], b as i16);
+                    budget.try_issue(sim, s, &cmd, ux, uy, true);
+                    return;
+                }
+                let cur_tx = (ux / TILE_PX).clamp(0, MAP_W as i32 - 1) as usize;
+                let cur_ty = (uy / TILE_PX).clamp(0, MAP_H as i32 - 1) as usize;
+                if !is_ground_cover_tile(s.tile_type[cur_ty * MAP_W + cur_tx])
+                    && let Some((cx, cy)) = find_nearest_ground_cover(s, team, i, ux, uy, 9, None, push_dir, cur_z)
+                {
+                    let cmd = Command::move_units(team, vec![i as u16], cx << FP_SHIFT, cy << FP_SHIFT, 0);
+                    budget.try_issue(sim, s, &cmd, ux, uy, false);
+                }
             }
             return;
         }
@@ -7152,11 +7366,22 @@ fn ai_step_sniper(
     if s.u_state[i] == STATE_IDLE
         && s.u_target_bldg[i] == BLDG_NONE
         && budget.can_issue(ux, uy, false)
-        && let Some(b) = find_best_tactical_building(s, &idx.open_bldgs, ux, uy, 360, true)
     {
-        let cmd = Command::garrison(team, vec![i as u16], b);
-        if budget.try_issue(sim, s, &cmd, ux, uy, false) {
-            return true;
+        if let Some(b) = find_best_tactical_building(s, &idx.open_bldgs, ux, uy, 360, true) {
+            let cmd = Command::garrison(team, vec![i as u16], b);
+            if budget.try_issue(sim, s, &cmd, ux, uy, false) {
+                return true;
+            }
+        }
+        let cur_tx = (ux / TILE_PX).clamp(0, MAP_W as i32 - 1) as usize;
+        let cur_ty = (uy / TILE_PX).clamp(0, MAP_H as i32 - 1) as usize;
+        if !is_ground_cover_tile(s.tile_type[cur_ty * MAP_W + cur_tx])
+            && let Some((cx, cy)) = find_nearest_ground_cover(s, team, i, ux, uy, 10, None, push_dir, s.zone_at_world(ux, uy))
+        {
+            let cmd = Command::move_units(team, vec![i as u16], cx << FP_SHIFT, cy << FP_SHIFT, 0);
+            if budget.try_issue(sim, s, &cmd, ux, uy, false) {
+                return true;
+            }
         }
     }
     false

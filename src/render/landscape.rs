@@ -31,8 +31,9 @@
 use std::sync::Mutex;
 
 use crate::engine::maps::{
-    map_farm_parcels, map_urban_features, point_in_poly_world, FarmParcel, FeatureKind, RoadSpline,
-    UrbanFeature, MAP2_RUNWAY_CROSS, MAP2_RUNWAY_MAIN, MAPS,
+    build_farm_estate_raster, eval_estate_subfield, is_in_farmstead, map_district_theme,
+    map_farm_estates, map_rail_splines, map_urban_features, point_in_poly_world, DistrictTheme,
+    DividerKind, FeatureKind, RoadSpline, UrbanFeature, MAP2_RUNWAY_CROSS, MAP2_RUNWAY_MAIN, MAPS,
 };
 use crate::engine::types::*;
 use crate::render::iso_baker::OPAQUE_FLAG;
@@ -66,6 +67,7 @@ fn fast_sin_01(x: f32) -> f32 {
     v * 0.5 + 0.5
 }
 
+#[allow(dead_code)]
 #[inline(always)]
 fn hash2f(ix: i32, iy: i32, seed: u32) -> f32 {
     let mut h = (ix as u32)
@@ -76,6 +78,7 @@ fn hash2f(ix: i32, iy: i32, seed: u32) -> f32 {
     ((h ^ (h >> 16)) & 0xffff) as f32 * (1.0 / 65535.0)
 }
 
+#[allow(dead_code)]
 #[inline(always)]
 fn vnoise(x: f32, y: f32, seed: u32) -> f32 {
     let ix = fast_floor(x);
@@ -93,6 +96,7 @@ fn vnoise(x: f32, y: f32, seed: u32) -> f32 {
     ab + (cd - ab) * uy
 }
 
+#[allow(dead_code)]
 #[inline(always)]
 fn fbm2(x: f32, y: f32, seed: u32) -> f32 {
     vnoise(x, y, seed) * 0.65 + vnoise(x * 2.13 + 7.1, y * 2.13 - 3.7, seed + 29) * 0.35
@@ -449,36 +453,27 @@ pub fn render_continuous_iso_terrain(
         }
     }
 
-    // 1c. Precompute O(1) per-tile oriented FarmParcel lookup table (matches `maps.rs` hedgerows 1:1!)
-    let farm_parcels: Vec<FarmParcel> = map_farm_parcels(map_id);
-    let mut tile_farm = vec![u16::MAX; MAP_TILES];
-    for (pi, p) in farm_parcels.iter().enumerate() {
-        let ext_x = p.hw * p.cos_a.abs() + p.hh * p.sin_a.abs() + 18.0;
-        let ext_y = p.hw * p.sin_a.abs() + p.hh * p.cos_a.abs() + 18.0;
-        let tx0 = (((p.cx - ext_x) * (1.0 / 16.0)).floor() as i32).clamp(0, MAP_W as i32 - 1) as usize;
-        let tx1 = (((p.cx + ext_x) * (1.0 / 16.0)).ceil() as i32).clamp(0, MAP_W as i32 - 1) as usize;
-        let ty0 = (((p.cy - ext_y) * (1.0 / 16.0)).floor() as i32).clamp(0, MAP_H as i32 - 1) as usize;
-        let ty1 = (((p.cy + ext_y) * (1.0 / 16.0)).ceil() as i32).clamp(0, MAP_H as i32 - 1) as usize;
-        let pad_u = p.hw + 14.0;
-        let pad_v = p.hh + 14.0;
-        for ty in ty0..=ty1 {
-            let py = (ty * 16 + 8) as f32;
-            let dy = py - p.cy;
-            let row = ty * MAP_W;
-            for tx in tx0..=tx1 {
-                let px = (tx * 16 + 8) as f32;
-                let dx = px - p.cx;
-                let lu = dx * p.cos_a + dy * p.sin_a;
-                let lv = -dx * p.sin_a + dy * p.cos_a;
-                if lu.abs() <= pad_u && lv.abs() <= pad_v {
-                    let cur = tile_farm[row + tx];
-                    if cur == u16::MAX || (p.is_crop && !farm_parcels[cur as usize].is_crop) {
-                        tile_farm[row + tx] = pi as u16;
-                    }
-                }
+    // 1c. Precompute road-contained farm estates, rocky-outcrop scree/rubble mask & farmyard courtyard mask!
+    let farm_raster = build_farm_estate_raster(map_id);
+    let farm_estates = map_farm_estates(map_id);
+    let mut raw_scree = vec![0.0f32; MAP_TILES];
+    let mut raw_yard = vec![0.0f32; MAP_TILES];
+    for ty in 0..MAP_H {
+        let row = ty * MAP_W;
+        for tx in 0..MAP_W {
+            let idx = row + tx;
+            if is_in_farmstead(map_id, tx as i32, ty as i32) {
+                raw_yard[idx] = 1.0;
+            }
+            if matches!(tiles[idx], TERRAIN_DENSE_COVER | TERRAIN_LIGHT_COVER)
+                && map_district_theme(map_id, tx, ty) == DistrictTheme::RockyCrags
+            {
+                raw_scree[idx] = 1.0;
             }
         }
     }
+    let scree_smooth = blur_field(&raw_scree, 2);
+    let yard_smooth = blur_field(&raw_yard, 1);
 
     // 2. Build 16px (1-tile) flat CSR spatial acceleration grid for curved spline road & ford-track segments!
     //    Shrinks candidates per road pixel by ~5-8x and eliminates empty-cell overhead!
@@ -491,7 +486,7 @@ pub fn render_continuous_iso_terrain(
         if sp.is_dirt { flags |= SEG_DIRT; }
         if sp.is_bridge_capable { flags |= SEG_BRIDGE; }
         if sp.is_ford_capable { flags |= SEG_FORD; }
-        let pad = sp.half_w_px + if sp.is_bridge_capable { 14.0 } else { 10.0 };
+        let pad = sp.half_w_px + if sp.is_bridge_capable { 16.0 } else { 13.5 };
         for win in sp.pts.windows(2) {
             let (x0, y0) = win[0];
             let (x1, y1) = win[1];
@@ -545,14 +540,41 @@ pub fn render_continuous_iso_terrain(
         }
     }
 
-    // 2b. Tag `TFLAG_PURE_MEADOW` tiles (flat 3x3 open meadow with zero water/forest/urban/road/feature/shadow)
-    //     so ~35-45% of all 59M pixels run a tight 12-line bit-exact shader skipping every unused subsystem!
+    // Soft outer transition mask ONLY where a farm estate meets open wasteland/deadwood/crags
+    // (road, water & farmstead tiles stay 1.0 so estates NEVER fade before touching enclosing roads/rivers!)
+    let mut raw_estate_soft = vec![0.0f32; MAP_TILES];
+    for i in 0..MAP_TILES {
+        if farm_raster.estate_id[i] != 255
+            || road_off[i] != road_off[i + 1]
+            || raw_water[i] > 0.0
+            || raw_yard[i] > 0.0
+        {
+            raw_estate_soft[i] = 1.0;
+        }
+    }
+    let estate_soft = blur_field(&raw_estate_soft, 1);
+
+    let rails_ref = map_rail_splines(map_id);
+    // 2b. Tag `TFLAG_PURE_MEADOW` tiles (flat 3x3 open meadow with zero water/forest/urban/road/rail/feature/shadow)
+    //     so ~45-55% of all 59M pixels run a tight 12-line bit-exact shader skipping every unused subsystem!
     for ty in 0..MAP_H {
         let y_m1 = ty.saturating_sub(1);
         let y_p1 = (ty + 1).min(MAP_H - 1);
         for tx in 0..MAP_W {
             let idx = ty * MAP_W + tx;
-            if tile_flags[idx] != 0 || tile_feat[idx] != 255 || tile_farm[idx] != u16::MAX || road_off[idx] != road_off[idx + 1] {
+            let near_rail = rails_ref.iter().any(|&(rx0, rx1, ry)| {
+                let fx = tx as f32;
+                let fy = ty as f32;
+                fx >= rx0 - 1.5 && fx <= rx1 + 1.5 && (fy - ry).abs() <= 1.5
+            });
+            if tile_flags[idx] != 0
+                || tile_feat[idx] != 255
+                || farm_raster.estate_id[idx] != 255
+                || scree_smooth[idx] > 0.01
+                || yard_smooth[idx] > 0.01
+                || near_rail
+                || road_off[idx] != road_off[idx + 1]
+            {
                 continue;
             }
             let x_m1 = tx.saturating_sub(1);
@@ -612,8 +634,12 @@ pub fn render_continuous_iso_terrain(
     let zone_sectors_ref = zone_sectors;
     let tfeat_ref = &tile_feat;
     let feats_ref = &precomp_feats;
-    let tfarm_ref = &tile_farm;
-    let farms_ref = &farm_parcels;
+    let estate_id_ref = &farm_raster.estate_id;
+    let seed_id_ref = &farm_raster.seed_id;
+    let estate_soft_ref = &estate_soft;
+    let estates_ref = farm_estates;
+    let scree_ref = &scree_smooth;
+    let yard_ref = &yard_smooth;
     let shadow_ref = &shadow_smooth;
     let segs_ref = &segs;
     let roff_ref = &road_off;
@@ -652,6 +678,34 @@ pub fn render_continuous_iso_terrain(
         let m_chunk = if has_mask { mask_iter.next() } else { None };
         work_items.push((y_start, chunk, m_chunk));
     }
+
+    // Per-map Techno-Apocalyptic Biome Ash Tint & High-Contrast Liquid Chemical Water Chemistry!
+    //   Map 0 (Fulda Sprawl):     Cool ash-slate wasteland + dark oily brown-amber industrial sludge
+    //   Map 1 (Rust Boneyard):    Ochre iron-ash scrapland + murky dark olive-toxic chemical ponds
+    //   Map 2 (Rust Freightport): Arid red-oxide clay/basalt + deep dark iron-oxide red-rust runoff
+    let (ash_tint, water_base, water_deep, water_foam, water_seep) = match map_id {
+        1 => (
+            (1.06f32, 0.97f32, 0.88f32),
+            (0.46f32, 0.68f32, 0.16f32), // Murky dark olive-toxic sludge (not flat bright lawn green!)
+            (0.04f32, 0.09f32, 0.03f32), // Deep black-olive chemical abyss
+            (0.56f32, 0.76f32, 0.22f32), // Eerie pale chartreuse scum along banks & wave crests
+            (0.09f32, 0.17f32, 0.04f32),
+        ),
+        2 => (
+            (1.10f32, 0.93f32, 0.85f32),
+            (0.92f32, 0.28f32, 0.16f32), // Dark rust-oxide chemical runoff
+            (0.10f32, 0.03f32, 0.02f32), // Deep oxidized iron-black channel
+            (0.68f32, 0.30f32, 0.14f32), // Ochre-rust froth along shorelines & rapids
+            (0.18f32, 0.06f32, 0.04f32),
+        ),
+        _ => (
+            (0.98f32, 0.98f32, 1.00f32),
+            (0.76f32, 0.50f32, 0.24f32), // Dark oily brown-amber canal sludge
+            (0.06f32, 0.045f32, 0.03f32), // Deep oil-black canal bottom
+            (0.48f32, 0.36f32, 0.18f32), // Oily ochre scum & specular silt streaks
+            (0.10f32, 0.075f32, 0.045f32),
+        ),
+    };
 
     let process_chunk = |y_start: usize, chunk: &mut [u32], mut m_chunk: Option<&mut [i8]>| {
                     let chunk_rows = (chunk.len() / out_w).min(out_h - y_start);
@@ -750,16 +804,25 @@ pub fn render_continuous_iso_terrain(
                                 let v2 = (wy * 2.0) as i32;
                                 let macro_a = tex.sample_bump(TEX_MEADOW, u2 >> 3, v2 >> 3);
                                 let macro_b = tex.sample_bump(TEX_FOREST_DUFF, (u2 >> 4) + 37, (v2 >> 4) - 29);
-                                let (mr, mg, mb, mbump) = tex.sample(TEX_MEADOW, u2, v2);
-                                // Smooth organic meadow tonal drift (ZERO artificial rectangular grid patches!)
-                                let tr = 0.88 + macro_a * 0.24 + (macro_b - 0.5) * 0.14;
-                                let tg = 0.96 + macro_a * 0.14 - (macro_b - 0.5) * 0.06;
-                                let tb = 1.06 - macro_a * 0.22 + (macro_b - 0.5) * 0.12;
-                                let scale = (0.84 + macro_a * 0.32) * (0.85 + mbump * 0.30);
+                                let macro_c = tex.sample_bump(TEX_ROCK_SCREE, (u2 >> 5) - 19, (v2 >> 5) + 61);
+                                let (mr, mg, mb, mut mbump) = tex.sample_hex_stochastic(TEX_MEADOW, wx * 2.0, wy * 2.0);
+                                let mut c = (mr, mg, mb);
+                                // Height-splatted broad slag/ash wasteland macro washes (ZERO square tiling, ZERO green!)
+                                let slag_mask = ((macro_b * 0.65 + macro_c * 0.35 - 0.34) * 1.9).clamp(0.0, 0.88);
+                                if slag_mask > 0.04 {
+                                    let (sr, sg, sb, sbump) = tex.sample_hex_stochastic(TEX_HYDRO_SOIL, wx * 2.0, wy * 2.0);
+                                    let (blended, bh) = height_blend(c, mbump, (sr, sg, sb), sbump, slag_mask, 0.24);
+                                    c = blended;
+                                    mbump = bh;
+                                }
+                                let tr = ash_tint.0 * (0.86 + macro_a * 0.22 + (macro_c - 0.5) * 0.12);
+                                let tg = ash_tint.1 * (0.86 + macro_a * 0.20 + (macro_c - 0.5) * 0.10);
+                                let tb = ash_tint.2 * (0.88 + macro_a * 0.16 - (macro_b - 0.5) * 0.10);
+                                let scale = (0.82 + macro_a * 0.28) * (0.84 + mbump * 0.32);
                                 let bayer = BAYER4_F[bayer_row + (px_hi & 3)];
-                                let ri = ((mr * tr * scale + bayer).clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
-                                let gi = ((mg * tg * scale + bayer).clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
-                                let bi = ((mb * tb * scale + bayer).clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
+                                let ri = ((c.0 * tr * scale + bayer).clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
+                                let gi = ((c.1 * tg * scale + bayer).clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
+                                let bi = ((c.2 * tb * scale + bayer).clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
                                 row_out[px_hi] = (ri << 16) | (gi << 8) | bi;
                                 continue;
                             }
@@ -790,7 +853,7 @@ pub fn render_continuous_iso_terrain(
                                     - sample_grid_bilinear(elev_ref, wx, wy - 5.0);
                                 if hx != 0.0 || hy != 0.0 {
                                     slope = (hx * hx + hy * hy).sqrt();
-                                    hill_shade = (1.0 - (hx + hy) * 0.045).clamp(0.76, 1.24);
+                                    hill_shade = (1.0 - (hx + hy) * 0.068).clamp(0.62, 1.32);
                                 }
                             } else if wx >= world_wf || wy >= world_hf {
                                 row_out[px_hi] = void_base;
@@ -895,109 +958,347 @@ pub fn render_continuous_iso_terrain(
                                 (0.0, 0.0, 0.0, 0.0)
                             };
 
+                            // ---- A0. Hoisted Nearest Road Segment Probe (used BOTH for exact sub-pixel road-curve
+                            //          field containment in Layer A AND asphalt/dirt rendering in Layer C!) ----
+                            let r_start = roff_ref[raw_idx] as usize;
+                            let r_end = roff_ref[raw_idx + 1] as usize;
+                            let mut best_paved_d2 = 1e12f32;
+                            let mut second_paved_d2 = 1e12f32;
+                            let mut best_paved_si = 0usize;
+                            let mut best_paved_t = 0.0f32;
+                            let mut best_paved_ex = 0.0f32;
+                            let mut best_paved_ey = 0.0f32;
+
+                            let mut best_dirt_d2 = 1e12f32;
+                            let mut best_dirt_si = 0usize;
+                            let mut best_dirt_t = 0.0f32;
+                            let mut best_dirt_ex = 0.0f32;
+                            let mut best_dirt_ey = 0.0f32;
+
+                            if r_start < r_end {
+                                for &si_u16 in &rdata_ref[r_start..r_end] {
+                                    let si = si_u16 as usize;
+                                    let sg = &segs_ref[si];
+                                    let rx = wx - sg.x0;
+                                    let ry = wy - sg.y0;
+                                    let t = ((rx * sg.dx + ry * sg.dy) * sg.inv_len2).clamp(0.0, 1.0);
+                                    let ex = rx - sg.dx * t;
+                                    let ey = ry - sg.dy * t;
+                                    let d2 = ex * ex + ey * ey;
+                                    if (sg.flags & SEG_DIRT) != 0 {
+                                        if d2 < best_dirt_d2 {
+                                            best_dirt_d2 = d2;
+                                            best_dirt_si = si;
+                                            best_dirt_t = t;
+                                            best_dirt_ex = ex;
+                                            best_dirt_ey = ey;
+                                        }
+                                    } else if d2 < best_paved_d2 {
+                                        second_paved_d2 = best_paved_d2;
+                                        best_paved_d2 = d2;
+                                        best_paved_si = si;
+                                        best_paved_t = t;
+                                        best_paved_ex = ex;
+                                        best_paved_ey = ey;
+                                    } else if d2 < second_paved_d2 {
+                                        second_paved_d2 = d2;
+                                    }
+                                }
+                            }
+
+                            // Resolve exact sub-pixel road-contained farm estate membership (ZERO bleed across roads!)
+                            let mut estate_ei = estate_id_ref[raw_idx];
+                            let mut estate_si = seed_id_ref[raw_idx];
+                            let mut road_edge_dist = 999.0f32;
+                            let mut road_side_resolved = false;
+                            let farm_tile_ok = matches!(
+                                raw_t,
+                                TERRAIN_HYDRO_FARM | TERRAIN_OPEN | TERRAIN_ROAD | TERRAIN_LIGHT_COVER | TERRAIN_DENSE_COVER
+                            );
+                            if r_start < r_end && farm_tile_ok {
+                                let mut p_margin = 999.0f32;
+                                let mut p_d = 999.0f32;
+                                let mut p_hw = 0.0f32;
+                                if best_paved_d2 < 1e11 {
+                                    p_d = best_paved_d2.sqrt();
+                                    p_hw = segs_ref[best_paved_si].half_w;
+                                    p_margin = p_d - p_hw;
+                                }
+                                let mut d_margin = 999.0f32;
+                                let mut d_d = 999.0f32;
+                                let mut d_hw = 0.0f32;
+                                if best_dirt_d2 < 1e11 {
+                                    d_d = best_dirt_d2.sqrt();
+                                    d_hw = segs_ref[best_dirt_si].half_w;
+                                    d_margin = d_d - d_hw;
+                                }
+                                let (near_d, near_hw, near_ex, near_ey, has_sec, sec_nx, sec_ny, sec_margin) =
+                                    if p_margin <= d_margin && p_margin < 900.0 {
+                                        road_edge_dist = p_margin.max(0.0);
+                                        let hs = d_margin < 28.0 && d_d > 0.25;
+                                        (p_d, p_hw, best_paved_ex, best_paved_ey, hs, if hs { best_dirt_ex / d_d } else { 0.0 }, if hs { best_dirt_ey / d_d } else { 0.0 }, d_margin)
+                                    } else if d_margin < 900.0 {
+                                        road_edge_dist = d_margin.max(0.0);
+                                        let hs = p_margin < 28.0 && p_d > 0.25;
+                                        (d_d, d_hw, best_dirt_ex, best_dirt_ey, hs, if hs { best_paved_ex / p_d } else { 0.0 }, if hs { best_paved_ey / p_d } else { 0.0 }, p_margin)
+                                    } else {
+                                        (999.0, 0.0, 0.0, 0.0, false, 0.0, 0.0, 999.0)
+                                    };
+
+                                if estate_ei == 255
+                                    && near_d > 0.5
+                                    && near_d >= near_hw - 1.5
+                                    && near_d <= near_hw + 26.0
+                                    && water_v < 0.30
+                                    && sample_grid_bilinear(yard_ref, wx, wy) < 0.35
+                                {
+                                    let inv_d = 1.0 / near_d;
+                                    let nx = near_ex * inv_d;
+                                    let ny = near_ey * inv_d;
+                                    let probe_ok = |px: f32, py: f32| -> (u8, u8) {
+                                        let ptx = (fast_floor(px * (1.0 / 16.0))).clamp(0, MAP_W as i32 - 1) as usize;
+                                        let pty = (fast_floor(py * (1.0 / 16.0))).clamp(0, MAP_H as i32 - 1) as usize;
+                                        let pidx = pty * MAP_W + ptx;
+                                        let ei = estate_id_ref[pidx];
+                                        if ei == 255 {
+                                            return (255, 0);
+                                        }
+                                        // Guard: pixel itself must stay inside the estate's clip bounds (never spill past estate ends!)
+                                        let est = &estates_ref[ei as usize];
+                                        let rtx = raw_tx as i32;
+                                        let rty = raw_ty as i32;
+                                        if rtx < est.x0 - 1 || rtx > est.x1 + 1 || rty < est.y0 - 1 || rty > est.y1 + 1 {
+                                            return (255, 0);
+                                        }
+                                        (ei, seed_id_ref[pidx])
+                                    };
+                                    let s1 = (near_hw + 14.0 - near_d).clamp(8.0, 22.0);
+                                    let s1_safe = !has_sec || (sec_margin + s1 * (nx * sec_nx + ny * sec_ny)) > 0.0;
+                                    if s1_safe {
+                                        let (e1, sd1) = probe_ok(wx + nx * s1, wy + ny * s1);
+                                        if e1 != 255 {
+                                            estate_ei = e1;
+                                            estate_si = sd1;
+                                            road_side_resolved = true;
+                                        }
+                                    }
+                                    if estate_ei == 255 {
+                                        let s2 = (near_hw + 24.0 - near_d).clamp(16.0, 30.0);
+                                        let s2_safe = !has_sec || (sec_margin + s2 * (nx * sec_nx + ny * sec_ny)) > 0.0;
+                                        if s2_safe {
+                                            let (e2, sd2) = probe_ok(wx + nx * s2, wy + ny * s2);
+                                            if e2 != 255 {
+                                                estate_ei = e2;
+                                                estate_si = sd2;
+                                                road_side_resolved = true;
+                                            }
+                                        }
+                                    }
+                                    if estate_ei == 255 && has_sec {
+                                        // Corner wedge between two intersecting roads: probe strictly along outward bisector!
+                                        let bx = nx + sec_nx;
+                                        let by = ny + sec_ny;
+                                        let blen = (bx * bx + by * by).sqrt();
+                                        if blen > 0.25 {
+                                            let (e3, sd3) = probe_ok(wx + (bx / blen) * 24.0, wy + (by / blen) * 24.0);
+                                            if e3 != 255 {
+                                                estate_ei = e3;
+                                                estate_si = sd3;
+                                                road_side_resolved = true;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            let in_farm_estate = estate_ei != 255 && farm_tile_ok;
+
                             // ---- A. Base 2x Hi-Res Material-Mapped Surface Shader ----
                             let mut bump: f32;
-                            // Exact sub-pixel check against this pixel's oriented FarmParcel (100% aligned with rotated hedgerows!)
-                            let farm_hit: Option<(usize, f32, f32)> = if matches!(raw_t, TERRAIN_HYDRO_FARM | TERRAIN_OPEN) {
-                                let fi = tfarm_ref[raw_idx];
-                                if fi != u16::MAX {
-                                    let p = &farms_ref[fi as usize];
-                                    let dx = wx - p.cx;
-                                    let dy = wy - p.cy;
-                                    let lu = dx * p.cos_a + dy * p.sin_a;
-                                    let lv = -dx * p.sin_a + dy * p.cos_a;
-                                    if lu.abs() <= p.hw - 7.5 && lv.abs() <= p.hh - 7.5 {
-                                        Some((fi as usize, lu, lv))
-                                    } else {
-                                        None
-                                    }
-                                } else {
-                                    None
-                                }
-                            } else {
-                                None
-                            };
 
-                            let mut rgb: (f32, f32, f32) = if let Some((fi, lu, lv)) = farm_hit {
-                                let p = &farms_ref[fi];
-                                let edge_u = (p.hw - 7.5) - lu.abs();
-                                let edge_v = (p.hh - 7.5) - lv.abs();
-                                let edge_d = edge_u.min(edge_v);
-                                if p.is_crop {
-                                    let perp_furrows = (p.crop_style & 16) != 0;
-                                    let (fu, fv) = if perp_furrows { (lv, lu) } else { (lu, lv) };
-                                    let (tr, tg, tb, tbump) = tex.sample(TEX_HYDRO_SOIL, (fu * 2.0) as i32, (fv * 2.0) as i32);
-                                    bump = tbump;
-                                    let mut c = if edge_d < 5.0 {
-                                        // Compacted dark-loam farm headland hugging the exact rotated hedgerow edge!
-                                        let (dr, dg, db, dbump) = tex.sample(TEX_DIRT_TRACK, u2, v2);
-                                        bump = dbump * 0.9;
-                                        (dr * 0.72, dg * 0.74, db * 0.66)
-                                    } else {
-                                        let style = p.crop_style & 7;
-                                        let mut base_c = match style {
-                                            0 => (tr * 0.80, tg * 1.16, tb * 0.88), // Lush winter wheat
-                                            1 => (tr * 1.28, tg * 1.08, tb * 0.64), // Golden ochre barley stubble
-                                            2 => (tr * 0.78, tg * 0.74, tb * 0.68), // Dark freshly-plowed peat loam
-                                            3 => (tr * 0.70, tg * 1.02, tb * 1.22), // Cool teal-green brassica hydro-rows
-                                            4 => (tr * 0.98, tg * 1.10, tb * 0.74), // Olive-sage clover field
-                                            _ => (tr * 0.88, tg * 0.86, tb * 0.98), // Dusk bio-crop bed
-                                        };
-                                        // Subtle hydroponic grow-emitter glint strictly along style 5 furrows
-                                        if style == 5 && (fv.rem_euclid(26.0) < 1.8) && (fu.rem_euclid(14.0) < 4.5) && macro_b > 0.42 {
-                                            base_c = (0.58, 0.22, 0.48);
-                                        }
-                                        let m_mod = 0.90 + macro_a * 0.22;
-                                        (base_c.0 * m_mod, base_c.1 * m_mod, base_c.2 * m_mod)
+                            let mut rgb: (f32, f32, f32) = if in_farm_estate {
+                                // Road- & River-Contained Farm Estate Fields (Zero-Green Post-Industrial Mosaic!):
+                                // Outer edges match the exact sub-pixel curve of enclosing roads & rivers (NEVER crossing a road!),
+                                // with straight oriented plow furrows, curved turning headlands, clean boundary-to-boundary
+                                // ditches/hedgerows/windbreaks, and ONE muddy entrance per divider!
+                                let (field_id, d_div, div_kind, div_nx, div_ny, in_gate, gate_along) =
+                                    eval_estate_subfield(map_id, estate_ei as usize, estate_si, wx, wy);
+                                let est = &estates_ref[estate_ei as usize];
+                                let angle_deg = est.base_angle_deg + if (field_id & 1) == 0 { 0.0 } else { 90.0 };
+                                let rad = angle_deg * (std::f32::consts::PI / 180.0);
+                                let furrow_coord = -wx * rad.sin() + wy * rad.cos();
+                                let field_style = ((field_id >> 2) % 5) as u8;
+                                let is_plowed = ((field_id >> 6) % 100) < 84;
+
+                                let wx2 = wx * 2.0;
+                                let wy2 = wy * 2.0;
+                                // Smooth curved headland: furrows fade neatly parallel to BOTH curved roads & straight dividers!
+                                let hl_div = ((d_div - 4.5) * (1.0 / 7.0)).clamp(0.0, 1.0);
+                                let hl_road = ((road_edge_dist - 8.5) * (1.0 / 7.5)).clamp(0.0, 1.0);
+                                let headland = hl_div.min(hl_road);
+
+                                let (mut fc, mut fbump) = if is_plowed {
+                                    let (tr, tg, tb, tbump) = match field_style {
+                                        1 => tex.sample_hex_stochastic(TEX_DIRT_TRACK, wx2, wy2),
+                                        3 => tex.sample_hex_stochastic(TEX_MEADOW, wx2, wy2),
+                                        _ => tex.sample_hex_stochastic(TEX_HYDRO_SOIL, wx2, wy2),
                                     };
-                                    if forest_v > 0.08 {
-                                        let (fr, fg, fb, fbump) = tex.sample(TEX_FOREST_DUFF, u2, v2);
-                                        let ft = (forest_v * 0.92).clamp(0.0, 0.92);
-                                        c = lerp_rgb(c, (fr, fg, fb), ft);
-                                        bump = bump + (fbump - bump) * ft;
-                                    }
-                                    c
+                                    let base_c = match field_style {
+                                        0 => (tr * 0.86, tg * 0.84, tb * 0.81), // Deep plowed dark ash-clay
+                                        1 => (tr * 1.12, tg * 0.99, tb * 0.82), // Parched ochre-brown winter stubble
+                                        2 => (tr * 1.14, tg * 0.89, tb * 0.76), // Oxidized iron-rust silt lot
+                                        3 => (tr * 0.96, tg * 0.95, tb * 0.92), // Pale weathered ash-slate fallow
+                                        _ => (tr * 0.74, tg * 0.72, tb * 0.70), // Dark scorched peat / damp loam
+                                    };
+                                    let v_tint = 0.93 + (((field_id >> 14) & 31) as f32) * (0.14 / 31.0);
+                                    let m_mod = (0.86 + macro_a * 0.24) * v_tint;
+                                    let furrow_freq = match field_style {
+                                        1 => 1.12, // Tight harvested stubble tracks
+                                        3 => 0.68, // Broad gentle harrow bands
+                                        _ => 0.86, // Classic plowed clay furrows
+                                    };
+                                    let f_wave = fast_sin_01(furrow_coord * furrow_freq + macro_b * 0.30) - 0.5;
+                                    let f_amp = match field_style {
+                                        1 => 0.22,
+                                        3 => 0.12,
+                                        _ => 0.19,
+                                    } * headland;
+                                    let f_mul = 1.0 + f_wave * f_amp;
+                                    let c = (
+                                        base_c.0 * m_mod * f_mul * ash_tint.0,
+                                        base_c.1 * m_mod * f_mul * ash_tint.1,
+                                        base_c.2 * m_mod * f_mul * ash_tint.2,
+                                    );
+                                    let b = (tbump + f_wave * (0.28 * headland)).clamp(0.05, 0.98);
+                                    (c, b)
                                 } else {
-                                    // Enclosed grazing pasture paddock aligned cleanly with its own hedgerows!
-                                    let (mr, mg, mb, mbump) = tex.sample(TEX_MEADOW, (lu * 2.0) as i32, (lv * 2.0) as i32);
-                                    bump = mbump;
-                                    let p_tint = if (p.crop_style & 1) == 0 { (0.94, 1.06, 0.86) } else { (1.06, 1.02, 0.82) };
-                                    let m_mod = 0.86 + macro_a * 0.28;
-                                    let mut c = (mr * p_tint.0 * m_mod, mg * p_tint.1 * m_mod, mb * p_tint.2 * m_mod);
-                                    if edge_d < 4.0 {
-                                        c = (c.0 * 0.84, c.1 * 0.86, c.2 * 0.82);
+                                    // Unplowed dry ash-brown fallow pasture inside the estate!
+                                    let (mr, mg, mb, mbump) = tex.sample_hex_stochastic(TEX_MEADOW, wx2, wy2);
+                                    let p_tint = if (field_id & 1) == 0 { (0.95, 0.91, 0.86) } else { (1.04, 0.95, 0.84) };
+                                    let m_mod = 0.82 + macro_a * 0.28;
+                                    let c = (
+                                        mr * p_tint.0 * m_mod * ash_tint.0,
+                                        mg * p_tint.1 * m_mod * ash_tint.1,
+                                        mb * p_tint.2 * m_mod * ash_tint.2,
+                                    );
+                                    (c, mbump)
+                                };
+
+                                // Clean Boundary-to-Boundary Internal Dividers (Ditches, Hedgerow Berms, Single Gate, Windbreak Seam!)
+                                if d_div < 8.5 {
+                                    let lit_dot = -(div_nx * 0.707 + div_ny * 0.707);
+                                    let edge_wob = (macro_a - 0.5) * 1.0;
+                                    let de = (d_div + edge_wob).max(0.0);
+                                    match div_kind {
+                                        DividerKind::Ditch => {
+                                            if in_gate {
+                                                // Clean single compacted dirt culvert crossover across the ditch
+                                                if de < 5.5 {
+                                                    let (dr, dg, db, dbump) = tex.sample_hex_stochastic(TEX_DIRT_TRACK, wx2, wy2);
+                                                    let t = (1.0 - de * (1.0 / 5.5)).clamp(0.0, 1.0);
+                                                    fc = lerp_rgb(fc, (dr * 0.92 * ash_tint.0, dg * 0.90 * ash_tint.1, db * 0.86 * ash_tint.2), t * 0.70);
+                                                    fbump = fbump * (1.0 - t * 0.4) + dbump * (t * 0.4);
+                                                }
+                                            } else if de < 2.2 {
+                                                let wet = if macro_b > 0.54 { 0.34 } else { 0.42 };
+                                                fc = (fc.0 * wet, fc.1 * wet, fc.2 * (wet + 0.03));
+                                                fbump = 0.14;
+                                            } else if de < 4.6 {
+                                                let t = (de - 2.2) * (1.0 / 2.4);
+                                                let bank_lit = if lit_dot < 0.0 {
+                                                    0.48 + t * 0.40
+                                                } else {
+                                                    1.22 - t * 0.14
+                                                };
+                                                fc = (fc.0 * bank_lit, fc.1 * bank_lit, fc.2 * bank_lit);
+                                                fbump = 0.24 + t * 0.44;
+                                            } else if de < 7.0 {
+                                                let (dr, dg, db, dbump) = tex.sample_hex_stochastic(TEX_DIRT_TRACK, wx2, wy2);
+                                                let t = (1.0 - (de - 4.6) * (1.0 / 2.4)).clamp(0.0, 1.0);
+                                                fc = lerp_rgb(fc, (dr * 0.86 * ash_tint.0, dg * 0.83 * ash_tint.1, db * 0.78 * ash_tint.2), t * 0.55);
+                                                fbump = fbump * (1.0 - t * 0.4) + dbump * (t * 0.4);
+                                            }
+                                        }
+                                        DividerKind::Hedgerow | DividerKind::StoneBank => {
+                                            if in_gate {
+                                                // Clean single muddy tractor-rut crossover through this divider's ONE field entrance!
+                                                if de < 6.5 {
+                                                    let (dr, dg, db, dbump) = tex.sample_hex_stochastic(TEX_DIRT_TRACK, wx2, wy2);
+                                                    let rut = (gate_along - 11.0).abs() < 4.0 || (gate_along + 11.0).abs() < 4.0;
+                                                    let rm = if rut { 0.66 } else { 0.92 };
+                                                    let t = (1.0 - de * (1.0 / 6.5)).clamp(0.0, 1.0);
+                                                    fc = lerp_rgb(fc, (dr * rm * ash_tint.0, dg * rm * ash_tint.1, db * rm * ash_tint.2), t * 0.74);
+                                                    fbump = fbump * (1.0 - t * 0.5) + dbump * (t * 0.5);
+                                                }
+                                            } else if de < 5.6 {
+                                                // Continuous dark earthen hedgerow embankment directly under the 3D hedgerow line!
+                                                let (fr, fg, fb, dbump) = tex.sample_hex_stochastic(TEX_FOREST_DUFF, wx2, wy2);
+                                                let t = (1.0 - de * (1.0 / 5.6)).clamp(0.0, 1.0);
+                                                let berm_lit = if lit_dot > 0.0 { 1.08 } else { 0.64 };
+                                                let bc = (fr * 0.80 * berm_lit, fg * 0.76 * berm_lit, fb * 0.70 * berm_lit);
+                                                fc = lerp_rgb(fc, bc, t * 0.86);
+                                                fbump = fbump * (1.0 - t * 0.6) + dbump * (t * 0.6);
+                                            }
+                                        }
+                                        DividerKind::SparseTrees => {
+                                            // Continuous shallow ditch & dirt verge linking the spaced deadwood windbreak trees!
+                                            if de < 1.9 {
+                                                fc = (fc.0 * 0.52, fc.1 * 0.51, fc.2 * 0.50);
+                                                fbump = 0.22;
+                                            } else if de < 5.0 {
+                                                let (dr, dg, db, dbump) = tex.sample_hex_stochastic(TEX_DIRT_TRACK, wx2, wy2);
+                                                let t = (1.0 - (de - 1.9) * (1.0 / 3.1)).clamp(0.0, 1.0);
+                                                let b_lit = if lit_dot < 0.0 { 0.74 } else { 1.08 };
+                                                fc = lerp_rgb(fc, (dr * 0.80 * b_lit, dg * 0.76 * b_lit, db * 0.70 * b_lit), t * 0.68);
+                                                fbump = fbump * (1.0 - t * 0.4) + dbump * (t * 0.4);
+                                            }
+                                        }
                                     }
-                                    if forest_v > 0.08 {
-                                        let (fr, fg, fb, fbump) = tex.sample(TEX_FOREST_DUFF, u2, v2);
-                                        let ft = (forest_v * 0.90).clamp(0.0, 0.90);
-                                        c = lerp_rgb(c, (fr, fg, fb), ft);
-                                        bump = bump + (fbump - bump) * ft;
-                                    }
-                                    c
                                 }
+
+                                // Soft height-splatted fade ONLY where the estate meets open wasteland/deadwood/crags
+                                // (along curving roads/rivers `edge_t == 1.0` so fields hug roads 100% flush!)
+                                let edge_t = if road_side_resolved {
+                                    1.0
+                                } else {
+                                    let e_soft = sample_grid_bilinear(estate_soft_ref, wx, wy);
+                                    ((e_soft - 0.50) * 2.2).clamp(0.0, 1.0)
+                                };
+                                if edge_t < 0.99 {
+                                    let (mr, mg, mb, mbump) = tex.sample_hex_stochastic(TEX_MEADOW, wx2, wy2);
+                                    let m_mod = 0.84 + macro_a * 0.24;
+                                    let wc = (mr * m_mod * ash_tint.0, mg * m_mod * ash_tint.1, mb * m_mod * ash_tint.2);
+                                    let (bl, bh) = height_blend(wc, mbump, fc, fbump, edge_t, 0.24);
+                                    fc = bl;
+                                    fbump = bh;
+                                }
+                                bump = fbump;
+                                if forest_v > 0.08 {
+                                    let (fr, fg, fb, dfbump) = tex.sample_hex_stochastic(TEX_FOREST_DUFF, wx2, wy2);
+                                    let ft = (forest_v * 0.72).clamp(0.0, 0.72);
+                                    let (bl, bh) = height_blend(fc, bump, (fr, fg, fb), dfbump, ft, 0.22);
+                                    fc = bl;
+                                    bump = bh;
+                                }
+                                fc
                             } else if eff_t == TERRAIN_HYDRO_FARM {
-                                // Fallback for standalone/synthetic TERRAIN_HYDRO_FARM tiles (e.g. unit tests)
-                                let (tr, tg, tb, tbump) = tex.sample(TEX_HYDRO_SOIL, u2, v2);
+                                let (tr, tg, tb, tbump) = tex.sample_hex_stochastic(TEX_HYDRO_SOIL, wx * 2.0, wy * 2.0);
                                 bump = tbump;
-                                (tr * 0.88, tg * 1.12, tb * 0.92)
+                                (tr * ash_tint.0, tg * ash_tint.1, tb * ash_tint.2)
                             } else if eff_t == TERRAIN_PLAZA || eff_t == TERRAIN_BUILDING {
                                 let (pr, pg, pb, pbump) = tex.sample(TEX_PLAZA, u2, v2);
                                 bump = pbump;
                                 let mut c = (pr, pg, pb);
-                                if macro_a > 0.68 && macro_b > 0.46 {
-                                    let tint = if ((wx as i32 / 52 + wy as i32 / 52) & 1) == 0 {
-                                        (0.11, 0.28, 0.36)
-                                    } else {
-                                        (0.28, 0.16, 0.26)
-                                    };
-                                    c = lerp_rgb(c, tint, 0.45);
-                                    bump = 0.78;
+                                // Rain-damp oil/soot darkening patches (NO glowing cyan/pink disco floor!)
+                                if macro_a > 0.66 && macro_b > 0.44 {
+                                    c = (c.0 * 0.72, c.1 * 0.73, c.2 * 0.76);
+                                    bump = 0.72;
                                 }
                                 c
                             } else if eff_t == TERRAIN_INDUSTRIAL {
                                 let (ir, ig, ib, ibump) = tex.sample(TEX_INDUSTRIAL, u2, v2);
                                 bump = ibump;
-                                (ir, ig, ib)
+                                let m_mod = 0.88 + macro_a * 0.24;
+                                (ir * m_mod, ig * m_mod * 0.98, ib * m_mod * 0.95)
                             } else if eff_t == TERRAIN_TARMAC {
                                 let (tr, tg, tb, tbump) = tex.sample(TEX_TARMAC, u2, v2);
                                 bump = tbump;
@@ -1068,38 +1369,79 @@ pub fn render_continuous_iso_terrain(
                                 bump = dbump;
                                 lerp_rgb((dr, dg, db), (tr, tg, tb), 0.45)
                             } else if eff_t == TERRAIN_RUIN {
-                                let (rr, rg, rb, rbump) = tex.sample(TEX_RUBBLE, u2, v2);
+                                let (rr, rg, rb, rbump) = tex.sample_hex_stochastic(TEX_RUBBLE, wx * 2.0, wy * 2.0);
                                 bump = rbump;
                                 (rr, rg, rb)
                             } else {
-                                let (mr, mg, mb, mbump) = tex.sample(TEX_MEADOW, u2, v2);
+                                let wx2 = wx * 2.0;
+                                let wy2 = wy * 2.0;
+                                let macro_c = tex.sample_bump(TEX_ROCK_SCREE, (u2 >> 5) - 19, (v2 >> 5) + 61);
+                                let (mr, mg, mb, mut mbump) = tex.sample_hex_stochastic(TEX_MEADOW, wx2, wy2);
+                                let mut c = (mr, mg, mb);
+                                // Height-splat dry slag/rust earth patches into ash crust (ZERO green, ZERO tiling!)
+                                let slag_mask = ((macro_b * 0.65 + macro_c * 0.35 - 0.34) * 1.9).clamp(0.0, 0.88);
+                                if slag_mask > 0.04 {
+                                    let (sr, sg, sb, sbump) = tex.sample_hex_stochastic(TEX_HYDRO_SOIL, wx2, wy2);
+                                    let (bl, bh) = height_blend(c, mbump, (sr, sg, sb), sbump, slag_mask, 0.24);
+                                    c = bl;
+                                    mbump = bh;
+                                }
                                 bump = mbump;
-                                // Smooth organic continuous meadow variation (ZERO misaligned tilted grid rectangles!)
-                                let tr = 0.88 + macro_a * 0.24 + (macro_b - 0.5) * 0.14;
-                                let tg = 0.96 + macro_a * 0.14 - (macro_b - 0.5) * 0.06;
-                                let tb = 1.06 - macro_a * 0.22 + (macro_b - 0.5) * 0.12;
-                                let mut c = (mr * tr, mg * tg, mb * tb);
+                                let tr = ash_tint.0 * (0.86 + macro_a * 0.22 + (macro_c - 0.5) * 0.12);
+                                let tg = ash_tint.1 * (0.86 + macro_a * 0.20 + (macro_c - 0.5) * 0.10);
+                                let tb = ash_tint.2 * (0.88 + macro_a * 0.16 - (macro_b - 0.5) * 0.10);
+                                c = (c.0 * tr, c.1 * tg, c.2 * tb);
                                 if ez < -5.0 {
                                     let lo_t = ((-5.0 - ez) * 0.065).clamp(0.0, 0.55);
-                                    c = lerp_rgb(c, (c.0 * 0.72, c.1 * 0.80, c.2 * 0.94), lo_t);
+                                    c = lerp_rgb(c, (c.0 * 0.72, c.1 * 0.70, c.2 * 0.68), lo_t);
                                 } else if ez > 8.0 {
                                     let hi_t = ((ez - 8.0) * 0.032).clamp(0.0, 0.65);
-                                    c = lerp_rgb(c, (c.0 * 1.36, c.1 * 1.24, c.2 * 0.96), hi_t);
+                                    c = lerp_rgb(c, (c.0 * 1.24, c.1 * 1.18, c.2 * 1.10), hi_t);
                                 }
-                                let m_mod = 0.84 + macro_a * 0.32;
+                                let m_mod = 0.82 + macro_a * 0.28;
                                 c = (c.0 * m_mod, c.1 * m_mod, c.2 * m_mod);
 
-                                if slope > 1.75 {
-                                    let rock_t = ((slope - 1.75) * 0.32).clamp(0.0, 0.92);
-                                    let (sr, sg, sb, sbump) = tex.sample(TEX_ROCK_SCREE, u2, v2);
-                                    c = lerp_rgb(c, (sr * 1.15, sg * 1.14, sb * 1.16), rock_t);
-                                    bump = bump + (sbump - bump) * rock_t;
+                                if slope > 1.55 {
+                                    let rock_t = ((slope - 1.55) * 0.36).clamp(0.0, 0.94);
+                                    let (sr, sg, sb, sbump) = tex.sample_hex_stochastic(TEX_ROCK_SCREE, wx2, wy2);
+                                    let (bl, bh) = height_blend(c, bump, (sr * 1.12, sg * 1.10, sb * 1.10), sbump, rock_t, 0.22);
+                                    c = bl;
+                                    bump = bh;
                                 }
-                                if forest_v > 0.08 {
-                                    let (fr, fg, fb, fbump) = tex.sample(TEX_FOREST_DUFF, u2, v2);
-                                    let ft = (forest_v * 0.90).clamp(0.0, 0.90);
-                                    c = lerp_rgb(c, (fr, fg, fb), ft);
-                                    bump = bump + (fbump - bump) * ft;
+                                // Fractured bedrock scree & stone rubble skirt connecting tight 2–5 rock outcrops!
+                                let scree_v = sample_grid_bilinear(scree_ref, wx, wy);
+                                if scree_v > 0.05 {
+                                    let (sr, sg, sb, sbump) = tex.sample_hex_stochastic(TEX_ROCK_SCREE, wx2, wy2);
+                                    let (rr, rg, rb, rbump) = tex.sample_hex_stochastic(TEX_RUBBLE, wx2, wy2);
+                                    let mix_r = (0.35 + macro_b * 0.45).clamp(0.25, 0.80);
+                                    let sc = (
+                                        (sr * (1.0 - mix_r) + rr * mix_r) * ash_tint.0 * 1.06,
+                                        (sg * (1.0 - mix_r) + rg * mix_r) * ash_tint.1 * 1.04,
+                                        (sb * (1.0 - mix_r) + rb * mix_r) * ash_tint.2 * 1.02,
+                                    );
+                                    let sb_h = sbump * (1.0 - mix_r) + rbump * mix_r;
+                                    let st = (scree_v * 1.55).clamp(0.0, 0.96);
+                                    let (bl, bh) = height_blend(c, bump, sc, sb_h, st, 0.20);
+                                    c = bl;
+                                    bump = bh;
+                                }
+                                // Compacted muddy/gravel farmyard apron under desolate countryside farmsteads!
+                                let yard_v = sample_grid_bilinear(yard_ref, wx, wy);
+                                if yard_v > 0.06 {
+                                    let (dr, dg, db, dbump) = tex.sample_hex_stochastic(TEX_DIRT_TRACK, wx2, wy2);
+                                    let ym = 0.88 + macro_a * 0.20;
+                                    let yc = (dr * ym * ash_tint.0, dg * ym * ash_tint.1, db * ym * ash_tint.2);
+                                    let (bl, bh) = height_blend(c, bump, yc, dbump, (yard_v * 0.88).clamp(0.0, 0.88), 0.24);
+                                    c = bl;
+                                    bump = bh;
+                                }
+                                if forest_v > 0.06 && scree_v < 0.20 {
+                                    // Dark oil-soaked scrapyard/debris ground under deadwood & non-rocky cover!
+                                    let (fr, fg, fb, fbump) = tex.sample_hex_stochastic(TEX_FOREST_DUFF, wx2, wy2);
+                                    let ft = (forest_v * (1.0 - scree_v * 3.0).clamp(0.0, 1.0) * 0.95).clamp(0.0, 0.95);
+                                    let (bl, bh) = height_blend(c, bump, (fr * 0.94, fg * 0.92, fb * 0.90), fbump, ft, 0.22);
+                                    c = bl;
+                                    bump = bh;
                                 }
                                 c
                             };
@@ -1158,10 +1500,12 @@ pub fn render_continuous_iso_terrain(
                                                 || (v_ax - 5.5).abs() < 1.1
                                                 || (v_ax - (v_len - 5.5)).abs() < 1.1;
                                             if stall_rem < 1.15 || stall_back {
-                                                cc = lerp_rgb(cc, (0.68, 0.74, 0.80), 0.68);
-                                            } else if macro_b > 0.68 && (stall_rem - 7.0).abs() < 3.0 {
-                                                // Subtle oil-stain blotch inside empty parking bay
-                                                cc = (cc.0 * 0.64, cc.1 * 0.66, cc.2 * 0.70);
+                                                // Weathered, cracked faded paint (no glaring fresh white stripes!)
+                                                let fade = (0.24 + macro_a * 0.24).clamp(0.18, 0.44);
+                                                cc = lerp_rgb(cc, (0.56, 0.55, 0.52), fade);
+                                            } else if macro_b > 0.62 && (stall_rem - 7.0).abs() < 3.4 {
+                                                // Oil-stain blotch inside empty parking bay
+                                                cc = (cc.0 * 0.62, cc.1 * 0.62, cc.2 * 0.64);
                                             }
                                         }
                                         rgb = cc;
@@ -1169,7 +1513,7 @@ pub fn render_continuous_iso_terrain(
                                     FeatureKind::MainSquare => {
                                         let (pr, pg, pb, pbump) = tex.sample(TEX_PLAZA, u2, v2);
                                         bump = pbump;
-                                        let mut cc = (pr * 1.06, pg * 1.08, pb * 1.12);
+                                        let mut cc = (pr * 0.98, pg * 0.98, pb * 1.00);
                                         let dx_c = lx - fw_px * 0.5;
                                         let dy_c = ly - fh_px * 0.5;
                                         let rad = (dx_c * dx_c + dy_c * dy_c).sqrt();
@@ -1177,16 +1521,16 @@ pub fn render_continuous_iso_terrain(
                                         let on_ring = (rad - 30.0).abs() < 2.2 || (rad - 54.0).abs() < 2.0;
                                         let on_tile_grid = !on_curb && ((lx - (lx as i32 & !15) as f32) < 1.0 || (ly - (ly as i32 & !15) as f32) < 1.0);
                                         if on_curb {
-                                            cc = (0.36, 0.42, 0.50);
+                                            cc = (0.30, 0.32, 0.35);
                                         } else if on_ring {
-                                            cc = lerp_rgb(cc, (0.48, 0.55, 0.64), 0.72);
+                                            cc = lerp_rgb(cc, (0.42, 0.44, 0.48), 0.58);
                                         } else if on_cross {
-                                            cc = (cc.0 * 0.80, cc.1 * 0.84, cc.2 * 0.90);
+                                            cc = (cc.0 * 0.80, cc.1 * 0.81, cc.2 * 0.83);
                                         } else if on_tile_grid {
-                                            cc = (cc.0 * 0.72, cc.1 * 0.74, cc.2 * 0.78);
+                                            cc = (cc.0 * 0.72, cc.1 * 0.73, cc.2 * 0.75);
                                         }
                                         if !on_curb && macro_a > 0.64 && macro_b > 0.48 {
-                                            cc = lerp_rgb(cc, (0.12, 0.34, 0.44), 0.48);
+                                            cc = (cc.0 * 0.68, cc.1 * 0.70, cc.2 * 0.72);
                                         }
                                         rgb = cc;
                                     }
@@ -1203,17 +1547,22 @@ pub fn render_continuous_iso_terrain(
                                             cc = lerp_rgb(cc, (0.32, 0.16, 0.09), ((macro_a - 0.56) * 1.4).clamp(0.0, 0.55));
                                         }
                                         if on_curb && (((lx + ly) as i32 / 6) & 1) == 0 {
-                                            cc = lerp_rgb(cc, (0.68, 0.48, 0.14), 0.60);
+                                            cc = lerp_rgb(cc, (0.64, 0.46, 0.14), 0.55);
                                         }
                                         rgb = cc;
                                     }
                                     FeatureKind::PocketPark => {
+                                        // Cracked brutalist concrete & rubble courtyard (ZERO green lawn!)
                                         if on_curb {
-                                            rgb = (0.32, 0.37, 0.44);
+                                            rgb = (0.28, 0.30, 0.33);
                                         } else if (lx - fw_px * 0.5).abs() < 5.5 || (ly - fh_px * 0.5).abs() < 5.5 {
-                                            let (dr, dg, db, dbump) = tex.sample(TEX_DIRT_TRACK, u2, v2);
-                                            bump = dbump;
-                                            rgb = (dr * 1.05, dg * 1.05, db * 1.02);
+                                            let (pr, pg, pb, pbump) = tex.sample(TEX_PLAZA, u2, v2);
+                                            bump = pbump;
+                                            rgb = (pr * 0.94, pg * 0.94, pb * 0.95);
+                                        } else {
+                                            let (rr, rg, rb, rbump) = tex.sample_hex_stochastic(TEX_RUBBLE, wx * 2.0, wy * 2.0);
+                                            bump = rbump;
+                                            rgb = (rr * 0.88, rg * 0.86, rb * 0.84);
                                         }
                                     }
                                 }
@@ -1271,59 +1620,81 @@ pub fn render_continuous_iso_terrain(
                                             let wx_m_wy = (wx as i32) - (wy as i32);
                                             let stone_seam = (wall_k == 3 || wall_k == 6) || ((wx_m_wy / 9) % 3 == 0 && (wall_k & 1) == 0);
                                             let culvert = wall_k >= 5 && wall_k <= 7 && (wx_m_wy.rem_euclid(44) < 5);
-                                            let moss = depth_frac > 0.66 && macro_a > 0.36;
+                                            let chem_stain = depth_frac > 0.60 && macro_a > 0.34;
                                             let mut wc = if wall_k == 1 {
-                                                (0.32, 0.39, 0.48)
+                                                (0.32, 0.34, 0.37)
                                             } else if culvert {
-                                                (0.03, 0.05, 0.08)
+                                                (0.03, 0.04, 0.05)
                                             } else {
                                                 let shade = 1.0 - depth_frac * 0.52;
-                                                (0.20 * shade, 0.25 * shade, 0.31 * shade)
+                                                (0.22 * shade, 0.23 * shade, 0.25 * shade)
                                             };
-                                            if stone_seam && wall_k > 1 { wc = (wc.0 * 0.55, wc.1 * 0.58, wc.2 * 0.62); }
-                                            if moss { wc = lerp_rgb(wc, (0.06, 0.18, 0.14), 0.65); }
-                                            if wall_k == 9 { wc = lerp_rgb(wc, (0.04, 0.13, 0.18), 0.70); }
+                                            if stone_seam && wall_k > 1 { wc = (wc.0 * 0.55, wc.1 * 0.56, wc.2 * 0.58); }
+                                            if chem_stain { wc = lerp_rgb(wc, water_seep, 0.72); }
+                                            if wall_k == 9 { wc = lerp_rgb(wc, water_deep, 0.76); }
                                             rgb = wc;
                                         } else {
                                             let (sr, sg, sb) = tex.sample_rgb(TEX_ROCK_SCREE, u2, v2 + wall_k * 2);
-                                            let shade = 0.86 - depth_frac * 0.50;
+                                            let shade = 0.86 - depth_frac * 0.52;
                                             let mut bc = if wall_k == 1 {
-                                                (0.08, 0.16, 0.11)
+                                                (sr * 0.62, sg * 0.58, sb * 0.54)
                                             } else {
-                                                (sr * shade * 0.85, sg * shade * 0.78, sb * shade * 0.70)
+                                                (sr * shade * 0.84, sg * shade * 0.78, sb * shade * 0.72)
                                             };
-                                            if wall_k == 9 { bc = lerp_rgb(bc, (0.05, 0.18, 0.24), 0.65); }
+                                            if depth_frac > 0.68 { bc = lerp_rgb(bc, water_seep, 0.58); }
+                                            if wall_k == 9 { bc = lerp_rgb(bc, water_deep, 0.72); }
                                             rgb = bc;
                                         }
                                     } else if is_ford_zone {
-                                        let (cr, cg, cb, cbump) = tex.sample(TEX_FORD_COBBLE, u2, v2);
-                                        let ford_blend = ((ford_v - 0.22) * 2.5).clamp(0.0, 1.0);
+                                        // Submerged concrete/stone industrial causeway (ZERO bright white-cyan bathmat!)
+                                        let (cr, cg, cb, cbump) = tex.sample_hex_stochastic(TEX_FORD_COBBLE, wx * 2.0, wy * 2.0);
+                                        let ford_blend = ((ford_v - 0.20) * 2.4).clamp(0.0, 1.0);
                                         let (wr, wg, wb) = tex.sample_rgb(TEX_RIVER_WATER, u2, v2);
-                                        let mut fc = lerp_rgb((wr, wg, wb), (cr, cg, cb), ford_blend);
-                                        if ford_v > 0.22 && ford_v < 0.46 && cbump > 0.50 {
-                                            fc = lerp_rgb(fc, (0.66, 0.90, 0.96), 0.58);
+                                        let w_col = (wr * water_base.0, wg * water_base.1, wb * water_base.2);
+                                        let wet_cob = (cr * 0.78, cg * 0.76, cb * 0.74);
+                                        let mut fc = lerp_rgb(w_col, wet_cob, ford_blend);
+                                        if ford_v > 0.22 && ford_v < 0.44 && cbump > 0.56 {
+                                            fc = lerp_rgb(fc, water_foam, 0.34);
                                         }
-                                        let cob_lit = 0.90 + cbump * 0.28;
+                                        let cob_lit = 0.88 + cbump * 0.28;
                                         rgb = (fc.0 * cob_lit, fc.1 * cob_lit, fc.2 * cob_lit);
                                     } else {
-                                        let depth = ((w_eff - 0.47) * 2.5).clamp(0.0, 1.0);
-                                        let (wr, wg, wb, wbump) = tex.sample(TEX_RIVER_WATER, u2, v2);
-                                        let d_mul = 1.22 - depth * 0.48;
-                                        let mut wc = (wr * d_mul, wg * d_mul, wb * d_mul);
-                                        let nw_bank_sh = sample_grid_bilinear(water_ref, wx - 13.0, wy - 13.0);
+                                        // Per-Map High-Contrast Liquid Chemical Water (Oil Slicks, Swirling Eddies, Murky Depth & Shore Scum!)
+                                        let depth = ((w_eff - 0.47) * 2.2).clamp(0.0, 1.0);
+                                        let (wr, wg, wb, wbump) = tex.sample_hex_stochastic(TEX_RIVER_WATER, wx * 2.0, wy * 2.0);
+                                        let flow_swirl = tex.sample_bump(TEX_RIVER_WATER, (u2 >> 2) + 29, (v2 >> 3) - 17);
+                                        let luma = (wr * 0.30 + wg * 0.59 + wb * 0.11).clamp(0.06, 0.55);
+                                        // Stretch ripple contrast so liquid currents & surface waves read clearly at all zoom levels!
+                                        let wave_lit = (0.52 + (wbump - 0.35) * 1.45 + (flow_swirl - 0.5) * 0.48).clamp(0.22, 1.55);
+                                        let surf = (
+                                            luma * water_base.0 * 1.38 * wave_lit,
+                                            luma * water_base.1 * 1.38 * wave_lit,
+                                            luma * water_base.2 * 1.38 * wave_lit,
+                                        );
+                                        // Deep murky core with floating chemical swirl eddies
+                                        let depth_mix = (depth * 0.78 - (flow_swirl - 0.5) * 0.18).clamp(0.0, 0.84);
+                                        let mut wc = lerp_rgb(surf, water_deep, depth_mix);
+                                        let nw_bank_sh = sample_grid_bilinear(water_ref, wx - 14.0, wy - 14.0);
                                         if nw_bank_sh <= 0.47 {
-                                            wc = (wc.0 * 0.56, wc.1 * 0.62, wc.2 * 0.70);
+                                            wc = (wc.0 * 0.50, wc.1 * 0.52, wc.2 * 0.55);
                                         }
-                                        if depth < 0.14 && wbump > 0.52 {
-                                            wc = lerp_rgb(wc, (0.34, 0.64, 0.72), (1.0 - depth * (1.0 / 0.14)) * 0.60);
+                                        // Dark floating oil-slick patches breaking up broad ponds & rivers!
+                                        if macro_b > 0.58 && flow_swirl < 0.44 {
+                                            let oil_t = ((macro_b - 0.58) * 2.4).clamp(0.0, 0.58);
+                                            wc = lerp_rgb(wc, (0.04, 0.045, 0.055), oil_t);
                                         }
-                                        if urban_v > 0.18 && wbump > 0.72 && (px_hi & 1) == 0 {
-                                            let nc = match ((wx as i32 / 52) + (wy as i32 / 52)) % 3 {
-                                                0 => (0.10, 0.56, 0.68),
-                                                1 => (0.58, 0.16, 0.38),
-                                                _ => (0.56, 0.34, 0.12),
-                                            };
-                                            wc = lerp_rgb(wc, nc, 0.54);
+                                        // Bright frothy chemical shore scum hugging shallow edges & wave crests
+                                        if depth < 0.22 && (wbump > 0.48 || flow_swirl > 0.62) {
+                                            let scum_t = ((1.0 - depth * (1.0 / 0.22)) * 0.68).clamp(0.0, 0.72);
+                                            wc = lerp_rgb(wc, water_foam, scum_t);
+                                        } else if macro_a > 0.62 && flow_swirl > 0.60 && wbump > 0.58 {
+                                            let eddy_t = ((macro_a - 0.62) * 2.1).clamp(0.0, 0.46);
+                                            wc = lerp_rgb(wc, water_foam, eddy_t);
+                                        }
+                                        // Crisp specular liquid sheen glints on sharp wave crests
+                                        if wbump > 0.74 && flow_swirl > 0.52 {
+                                            let glint = ((wbump - 0.74) * 3.2).clamp(0.0, 0.42);
+                                            wc = lerp_rgb(wc, (water_foam.0 * 1.15, water_foam.1 * 1.15, water_foam.2 * 1.15), glint);
                                         }
                                         rgb = wc;
                                     }
@@ -1331,53 +1702,15 @@ pub fn render_continuous_iso_terrain(
                             }
 
                             // ---- C. Continuous 2x Hi-Res Curved Highways, 3D Bridges + Piers, Mirror Puddles & Dirt Tracks! ----
-                            let r_start = roff_ref[raw_idx] as usize;
-                            let r_end = roff_ref[raw_idx + 1] as usize;
                             if !in_protected_feature && r_start < r_end {
-                                let mut best_paved_d2 = 1e12f32;
-                                let mut second_paved_d2 = 1e12f32;
-                                let mut best_paved_si = 0usize;
-                                let mut best_paved_t = 0.0f32;
-                                let mut best_paved_se = 0.0f32;
-
-                                let mut best_dirt_d2 = 1e12f32;
-                                let mut best_dirt_si = 0usize;
-                                let mut best_dirt_t = 0.0f32;
-
-                                // ZERO `sqrt()` inside the segment loop!
-                                for &si_u16 in &rdata_ref[r_start..r_end] {
-                                    let si = si_u16 as usize;
-                                    let sg = &segs_ref[si];
-                                    let rx = wx - sg.x0;
-                                    let ry = wy - sg.y0;
-                                    let t = ((rx * sg.dx + ry * sg.dy) * sg.inv_len2).clamp(0.0, 1.0);
-                                    let ex = rx - sg.dx * t;
-                                    let ey = ry - sg.dy * t;
-                                    let d2 = ex * ex + ey * ey;
-                                    if (sg.flags & SEG_DIRT) != 0 {
-                                        if d2 < best_dirt_d2 {
-                                            best_dirt_d2 = d2;
-                                            best_dirt_si = si;
-                                            best_dirt_t = t;
-                                        }
-                                    } else if d2 < best_paved_d2 {
-                                        second_paved_d2 = best_paved_d2;
-                                        best_paved_d2 = d2;
-                                        best_paved_si = si;
-                                        best_paved_t = t;
-                                        best_paved_se = ex + ey;
-                                    } else if d2 < second_paved_d2 {
-                                        second_paved_d2 = d2;
-                                    }
-                                }
-
+                                let best_paved_se = best_paved_ex + best_paved_ey;
                                 let best_paved_w = if best_paved_d2 < 1e11 { segs_ref[best_paved_si].half_w } else { 14.0 };
                                 let best_paved_br = if best_paved_d2 < 1e11 { (segs_ref[best_paved_si].flags & SEG_BRIDGE) != 0 } else { false };
 
-                                // 1. Rural Rutted Gravel/Mud Country Lanes w/ Grassy Center Crown Strip & Ford Stakes!
+                                // 1. Rural Rutted Gravel/Mud Country Lanes w/ Roadside Field Ditches & Ford Stakes!
                                 if best_dirt_d2 < 1e11 {
                                     let dsg = &segs_ref[best_dirt_si];
-                                    let dirt_lim = dsg.half_w + 4.0;
+                                    let dirt_lim = dsg.half_w + 5.8;
                                     let paved_clear = best_paved_w + 2.0;
                                     if best_dirt_d2 < dirt_lim * dirt_lim && best_paved_d2 > paved_clear * paved_clear {
                                         let best_dirt_d = best_dirt_d2.sqrt();
@@ -1385,22 +1718,30 @@ pub fn render_continuous_iso_terrain(
                                         let best_dirt_w = dsg.half_w;
                                         let best_dirt_ford = (dsg.flags & SEG_FORD) != 0;
                                         if !is_water {
-                                            let edge_wob = (macro_a - 0.5) * 2.6;
+                                            let edge_wob = (macro_a - 0.5) * 2.4;
                                             let dn = (best_dirt_d + edge_wob) / best_dirt_w;
                                             if dn < 1.15 {
                                                 let blend = (1.0 - ((dn - 0.70) * (1.0 / 0.45)).clamp(0.0, 1.0)).clamp(0.0, 1.0);
                                                 let in_rut = (dn - 0.52).abs() < 0.22;
-                                                let grass_crown = dn < 0.22 && !best_dirt_ford;
-                                                let (dr, dg, db, dbump) = tex.sample(TEX_DIRT_TRACK, u2, v2);
-                                                let tc = if grass_crown {
+                                                let ash_crown = dn < 0.22 && !best_dirt_ford;
+                                                let (dr, dg, db, dbump) = tex.sample_hex_stochastic(TEX_DIRT_TRACK, wx * 2.0, wy * 2.0);
+                                                let tc = if ash_crown {
                                                     let (mr, mg, mb) = tex.sample_rgb(TEX_MEADOW, u2, v2);
-                                                    lerp_rgb((dr, dg, db), (mr * 1.05, mg * 1.12, mb * 0.95), 0.65)
+                                                    lerp_rgb((dr, dg, db), (mr * 0.98, mg * 0.96, mb * 0.94), 0.55)
                                                 } else {
-                                                    let rut_m = if in_rut { 0.68 } else { 1.08 };
+                                                    let rut_m = if in_rut { 0.68 } else { 1.06 };
                                                     (dr * rut_m, dg * rut_m, db * rut_m)
                                                 };
                                                 let lm = hill_shade * (0.86 + dbump * 0.28);
                                                 rgb = lerp_rgb(rgb, (tc.0 * lm, tc.1 * lm, tc.2 * lm), blend * 0.92);
+                                            } else if !best_dirt_ford && in_farm_estate {
+                                                // Shallow muddy trackside field drainage ditch strictly on the farm-estate side!
+                                                let d_out = best_dirt_d - best_dirt_w * 1.12;
+                                                if d_out >= 0.0 && d_out < 3.8 {
+                                                    let dt = 1.0 - ((d_out - 1.6).abs() * (1.0 / 2.2)).clamp(0.0, 1.0);
+                                                    let dm = 1.0 - dt * 0.42;
+                                                    rgb = (rgb.0 * dm, rgb.1 * dm, rgb.2 * dm);
+                                                }
                                             }
                                             if best_dirt_ford && w_eff > 0.26 && (best_dirt_d - best_dirt_w - 1.2).abs() < 1.6 && ((best_dirt_s as i32) & 15) < 4 {
                                                 rgb = (0.96, 0.76, 0.18);
@@ -1408,9 +1749,9 @@ pub fn render_continuous_iso_terrain(
                                         } else if best_dirt_ford && is_ford_zone {
                                             let dn = best_dirt_d / best_dirt_w;
                                             if (dn - 0.52).abs() < 0.15 {
-                                                rgb = lerp_rgb(rgb, (0.14, 0.42, 0.48), 0.26);
+                                                rgb = lerp_rgb(rgb, water_seep, 0.36);
                                             } else if (best_dirt_d - best_dirt_w - 0.8).abs() < 1.4 && ((best_dirt_s as i32) % 24) < 3 {
-                                                rgb = (0.94, 0.72, 0.18);
+                                                rgb = (0.82, 0.60, 0.18);
                                             }
                                         }
                                     }
@@ -1420,6 +1761,8 @@ pub fn render_continuous_iso_terrain(
                                 if best_paved_d2 < 1e11 {
                                     let curb_outer = if is_water && best_paved_br && best_paved_se > 0.0 {
                                         best_paved_w + 13.0
+                                    } else if !is_water && urban_v <= 0.24 && in_farm_estate {
+                                        best_paved_w + 10.2
                                     } else {
                                         best_paved_w + 5.2
                                     };
@@ -1448,9 +1791,9 @@ pub fn render_continuous_iso_terrain(
                                                         let is_foam = over >= 10.0;
                                                         let pier_lit = if pier_s < 3 { 0.24 } else { 0.13 };
                                                         rgb = if is_foam {
-                                                            (0.46, 0.78, 0.86)
+                                                            water_foam
                                                         } else {
-                                                            (pier_lit, pier_lit * 1.18, pier_lit * 1.38)
+                                                            (pier_lit * 1.05, pier_lit * 1.06, pier_lit * 1.10)
                                                         };
                                                     } else {
                                                         rgb = (rgb.0 * 0.42, rgb.1 * 0.46, rgb.2 * 0.54);
@@ -1458,38 +1801,42 @@ pub fn render_continuous_iso_terrain(
                                                 } else {
                                                     let post = ((best_paved_s as i32) % 24) < 3;
                                                     rgb = if post && over < 2.2 {
-                                                        (0.98, 0.68, 0.18)
+                                                        (0.36, 0.35, 0.33)
                                                     } else if over < 0.7 {
                                                         (0.06, 0.08, 0.12)
                                                     } else if over < 2.0 {
-                                                        (0.42, 0.50, 0.60)
+                                                        (0.38, 0.41, 0.45)
                                                     } else {
                                                         (0.06, 0.08, 0.12)
                                                     };
                                                 }
                                             } else {
-                                                // Bridge deck seamlessly matches connected road asphalt, tire ruts & lane markings!
+                                                // Bridge deck uses the EXACT SAME weathered asphalt, tire ruts,
+                                                // faded centerline & shoulder markings, and hill-shade factor as roads!
                                                 let (ar, ag, ab, abump) = tex.sample(TEX_ASPHALT, u2, v2);
                                                 let dn = best_paved_d / best_paved_w;
                                                 let tire_rut = (dn - 0.45).abs() < 0.16;
-                                                let double_center = best_paved_w >= 15.5 && (best_paved_d - 1.1).abs() < 0.55;
-                                                let center_dash = best_paved_w < 15.5 && best_paved_d < 1.15 && (((best_paved_s as i32) / 14) & 1) == 0;
-                                                let shoulder_line = best_paved_w >= 13.5 && (best_paved_w - best_paved_d - 2.0).abs() < 0.75;
+                                                let double_center = !is_junction && best_paved_w >= 15.5 && (best_paved_d - 1.1).abs() < 0.55;
+                                                let center_dash = !is_junction && best_paved_w < 15.5 && best_paved_d < 1.15 && (((best_paved_s as i32) / 14) & 1) == 0;
+                                                let shoulder_line = !is_junction && best_paved_w >= 13.5 && (best_paved_w - best_paved_d - 2.0).abs() < 0.75;
                                                 let joint = ((best_paved_s as i32).rem_euclid(36)) == 0;
 
                                                 let bm = 0.85 + abump * 0.30;
-                                                let mut ac = (ar * 0.88 * bm, ag * 0.90 * bm, ab * 0.94 * bm);
+                                                let mut ac = (ar * 0.88 * bm, ag * 0.88 * bm, ab * 0.90 * bm);
                                                 if tire_rut {
-                                                    ac = (ac.0 * 0.76, ac.1 * 0.78, ac.2 * 0.85);
+                                                    ac = (ac.0 * 0.76, ac.1 * 0.76, ac.2 * 0.78);
                                                 }
                                                 if joint {
-                                                    ac = (ac.0 * 0.58, ac.1 * 0.60, ac.2 * 0.65);
+                                                    ac = (ac.0 * 0.68, ac.1 * 0.68, ac.2 * 0.70);
                                                 } else if double_center || center_dash {
-                                                    ac = lerp_rgb(ac, (0.90, 0.58, 0.18), 0.92);
+                                                    let wear = 0.56 + macro_a * 0.28;
+                                                    ac = lerp_rgb(ac, (0.76, 0.50, 0.18), wear);
                                                 } else if shoulder_line {
-                                                    ac = lerp_rgb(ac, (0.56, 0.64, 0.72), 0.74);
+                                                    let wear = 0.40 + macro_a * 0.24;
+                                                    ac = lerp_rgb(ac, (0.52, 0.54, 0.56), wear);
                                                 }
-                                                rgb = ac;
+                                                let hs = 0.76 + 0.24 * hill_shade;
+                                                rgb = (ac.0 * hs, ac.1 * hs, ac.2 * hs);
                                             }
                                         } else if best_paved_d < best_paved_w {
                                             let (ar, ag, ab, abump) = tex.sample(TEX_ASPHALT, u2, v2);
@@ -1505,71 +1852,144 @@ pub fn render_continuous_iso_terrain(
                                             let manhole = urban_v > 0.25 && best_paved_d < 2.6 && ((best_paved_s as i32).rem_euclid(76) < 4);
 
                                             let puddle_val = macro_a * 0.65 + macro_b * 0.35;
-                                            let in_puddle = puddle_val > 0.61;
-                                            let puddle_rim = puddle_val > 0.585 && !in_puddle;
+                                            let in_puddle = puddle_val > 0.64;
+                                            let puddle_rim = puddle_val > 0.615 && !in_puddle;
 
                                             let bm = 0.85 + abump * 0.30;
-                                            let mut ac = (ar * 0.86 * bm, ag * 0.88 * bm, ab * 0.92 * bm);
+                                            let mut ac = (ar * 0.88 * bm, ag * 0.88 * bm, ab * 0.90 * bm);
                                             if tire_rut {
-                                                ac = (ac.0 * 0.74, ac.1 * 0.76, ac.2 * 0.84);
+                                                ac = (ac.0 * 0.76, ac.1 * 0.76, ac.2 * 0.78);
                                             }
                                             if puddle_rim {
-                                                ac = (ac.0 * 0.62, ac.1 * 0.66, ac.2 * 0.74);
+                                                ac = (ac.0 * 0.65, ac.1 * 0.66, ac.2 * 0.68);
                                             } else if in_puddle {
                                                 let streak = fast_sin_01(px_hi as f32 * 0.14 + macro_b * 4.0);
                                                 let refl = if urban_v > 0.22 {
-                                                    match ((wx as i32 / 46) + (wy as i32 / 46)) % 3 {
-                                                        0 => (0.10, 0.58, 0.72),
-                                                        1 => (0.64, 0.16, 0.42),
-                                                        _ => (0.68, 0.40, 0.12),
+                                                    match ((wx as i32 / 56) + (wy as i32 / 56)) % 3 {
+                                                        0 => (0.18, 0.24, 0.28),
+                                                        1 => (0.34, 0.24, 0.14),
+                                                        _ => (0.24, 0.22, 0.20),
                                                     }
                                                 } else {
-                                                    (0.14, 0.23, 0.34)
+                                                    (0.14, 0.16, 0.18)
                                                 };
-                                                ac = lerp_rgb((0.03, 0.045, 0.07), refl, (0.38 + streak * 0.44).clamp(0.0, 0.84));
+                                                ac = lerp_rgb((0.04, 0.045, 0.05), refl, (0.34 + streak * 0.36).clamp(0.0, 0.72));
                                             }
                                             if manhole {
-                                                ac = if ((px_hi + py_hi) & 1) == 0 { (0.24, 0.29, 0.36) } else { (0.10, 0.13, 0.17) };
+                                                ac = if ((px_hi + py_hi) & 1) == 0 { (0.24, 0.26, 0.28) } else { (0.10, 0.11, 0.13) };
                                             } else if crosswalk {
-                                                ac = lerp_rgb(ac, (0.76, 0.82, 0.88), 0.86);
+                                                let wear = 0.45 + macro_a * 0.28;
+                                                ac = lerp_rgb(ac, (0.64, 0.64, 0.62), wear);
                                             } else if double_center || center_dash {
-                                                ac = lerp_rgb(ac, (0.90, 0.58, 0.18), 0.92);
+                                                let wear = 0.56 + macro_a * 0.28;
+                                                ac = lerp_rgb(ac, (0.76, 0.50, 0.18), wear);
                                             } else if shoulder_line {
-                                                ac = lerp_rgb(ac, (0.56, 0.64, 0.72), 0.74);
+                                                let wear = 0.40 + macro_a * 0.24;
+                                                ac = lerp_rgb(ac, (0.52, 0.54, 0.56), wear);
                                             }
                                             let hs = 0.76 + 0.24 * hill_shade;
                                             rgb = (ac.0 * hs, ac.1 * hs, ac.2 * hs);
                                         } else {
-                                            let t_edge = ((best_paved_d - best_paved_w) * (1.0 / 5.2)).clamp(0.0, 1.0);
-                                            let verge = if urban_v > 0.24 {
+                                            let over = best_paved_d - best_paved_w;
+                                            if urban_v > 0.24 {
+                                                let t_edge = (over * (1.0 / 5.2)).clamp(0.0, 1.0);
                                                 let (pr, pg, pb) = tex.sample_rgb(TEX_PLAZA, u2, v2);
-                                                if t_edge < 0.15 {
+                                                let verge = if t_edge < 0.15 {
                                                     (0.035, 0.048, 0.072)
                                                 } else if t_edge < 0.38 {
                                                     (pr * 1.95, pg * 2.00, pb * 2.08)
                                                 } else {
                                                     (pr * 1.18, pg * 1.20, pb * 1.24)
+                                                };
+                                                let blend = (1.0 - t_edge * t_edge).clamp(0.0, 1.0);
+                                                rgb = lerp_rgb(
+                                                    rgb,
+                                                    (verge.0 * hill_shade, verge.1 * hill_shade, verge.2 * hill_shade),
+                                                    blend * 0.94,
+                                                );
+                                            } else if in_farm_estate && !is_junction {
+                                                // Rural Highway Gravel Verge + 3D-Lit Sunken Roadside Drainage Ditch
+                                                // strictly on the farm-estate side of the curving road!
+                                                let (dr, dg, db) = tex.sample_rgb(TEX_DIRT_TRACK, u2, v2);
+                                                if over < 3.4 {
+                                                    let t = over * (1.0 / 3.4);
+                                                    let vc = (dr * (0.94 - t * 0.14) * hill_shade, dg * (0.94 - t * 0.14) * hill_shade, db * (0.90 - t * 0.12) * hill_shade);
+                                                    rgb = lerp_rgb(rgb, vc, (1.0 - t * 0.35).clamp(0.0, 0.94));
+                                                } else if over < 8.0 {
+                                                    let dt = (over - 3.4) * (1.0 / 4.6); // 0=road side, 0.5=ditch floor, 1=field lip
+                                                    let lit_side = if best_paved_se > 0.0 {
+                                                        // SE side of highway: road bank faces SE (shadowed), field bank faces NW (lit)
+                                                        if dt < 0.42 { 0.48 } else if dt < 0.64 { 0.40 } else { 1.14 }
+                                                    } else {
+                                                        // NW side of highway: road bank faces NW (lit), field bank faces SE (shadowed)
+                                                        if dt < 0.36 { 1.12 } else if dt < 0.60 { 0.40 } else { 0.54 }
+                                                    };
+                                                    let dc = (dr * 0.78 * lit_side * hill_shade, dg * 0.75 * lit_side * hill_shade, db * 0.70 * lit_side * hill_shade);
+                                                    let w_ditch = (1.0 - ((dt - 0.5).abs() * 2.0).powi(2)).clamp(0.25, 0.92);
+                                                    rgb = lerp_rgb(rgb, dc, w_ditch);
+                                                } else {
+                                                    // Subtle raised field-side earthen embankment lip fading smoothly into furrows
+                                                    let t = (1.0 - (over - 8.0) * (1.0 / 2.2)).clamp(0.0, 1.0);
+                                                    let lip = if best_paved_se > 0.0 { 1.08 } else { 0.88 };
+                                                    rgb = lerp_rgb(rgb, (rgb.0 * lip, rgb.1 * lip, rgb.2 * lip), t * 0.65);
                                                 }
                                             } else {
+                                                let t_edge = (over * (1.0 / 5.2)).clamp(0.0, 1.0);
                                                 let (dr, dg, db) = tex.sample_rgb(TEX_DIRT_TRACK, u2, v2);
-                                                (dr * 0.96, dg * 0.98, db * 0.94)
-                                            };
-                                            let blend = (1.0 - t_edge * t_edge).clamp(0.0, 1.0);
-                                            rgb = lerp_rgb(
-                                                rgb,
-                                                (verge.0 * hill_shade, verge.1 * hill_shade, verge.2 * hill_shade),
-                                                blend * 0.94,
-                                            );
+                                                let verge = (dr * 0.96, dg * 0.98, db * 0.94);
+                                                let blend = (1.0 - t_edge * t_edge).clamp(0.0, 1.0);
+                                                rgb = lerp_rgb(
+                                                    rgb,
+                                                    (verge.0 * hill_shade, verge.1 * hill_shade, verge.2 * hill_shade),
+                                                    blend * 0.94,
+                                                );
+                                            }
                                         }
                                     }
                                 }
                             }
 
-                            // ---- D. Soft Ground AO Shadow Cast SE of Buildings & Tall Woods (O(1) skip when no nearby shadow!) ----
+                            // ---- C2. Continuous 2x Hi-Res Heavy Freight Railway Tracks (Crushed Ballast, Creosote Sleepers & Twin Steel Rails!) ----
+                            if !rails_ref.is_empty() && !is_water {
+                                for &(rx0_t, rx1_t, ry_t) in rails_ref {
+                                    let ry_px = ry_t * 16.0 + 8.0;
+                                    let dy_abs = (wy - ry_px).abs();
+                                    if dy_abs <= 8.5 && wx >= rx0_t * 16.0 && wx <= rx1_t * 16.0 {
+                                        // Crushed weathered grey granite ballast bed
+                                        let (sr, sg, sb, sbump) = tex.sample_hex_stochastic(TEX_ROCK_SCREE, wx * 2.0, wy * 2.0);
+                                        let bal_t = (1.0 - ((dy_abs - 5.2) * (1.0 / 3.3)).clamp(0.0, 1.0)).clamp(0.0, 1.0);
+                                        let bal_lit = (0.78 + sbump * 0.30) * hill_shade;
+                                        let mut rc = lerp_rgb(
+                                            rgb,
+                                            (sr * 0.86 * bal_lit, sg * 0.85 * bal_lit, sb * 0.84 * bal_lit),
+                                            bal_t * 0.90,
+                                        );
+                                        // Dark creosote timber cross-ties spaced cleanly every 5.5px along the rail
+                                        let tie_rem = wx.rem_euclid(5.5);
+                                        if dy_abs < 5.0 && tie_rem < 2.1 {
+                                            let tie_col = (0.16 * hill_shade, 0.12 * hill_shade, 0.10 * hill_shade);
+                                            rc = lerp_rgb(rc, tie_col, 0.82);
+                                        }
+                                        // Twin oxidized-iron & burnished-steel rails (`±2.9px` gauge!)
+                                        let d_rail = (dy_abs - 2.9).abs();
+                                        if d_rail < 0.85 {
+                                            let rail_col = if d_rail < 0.35 {
+                                                (0.56 * hill_shade, 0.54 * hill_shade, 0.52 * hill_shade) // Burnished steel railhead
+                                            } else {
+                                                (0.28 * hill_shade, 0.18 * hill_shade, 0.13 * hill_shade) // Rusted steel web/flange
+                                            };
+                                            rc = lerp_rgb(rc, rail_col, 0.92);
+                                        }
+                                        rgb = rc;
+                                    }
+                                }
+                            }
+
+                            // ---- D. Soft Ground AO Shadow Cast SE of Buildings & Scrapyards (O(1) skip when no nearby shadow!) ----
                             if (tflags_ref[raw_idx] & TFLAG_SHADOW) != 0 {
-                                let sh_val = sample_grid_bilinear(shadow_ref, wx - 11.0, wy - 7.0);
-                                if sh_val > 0.12 {
-                                    let s_mul = 1.0 - (sh_val * 0.38).min(0.42);
+                                let sh_val = sample_grid_bilinear(shadow_ref, wx - 15.0, wy - 9.0);
+                                if sh_val > 0.10 {
+                                    let s_mul = 1.0 - (sh_val * 0.48).min(0.50);
                                     rgb = (rgb.0 * s_mul, rgb.1 * s_mul, rgb.2 * s_mul);
                                 }
                             }
@@ -1616,7 +2036,7 @@ pub fn render_continuous_iso_terrain(
     if use_hi {
         // 3b. Stamp 1,000+ crisp 2x HI-RES Lived-In Environmental Micro-Props directly onto `buf_hi`
         crate::render::doodads::stamp_world_doodads(
-            buf_hi, hi_w, hi_h, iso_ox, iso_oy, tiles, elevs, &elev_smooth, &urban_smooth, road_splines, features_raw,
+            buf_hi, hi_w, hi_h, iso_ox, iso_oy, map_id, tiles, elevs, &elev_smooth, &urban_smooth, road_splines, features_raw,
         );
 
         // 4. Parallel SWAR 2x2 Box-Filtered Anti-Aliased 1x Mipmap Downsample (`buf_hi` -> `buf_lo`)!
@@ -1794,812 +2214,42 @@ pub fn patch_rubble_tile_2x(
 }
 
 // ============================================================================
-// 2x HI-RES Unified Multi-Tile Illustrated Blade Runner Architecture Generator
+// 2x HI-RES Studio Painterly Brutalist Buildings, Scrapyard Dense-Cover &
+// Navigable Light-Cover Props (loaded from `assets/art_pack.noap`)
 // ============================================================================
 
-#[inline(always)]
-fn put_px(buf: &mut [u32], w: usize, h: usize, x: i32, y: i32, col: u32) {
-    if x >= 0 && x < w as i32 && y >= 0 && y < h as i32 {
-        buf[(y as usize) * w + (x as usize)] = col;
+/// Tint opaque RGB pixels of an `IsoProp` while keeping `SHADOW_FLAG` & transparency untouched.
+#[allow(dead_code)]
+fn tint_prop(base: &IsoProp, rm: f32, gm: f32, bm: f32) -> IsoProp {
+    let mut pixels = base.pixels.clone();
+    for p in &mut pixels {
+        if *p >= OPAQUE_FLAG {
+            let r = ((((*p >> 16) & 0xFF) as f32) * rm).clamp(0.0, 255.0) as u32;
+            let g = ((((*p >> 8) & 0xFF) as f32) * gm).clamp(0.0, 255.0) as u32;
+            let b = (((*p & 0xFF) as f32) * bm).clamp(0.0, 255.0) as u32;
+            *p = OPAQUE_FLAG | (r << 16) | (g << 8) | b;
+        }
     }
+    IsoProp::new(base.w, base.h, base.anchor_x, base.anchor_y, pixels)
 }
 
-#[inline(always)]
-fn mul_rgb(c: u32, mul_256: u32) -> u32 {
-    let r = ((((c >> 16) & 0xff) * mul_256) >> 8).min(255);
-    let g = ((((c >> 8) & 0xff) * mul_256) >> 8).min(255);
-    let b = (((c & 0xff) * mul_256) >> 8).min(255);
-    (r << 16) | (g << 8) | b
+/// Build ONE 2x HI-RES cohesive brutalist building sprite spanning `(bw x bh)` tiles with per-lot `style_seed`!
+pub fn build_unified_building_prop(variant: u8, stories: u8, dmg_stage: u8, bw: u8, bh: u8, style_seed: u8) -> IsoProp {
+    crate::render::art_pack::art_pack().build_building_prop(variant, stories, dmg_stage, bw, bh, style_seed)
 }
 
-#[inline(always)]
-fn mix_rgb(a: u32, b: u32, t256: u32) -> u32 {
-    let inv = 256 - t256;
-    let rb = (((a & 0x00ff_00ff) * inv + (b & 0x00ff_00ff) * t256) >> 8) & 0x00ff_00ff;
-    let g = (((a & 0x0000_ff00) * inv + (b & 0x0000_ff00) * t256) >> 8) & 0x0000_ff00;
-    rb | g
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_arch_volume(
-    buf: &mut [u32],
-    w: usize,
-    h: usize,
-    ax: i32,
-    ay: i32,
-    u_off: i32,
-    v_off: i32,
-    z_base: i32,
-    hx: i32,
-    hy: i32,
-    bh_px: i32,
-    top_c: u32,
-    left_c: u32,
-    right_c: u32,
-    edge_c: u32,
-    rust_c: u32,
-    draw_windows: bool,
-    neon_c: u32,
-    win_warm: u32,
-    variant: u8,
-    dmg: u8,
-) {
-    if hx <= 2 || hy <= 2 || bh_px <= 2 { return; }
-
-    // 1. SW Front-Left Wall (`v = v_off + hy`)
-    let v_sw = v_off + hy;
-    let wall_len_sw = hx * 2;
-    let sw_seed = 71 + variant as u32 * 13;
-    for u_loc in 0..=wall_len_sw {
-        let u = u_off - hx + u_loc;
-        let sx = ax + (u - v_sw);
-        let sy_ground = ay + ((u + v_sw) >> 1) - z_base;
-        let on_corner = u_loc == 0 || u_loc == wall_len_sw;
-        let corner_bevel = u_loc == 1 || u_loc == wall_len_sw - 1;
-        let is_pilaster = wall_len_sw >= 40 && (u_loc % 24 <= 2);
-        let pil_bevel = wall_len_sw >= 40 && (u_loc % 24 == 1);
-        let rain_streak = hash2f(u_loc / 2, variant as i32, 31) > 0.78;
-        let drain_pipe = draw_windows && wall_len_sw >= 46 && (u_loc == 4 || u_loc == 5 || u_loc == wall_len_sw - 5);
-        let u_loc_f = u_loc as f32 * 0.14;
-        let wx_in = u_loc % 24;
-        let u_bay = u_loc / 24;
-        let u_form = u_loc % 12 == 0;
-
-        for z in 0..=bh_px {
-            let sy = sy_ground - z;
-            let on_bot = z == 0;
-            let on_top = z == bh_px;
-            let top_cornice = z == bh_px - 1 || z == bh_px - 2;
-            let floor_ledge = bh_px >= 28 && z > 5 && z < bh_px - 4 && (z % 20 == 0 || z % 20 == 1);
-
-            // Check window / ground-floor shopfront first so we skip `fbm2` on pixels overwritten by windows!
-            let mut c_override: Option<u32> = None;
-            if draw_windows && !on_corner && !is_pilaster && !drain_pipe && !floor_ledge && !top_cornice && z >= 10 && z < bh_px - 5 {
-                let wz_in = z % 20;
-                if wx_in >= 6 && wx_in <= 18 && wz_in >= 5 && wz_in <= 15 {
-                    let bay_id = u_bay * 13 + (z / 20) * 7 + (variant as i32) * 5;
-                    let is_frame_top = wz_in == 15 || wz_in == 14;
-                    let is_frame_left = wx_in == 6 || wx_in == 7;
-                    let is_sill = wz_in == 5;
-                    let is_mullion = wx_in == 12 || wz_in == 10;
-                    c_override = Some(if is_frame_top || is_frame_left {
-                        0x070a10
-                    } else if is_sill {
-                        mul_rgb(left_c, 340)
-                    } else if is_mullion {
-                        0x161d29
-                    } else if variant == BVAR_HYDROPONIC && dmg == 0 {
-                        let grad = if wz_in >= 12 { 0x8bf7ff } else if (bay_id & 1) == 0 { 0x22c58a } else { 0x34d399 };
-                        if wx_in == 17 { mul_rgb(grad, 195) } else { grad }
-                    } else if dmg >= 2 && (bay_id % 3 == 0) {
-                        if wz_in <= 9 { 0xf97316 } else { 0x9a3412 }
-                    } else if dmg == 0 && (bay_id % 3 != 0) {
-                        let room = match bay_id % 5 {
-                            0 | 1 | 2 => win_warm,
-                            3 => neon_c,
-                            _ => mul_rgb(win_warm, 185),
-                        };
-                        let blinds = (bay_id & 1) == 1 && wz_in >= 12 && (wz_in & 1) == 0;
-                        if blinds { mul_rgb(room, 110) }
-                        else if wz_in >= 12 { mul_rgb(room, 195) }
-                        else if wz_in <= 7 { mul_rgb(room, 285) }
-                        else { room }
-                    } else {
-                        if ((wx_in + wz_in) & 7) == 0 { 0x24344c } else { 0x0d131e }
-                    });
-                } else if wx_in >= 19 && wx_in <= 22 && wz_in >= 5 && wz_in <= 9 && (u_bay + z / 20) % 3 == 0 && dmg == 0 {
-                    c_override = Some(if wz_in == 9 || wx_in == 19 { 0x5c6d80 }
-                        else if wz_in == 5 || wx_in == 22 { 0x0a0e16 }
-                        else if (wx_in == 20 || wx_in == 21) && (wz_in == 7 || wz_in == 8) { 0x161d28 }
-                        else { 0x3b4756 });
-                }
-            }
-            if c_override.is_none() && draw_windows && dmg == 0 && z >= 1 && z <= 9 && u_loc >= 8 && u_loc <= 26 {
-                if variant == BVAR_FACTORY || variant == BVAR_HANGAR {
-                    c_override = Some(if z == 9 { 0xeab308 }
-                        else if z == 8 { 0x0a0d14 }
-                        else if (z & 1) == 0 { 0x232b36 } else { 0x131820 });
-                } else if variant == BVAR_COMMERCIAL || variant == BVAR_TENEMENT {
-                    if z == 9 { c_override = Some(0x090d14); }
-                    else if z == 8 || z == 7 {
-                        c_override = Some(if ((u_loc / 3) & 1) == 0 { neon_c } else { mul_rgb(neon_c, 150) });
-                    } else if z == 6 {
-                        c_override = Some(0x111622);
-                    } else if u_loc >= 10 && u_loc <= 24 {
-                        c_override = Some(if u_loc == 16 || u_loc == 17 { 0x1e2636 } else if z >= 4 { 0xf9bc56 } else { 0x9c551c });
-                    }
-                }
-            }
-
-            let c = if let Some(co) = c_override {
-                co
-            } else if on_corner || on_bot || on_top {
-                edge_c
-            } else if drain_pipe && z < bh_px - 3 {
-                if z % 12 == 0 { 0x090d14 } else if u_loc == 4 { 0x627488 } else { 0x303b48 }
-            } else if top_cornice {
-                if z == bh_px - 1 { mul_rgb(left_c, 345) } else { mul_rgb(left_c, 220) }
-            } else if floor_ledge {
-                if z % 20 == 1 { mul_rgb(left_c, 310) } else { mul_rgb(left_c, 165) }
-            } else if is_pilaster {
-                if pil_bevel { mul_rgb(left_c, 315) } else { mul_rgb(left_c, 252) }
-            } else if corner_bevel {
-                if u_loc == 1 { mul_rgb(left_c, 330) } else { mul_rgb(left_c, 190) }
-            } else {
-                let n_tex = fbm2(u_loc_f, z as f32 * 0.14, sw_seed);
-                let mut m: u32 = if z <= 6 { 176 + (z as u32) * 12 } else if z >= bh_px - 5 { 276 } else { 256 };
-                let tex_mod = ((n_tex - 0.5) * 44.0) as i32;
-                m = ((m as i32) + tex_mod).clamp(140, 320) as u32;
-                if (z % 10 == 0) || u_form { m = (m * 222) >> 8; }
-                let mut base = mul_rgb(left_c, m);
-                if rain_streak && z < bh_px - 5 && n_tex > 0.42 {
-                    let st = ((n_tex - 0.42) * 260.0).clamp(40.0, 145.0) as u32;
-                    base = mix_rgb(base, rust_c, st);
-                }
-                base
-            };
-
-            put_px(buf, w, h, sx, sy, OPAQUE_FLAG | c);
-        }
-    }
-
-    // 2. SE Front-Right Wall (`u = u_off + hx`)
-    let u_se = u_off + hx;
-    let wall_len_se = hy * 2;
-    let se_seed = 107 + variant as u32 * 17;
-    for v_loc in 0..=wall_len_se {
-        let v = v_off - hy + v_loc;
-        let sx = ax + (u_se - v);
-        let sy_ground = ay + ((u_se + v) >> 1) - z_base;
-        let on_corner = v_loc == 0 || v_loc == wall_len_se;
-        let is_pilaster = wall_len_se >= 40 && (v_loc % 24 <= 2);
-        let pipe_col = wall_len_se >= 40 && (v_loc >= 9 && v_loc <= 11);
-        let rain_streak = hash2f(v_loc / 2, variant as i32 + 19, 53) > 0.78;
-        let v_loc_f = v_loc as f32 * 0.14;
-        let wy_in = v_loc % 24;
-        let v_bay = v_loc / 24;
-        let v_form = v_loc % 12 == 0;
-
-        for z in 0..=bh_px {
-            let sy = sy_ground - z;
-            let on_bot = z == 0;
-            let on_top = z == bh_px;
-            let top_cornice = z == bh_px - 1 || z == bh_px - 2;
-            let floor_ledge = bh_px >= 28 && z > 5 && z < bh_px - 4 && (z % 20 == 0 || z % 20 == 1);
-
-            let mut c_override: Option<u32> = None;
-            if draw_windows && !on_corner && !is_pilaster && !pipe_col && !floor_ledge && !top_cornice && z >= 10 && z < bh_px - 5 {
-                let wz_in = z % 20;
-                if wy_in >= 6 && wy_in <= 18 && wz_in >= 5 && wz_in <= 15 {
-                    let bay_id = v_bay * 17 + (z / 20) * 11 + (variant as i32) * 3;
-                    c_override = Some(if wz_in >= 14 || wy_in <= 7 {
-                        0x060910
-                    } else if wz_in == 5 {
-                        mul_rgb(right_c, 290)
-                    } else if wy_in == 12 || wz_in == 10 {
-                        0x111722
-                    } else if variant == BVAR_HYDROPONIC && dmg == 0 {
-                        if wz_in >= 12 { 0x55d8e0 } else { 0x168a5c }
-                    } else if dmg == 0 && (bay_id % 4 == 0) {
-                        mul_rgb(win_warm, if wz_in <= 8 { 230 } else { 175 })
-                    } else if dmg >= 2 && (bay_id % 4 == 0) {
-                        0xc2410c
-                    } else {
-                        if ((wy_in + wz_in) & 7) == 0 { 0x1a2638 } else { 0x0a0f18 }
-                    });
-                }
-            }
-
-            let c = if let Some(co) = c_override {
-                co
-            } else if on_corner || on_bot || on_top {
-                edge_c
-            } else if pipe_col && z < bh_px - 3 {
-                if z % 10 == 0 { 0x080b12 }
-                else if v_loc == 9 { mix_rgb(rust_c, 0x8ea2b8, 90) }
-                else if v_loc == 10 { rust_c }
-                else { mul_rgb(rust_c, 150) }
-            } else if top_cornice {
-                if z == bh_px - 1 { mul_rgb(right_c, 295) } else { mul_rgb(right_c, 185) }
-            } else if floor_ledge {
-                if z % 20 == 1 { mul_rgb(right_c, 285) } else { mul_rgb(right_c, 160) }
-            } else if is_pilaster {
-                mul_rgb(right_c, 275)
-            } else {
-                let n_tex = fbm2(v_loc_f, z as f32 * 0.14, se_seed);
-                let mut m: u32 = if z <= 6 { 172 + (z as u32) * 12 } else if z >= bh_px - 5 { 270 } else { 256 };
-                let tex_mod = ((n_tex - 0.5) * 38.0) as i32;
-                m = ((m as i32) + tex_mod).clamp(135, 305) as u32;
-                if (z % 10 == 0) || v_form { m = (m * 224) >> 8; }
-                let mut base = mul_rgb(right_c, m);
-                if rain_streak && z < bh_px - 5 && n_tex > 0.45 {
-                    base = mix_rgb(base, rust_c, 95);
-                }
-                base
-            };
-
-            put_px(buf, w, h, sx, sy, OPAQUE_FLAG | c);
-        }
-    }
-
-    // 3. 2x HI-RES Tar-and-Gravel Parapet Roof Surface (exact inverse scanline fill — ZERO holes!)
-    let roof_y_center = ay - z_base - bh_px;
-    let min_sx = ax + (u_off - hx) - (v_off + hy) - 2;
-    let max_sx = ax + (u_off + hx) - (v_off - hy) + 2;
-    let min_sy = roof_y_center + ((u_off - hx + v_off - hy) >> 1) - 2;
-    let max_sy = roof_y_center + ((u_off + hx + v_off + hy) >> 1) + 2;
-    let roof_seed = 149 + variant as u32 * 7;
-
-    for sy in min_sy..=max_sy {
-        let dv = (sy - roof_y_center) * 2;
-        for sx in min_sx..=max_sx {
-            let du = sx - ax;
-            let u = (dv + du) / 2;
-            let v = (dv - du) / 2;
-            let lu = u - u_off;
-            let lv = v - v_off;
-            if lu.abs() <= hx && lv.abs() <= hy {
-                let on_rim = lu.abs() >= hx - 1 || lv.abs() >= hy - 1;
-                let parapet_top = !on_rim && (lu.abs() >= hx - 4 || lv.abs() >= hy - 4);
-                let inner_drop = !on_rim && !parapet_top && (lu <= -(hx - 6) || lv <= -(hy - 6));
-                let seam = (lu % 22 == 0 || lv % 22 == 0) && !on_rim && !parapet_top;
-                let c = if on_rim {
-                    edge_c
-                } else if parapet_top {
-                    if lu < 0 || lv < 0 { mul_rgb(top_c, 345) } else { mul_rgb(top_c, 225) }
-                } else if inner_drop {
-                    mul_rgb(top_c, 155)
-                } else if seam {
-                    mul_rgb(top_c, 195)
-                } else {
-                    let n_r = fbm2(lu as f32 * 0.16, lv as f32 * 0.16, roof_seed);
-                    let gravel = (((lu * 37) ^ (lv * 73)) & 15) as u32;
-                    let m = (232 + ((n_r * 52.0) as u32) - gravel).clamp(160, 300);
-                    let base = mul_rgb(top_c, m);
-                    if n_r > 0.72 { mix_rgb(base, rust_c, 55) } else { base }
-                };
-                put_px(buf, w, h, sx, sy, OPAQUE_FLAG | c);
-            }
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_hvac_unit(buf: &mut [u32], w: usize, h: usize, ax: i32, ay: i32, u: i32, v: i32, z_base: i32, hx: i32, hy: i32, hh: i32) {
-    draw_arch_volume(buf, w, h, ax, ay, u, v, z_base, hx, hy, hh, 0x566475, 0x3e4a58, 0x262e39, 0x070a10, 0x4e3222, false, 0x22e5e5, 0xf7b553, 0, 0);
-    let fcx = ax + (u - v);
-    let fcy = ay + ((u + v) >> 1) - z_base - hh;
-    let rx = (hx.min(hy) - 2).clamp(3, 6);
-    let ry = (rx / 2).max(2);
-    for dy in -ry..=ry {
-        for dx in -rx..=rx {
-            let norm = (dx * dx) * (ry * ry) + (dy * dy) * (rx * rx);
-            if norm <= rx * rx * ry * ry {
-                let blade = dx == 0 || dy == 0;
-                put_px(buf, w, h, fcx + dx, fcy + dy, OPAQUE_FLAG | if blade { 0x475569 } else { 0x0b0f17 });
-            }
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_arch_cyl(
-    buf: &mut [u32],
-    w: usize,
-    h: usize,
-    ax: i32,
-    ay: i32,
-    u: i32,
-    v: i32,
-    z_base: i32,
-    rad: i32,
-    height_px: i32,
-    top_c: u32,
-    hi_c: u32,
-    mid_c: u32,
-    dark_c: u32,
-    edge_c: u32,
-    band_c: u32,
-) {
-    let cx = ax + (u - v);
-    let cy = ay + ((u + v) >> 1) - z_base;
-    let ry = (rad / 2).max(3);
-    // Precompute cylinder horizontal curve offset once instead of per-row!
-    let mut y_offs = [0i32; 65];
-    let inv_rad = 1.0 / (rad.max(1) as f32);
-    for dx in -rad..=rad {
-        let curve = ((rad * rad - dx * dx).max(0) as f32).sqrt() * inv_rad;
-        y_offs[(dx + rad) as usize] = (curve * (ry as f32) + 0.5) as i32;
-    }
-    for dy in 0..height_px {
-        let py_base = cy - dy;
-        let is_band = height_px >= 24 && ((dy >= height_px / 2 - 1 && dy <= height_px / 2 + 2) || dy == height_px - 4);
-        let is_seam = (dy % 14) == 0 && dy > 2;
-        for dx in -rad..=rad {
-            let y_off = y_offs[(dx + rad) as usize];
-            let spec = (dx + rad / 2).abs() <= 1 && !is_band;
-            let ladder = rad >= 8 && (dx == rad / 2 || dx == rad / 2 + 2 || (dx == rad / 2 + 1 && (dy & 3) == 0));
-            let c = if dx == -rad || dx == rad || dy == 0 {
-                edge_c
-            } else if ladder {
-                0x8ea2b8
-            } else if is_band {
-                if dx < 0 { band_c } else { mul_rgb(band_c, 165) }
-            } else if is_seam {
-                edge_c
-            } else if spec {
-                mul_rgb(hi_c, 320)
-            } else if dx < -rad / 3 {
-                hi_c
-            } else if dx < rad / 3 {
-                mid_c
-            } else {
-                dark_c
-            };
-            put_px(buf, w, h, cx + dx, py_base + y_off, OPAQUE_FLAG | c);
-        }
-    }
-    let top_y = cy - height_px;
-    let rx2 = rad * rad;
-    let ry2 = ry * ry;
-    let lim = rx2 * ry2;
-    let rim_lim = (lim * 82) / 100;
-    let bev_lim = (lim * 64) / 100;
-    for dy in -ry..=ry {
-        let dy2_rx2 = dy * dy * rx2;
-        for dx in -rad..=rad {
-            let val = dx * dx * ry2 + dy2_rx2;
-            if val <= lim {
-                let c = if val > rim_lim { edge_c } else if val > bev_lim && dx < 0 { hi_c } else { top_c };
-                put_px(buf, w, h, cx + dx, top_y + dy, OPAQUE_FLAG | c);
-            }
-        }
-    }
-}
-
-/// Build ONE 2x HI-RES cohesive Blade Runner building sprite spanning `(bw x bh)` tiles!
-pub fn build_unified_building_prop(variant: u8, stories: u8, dmg_stage: u8, bw: u8, bh: u8) -> IsoProp {
-    let bw_i = (bw as i32).clamp(1, 5);
-    let bh_i = (bh as i32).clamp(1, 5);
-    let hx = bw_i * 16 - 2;
-    let hy = bh_i * 16 - 2;
-
-    let raw_h = match stories {
-        1 => BLDG_ROOF_Z_PX[1] * 2,
-        2 => BLDG_ROOF_Z_PX[2] * 2,
-        _ => BLDG_ROOF_Z_PX[3] * 2,
-    };
-    let bldg_h = match dmg_stage {
-        0 => raw_h,
-        1 => (raw_h - 8).max(24),
-        _ => (raw_h - 20).max(20),
-    };
-
-    let span_x = hx + hy + 28;
-    let w = (span_x * 2) as usize;
-    let top_pad = bldg_h + (hx + hy) / 2 + 56;
-    let bot_pad = (hx + hy) / 2 + 20;
-    let h = (top_pad + bot_pad) as usize;
-    let ax = span_x;
-    let ay = top_pad;
-    let mut pixels = vec![0u32; w * h];
-
-    let (mut top_c, mut left_c, mut right_c, neon_c, win_warm, rust_c) = match variant {
-        BVAR_ARCOLOGY   => (0x2a384c, 0x223042, 0x141d2a, 0x22e5e5, 0xf7b553, 0x4b2e22),
-        BVAR_FACTORY    => (0x38322e, 0x2d2724, 0x1b1817, 0xd97324, 0xf7b553, 0x643620),
-        BVAR_COMMERCIAL => (0x2d2a40, 0x232035, 0x151423, 0xf43f7e, 0xf7b553, 0x522e28),
-        BVAR_HYDROPONIC => (0x203c40, 0x193135, 0x0f1f22, 0x22e5a8, 0x6ee7b7, 0x354538),
-        BVAR_RELAY      => (0x333c4a, 0x272f3b, 0x181e27, 0xf7b553, 0x22e5e5, 0x503624),
-        BVAR_TENEMENT   => (0x3c3631, 0x302b28, 0x1e1a19, 0xd97324, 0xf9bc56, 0x5f3824),
-        BVAR_SILO       => (0x394350, 0x2c3440, 0x1b212a, 0x22e5e5, 0xd97324, 0x603822),
-        _               => (0x323c4a, 0x262f3b, 0x181e27, 0xf7b553, 0x22e5e5, 0x543624),
-    };
-    if dmg_stage == 1 {
-        top_c = 0x282d35; left_c = 0x1e222a; right_c = 0x13161c;
-    } else if dmg_stage >= 2 {
-        top_c = 0x1e2026; left_c = 0x16181e; right_c = 0x0e1015;
-    }
-    let edge_c = 0x070a10;
-
-    if variant == BVAR_SILO {
-        draw_arch_volume(&mut pixels, w, h, ax, ay, 0, 0, 0, hx, hy, 12, 0x2d3540, 0x222933, 0x151a22, edge_c, rust_c, false, neon_c, win_warm, variant, dmg_stage);
-        let sh = (bldg_h - 8).max(28);
-        let rad = (hy.min(hx) / 2 + 4).clamp(12, 24);
-        let off = (hx - rad - 4).max(12);
-        draw_arch_cyl(&mut pixels, w, h, ax, ay, -off / 2, -4, 12, rad, sh, top_c, 0x5c6e84, left_c, right_c, edge_c, 0xd98a24);
-        draw_arch_cyl(&mut pixels, w, h, ax, ay, off / 2, 4, 12, rad, sh - 4, top_c, 0x5c6e84, left_c, right_c, edge_c, 0xd98a24);
-        if dmg_stage == 0 {
-            let p0x = ax + (-off / 2 + 4);
-            let p0y = ay + ((-off / 2 - 4) >> 1) - 12 - sh + 4;
-            let p1x = ax + (off / 2 - 4);
-            let p1y = ay + ((off / 2 + 4) >> 1) - 12 - sh + 8;
-            let steps = (p1x - p0x).abs().max((p1y - p0y).abs()).max(1);
-            for s in 0..=steps {
-                let x = p0x + ((p1x - p0x) * s) / steps;
-                let y = p0y + ((p1y - p0y) * s) / steps;
-                put_px(&mut pixels, w, h, x, y - 3, OPAQUE_FLAG | if (s % 5) == 0 { 0x8ea2b8 } else { 0x475569 });
-                put_px(&mut pixels, w, h, x, y - 1, OPAQUE_FLAG | 0x94a3b8);
-                put_px(&mut pixels, w, h, x, y,     OPAQUE_FLAG | 0x526173);
-                put_px(&mut pixels, w, h, x, y + 1, OPAQUE_FLAG | 0x26303d);
-                put_px(&mut pixels, w, h, x, y + 2, OPAQUE_FLAG | edge_c);
-            }
-            for dy in -1..=1 { for dx in -1..=1 {
-                put_px(&mut pixels, w, h, p0x + dx, p0y - 6 + dy, OPAQUE_FLAG | neon_c);
-                put_px(&mut pixels, w, h, p1x + dx, p1y - 6 + dy, OPAQUE_FLAG | 0xf97316);
-            }}
-        }
-    } else if variant == BVAR_HYDROPONIC {
-        let base_wall = (bldg_h / 2).clamp(18, 44);
-        draw_arch_volume(&mut pixels, w, h, ax, ay, 0, 0, 0, hx, hy, base_wall, top_c, left_c, right_c, edge_c, rust_c, true, neon_c, win_warm, variant, dmg_stage);
-        if dmg_stage == 0 {
-            let arch_h = (bldg_h - base_wall + 10).clamp(20, 44);
-            let ahx = (hx - 4).max(10);
-            let ahy = (hy - 4).max(10);
-            let inv_ahy = 1.0 / (ahy as f32);
-            // Precompute arch_z(v) once instead of per (u, v)!
-            let mut arch_zs = Vec::with_capacity((2 * ahy + 1) as usize);
-            for v in -ahy..=ahy {
-                let vn = (v as f32) * inv_ahy;
-                arch_zs.push((((1.0 - vn * vn).max(0.0).sqrt() * (arch_h as f32)) + 0.5) as i32);
-            }
-            for u in -ahx..=ahx {
-                let rib = (u + ahx) % 12 == 0 || (u + ahx) % 12 == 1 || u == -ahx || u == ahx;
-                for (vi, v) in (-ahy..=ahy).enumerate() {
-                    let vn = (v as f32) * inv_ahy;
-                    let arch_z = arch_zs[vi];
-                    let sx = ax + (u - v);
-                    let sy = ay + ((u + v) >> 1) - base_wall - arch_z;
-                    let purlin = (v.abs() == ahy / 2) || (v.abs() <= 1);
-                    let c = if v.abs() >= ahy - 1 {
-                        edge_c
-                    } else if rib || purlin {
-                        if vn < 0.0 { 0x9cf7ff } else { 0x4caab5 }
-                    } else if arch_z > (arch_h * 72) / 100 && vn < 0.2 {
-                        0x6cf2cc
-                    } else if ((u / 3 + v / 3) & 1) == 0 && (v.abs() < ahy - 4) {
-                        0x26c788
-                    } else {
-                        0x146e52
-                    };
-                    put_px(&mut pixels, w, h, sx, sy, OPAQUE_FLAG | c);
-                    if arch_z > 0 {
-                        put_px(&mut pixels, w, h, sx, sy + 1, OPAQUE_FLAG | c);
-                    }
-                }
-            }
-        }
-    } else {
-        draw_arch_volume(&mut pixels, w, h, ax, ay, 0, 0, 0, hx, hy, bldg_h, top_c, left_c, right_c, edge_c, rust_c, true, neon_c, win_warm, variant, dmg_stage);
-
-        if dmg_stage == 0 {
-            draw_hvac_unit(&mut pixels, w, h, ax, ay, hx / 2 - 4, -(hy / 3), bldg_h, 7, 6, 7);
-            if hx >= 38 {
-                draw_hvac_unit(&mut pixels, w, h, ax, ay, -(hx / 2) + 6, hy / 3, bldg_h, 6, 5, 6);
-            }
-
-            match variant {
-                BVAR_ARCOLOGY | BVAR_COMMERCIAL => {
-                    if stories >= 2 {
-                        let phx = (hx * 52) / 100;
-                        let phy = (hy * 52) / 100;
-                        let ph = if stories >= 3 { 24 } else { 14 };
-                        draw_arch_volume(&mut pixels, w, h, ax, ay, -6, -6, bldg_h, phx, phy, ph, mul_rgb(top_c, 285), mul_rgb(left_c, 285), mul_rgb(right_c, 285), edge_c, rust_c, false, neon_c, win_warm, variant, dmg_stage);
-                        draw_hvac_unit(&mut pixels, w, h, ax, ay, -6, -6, bldg_h + ph, 6, 5, 6);
-                        let mx = ax - 4;
-                        let my = ay - bldg_h - ph - 6;
-                        for k in 1..=28 {
-                            put_px(&mut pixels, w, h, mx, my - k, OPAQUE_FLAG | if (k & 3) == 0 { 0xcbd5e1 } else { 0x64748b });
-                            if k < 14 { put_px(&mut pixels, w, h, mx + 1, my - k, OPAQUE_FLAG | 0x263242); }
-                        }
-                        for dy in -1..=1 { for dx in -1..=1 {
-                            put_px(&mut pixels, w, h, mx + dx, my - 29 + dy, OPAQUE_FLAG | if dx == 0 && dy == 0 { 0xffffff } else { neon_c });
-                        }}
-                    }
-                    let sign_h = (bldg_h * 56 / 100).clamp(20, 52);
-                    let su = 4;
-                    let sv = hy + 3;
-                    let ssx = ax + (su - sv);
-                    let ssy_bot = ay + ((su + sv) >> 1) - 10;
-                    for &sy_off in &[6, sign_h - 6] {
-                        for k in 0..5 { put_px(&mut pixels, w, h, ssx + 3 + k, ssy_bot - sy_off, OPAQUE_FLAG | 0x475569); }
-                    }
-                    for dy in 0..sign_h {
-                        let py = ssy_bot - dy;
-                        let is_border = dy == 0 || dy == sign_h - 1;
-                        let glyph_row = (dy % 6) != 0 && (dy % 6) != 5;
-                        for dx in -4..=4i32 {
-                            let c = if is_border || dx.abs() == 4 {
-                                0x070a10
-                            } else if dx.abs() == 3 {
-                                mul_rgb(neon_c, 190)
-                            } else if glyph_row && (((dx + dy * 3 + variant as i32) & 3) != 0) {
-                                0xf8fafc
-                            } else {
-                                neon_c
-                            };
-                            put_px(&mut pixels, w, h, ssx + dx, py, OPAQUE_FLAG | c);
-                        }
-                    }
-                }
-                BVAR_FACTORY => {
-                    draw_arch_volume(&mut pixels, w, h, ax, ay, -4, 0, bldg_h, (hx * 62) / 100, (hy * 46) / 100, 12, 0x48403b, 0x36302d, 0x201c1b, edge_c, rust_c, false, neon_c, win_warm, variant, dmg_stage);
-                    for su in [-(hx / 2), hx / 3] {
-                        draw_arch_cyl(&mut pixels, w, h, ax, ay, su, -(hy / 3), bldg_h + 4, 6, 36, 0x22262e, 0x76889c, 0x4e5a6b, 0x252b35, edge_c, 0xd97324);
-                        let tx = ax + (su + hy / 3);
-                        let ty = ay + ((su - hy / 3) >> 1) - bldg_h - 41;
-                        for dx in -2..=2 { put_px(&mut pixels, w, h, tx + dx, ty, OPAQUE_FLAG | 0xf97316); }
-                    }
-                }
-                BVAR_HANGAR => {
-                    let rcy = ay - bldg_h;
-                    for dy in -5..=5i32 {
-                        for dx in -10..=10i32 {
-                            let on_h = (dx.abs() >= 7 && dx.abs() <= 9) || (dy.abs() <= 1 && dx.abs() <= 9);
-                            if on_h {
-                                put_px(&mut pixels, w, h, ax + dx, rcy + dy / 2, OPAQUE_FLAG | 0xeab308);
-                            }
-                        }
-                    }
-                    for &ox in &[-22, 22] {
-                        for dy in -1..=1 { for dx in -1..=1 {
-                            put_px(&mut pixels, w, h, ax + ox + dx, rcy + dy, OPAQUE_FLAG | 0x22e5e5);
-                        }}
-                    }
-                }
-                BVAR_TENEMENT => {
-                    draw_arch_cyl(&mut pixels, w, h, ax, ay, -(hx / 2) + 6, -(hy / 2) + 6, bldg_h + 4, 8, 16, 0x73523a, 0x946d50, 0x6b4d37, 0x3f2e20, edge_c, 0x222831);
-                    draw_arch_volume(&mut pixels, w, h, ax, ay, hx / 3, 4, bldg_h, 10, 8, 9, 0x4f5c6e, 0x394452, 0x232b36, edge_c, rust_c, false, neon_c, win_warm, variant, dmg_stage);
-                    let sign_col = if stories >= 2 { 0x22e5e5 } else { 0xf43f7e };
-                    let ssx = ax + (-hx + 4 - hy);
-                    let ssy = ay + ((-hx + 4 + hy) >> 1) - 8;
-                    for dy in 0..18i32 {
-                        put_px(&mut pixels, w, h, ssx - 1, ssy - dy, OPAQUE_FLAG | 0x070a10);
-                        put_px(&mut pixels, w, h, ssx,     ssy - dy, OPAQUE_FLAG | sign_col);
-                        put_px(&mut pixels, w, h, ssx + 1, ssy - dy, OPAQUE_FLAG | if (dy % 3) != 0 { 0xf0fdff } else { sign_col });
-                        put_px(&mut pixels, w, h, ssx + 2, ssy - dy, OPAQUE_FLAG | 0x070a10);
-                    }
-                }
-                BVAR_RELAY => {
-                    draw_arch_volume(&mut pixels, w, h, ax, ay, 0, 0, bldg_h, (hx * 48) / 100, (hy * 48) / 100, 12, 0x4b596c, 0x374354, 0x222b38, edge_c, rust_c, false, neon_c, win_warm, variant, dmg_stage);
-                    let mx = ax + 8;
-                    let my = ay - bldg_h - 12;
-                    for k in 1..=28 { put_px(&mut pixels, w, h, mx, my - k, OPAQUE_FLAG | 0x94a3b8); }
-                    for dy in -1..=1 { for dx in -1..=1 {
-                        put_px(&mut pixels, w, h, mx + dx, my - 29 + dy, OPAQUE_FLAG | 0xf7b553);
-                    }}
-                    for dy in -8..=8i32 {
-                        for dx in -10..=10i32 {
-                            let d2 = dx * dx + dy * dy;
-                            if d2 <= 68 {
-                                let rim = d2 >= 50;
-                                let c = if rim { 0x070a10 } else if dx < -2 { 0xb8cce0 } else if dx < 3 { 0x7a90a6 } else { 0x47586b };
-                                put_px(&mut pixels, w, h, ax - 12 + dx, my - 10 + dy, OPAQUE_FLAG | c);
-                            }
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-
-    if dmg_stage > 0 {
-        let rcy = ay - bldg_h;
-        let r2 = if dmg_stage >= 2 { 170 } else { 90 };
-        for dy in -10..=10i32 {
-            for dx in -20..=20i32 {
-                let d = dx * dx + dy * dy * 4;
-                if d <= r2 {
-                    let rebar = ((dx + dy) & 7) == 0 && d > r2 / 3;
-                    let c = if dmg_stage >= 2 && d <= 28 { 0xf97316 }
-                        else if rebar { 0x52362a }
-                        else { 0x0a0d13 };
-                    put_px(&mut pixels, w, h, ax + dx, rcy + dy, OPAQUE_FLAG | c);
-                }
-            }
-        }
-    }
-
-    IsoProp::new(w, h, ax, ay, pixels)
-}
-
-/// Build 8 rich 2x HI-RES (`104x112 px`, blitted @ `zoom * 0.5`) illustrated European WARNO
-/// Alpine Pines, Tall Spruces & Rain-Wet Deciduous Oaks/Birches (ZERO bubble/broccoli blobs!).
+/// Build studio 3D cover prop by index from `ArtPack`.
+#[allow(dead_code)]
 pub fn build_organic_tree_prop(variant: usize) -> IsoProp {
-    let w = 104usize;
-    let h = 112usize;
-    let cx = 52i32;
-    let base_y = 92i32;
-    let mut pixels = vec![0u32; w * h];
-    let seed = (variant as u32) * 193 + 57;
+    let pack = crate::render::art_pack::art_pack();
+    let n = pack.covers.len().max(1);
+    pack.covers[variant % n].clone()
+}
 
-    let is_conifer = variant < 4;
-
-    if is_conifer {
-        let trees: [(i32, i32, i32, f32); 3] = match variant % 4 {
-            0 => [(-15, -4, 46, 0.96), (13, -6, 56, 1.12), (-1, 5, 42, 0.92)],
-            1 => [(-17, 2, 44, 0.94), (-2, -8, 60, 1.16), (16, 1, 48, 1.00)],
-            2 => [(-13, -6, 52, 1.06), (14, -2, 44, 0.92), (2, 6, 50, 1.04)],
-            _ => [(-16, -1, 48, 1.00), (4, -9, 58, 1.14), (15, 4, 40, 0.88)],
-        };
-
-        for (ti, &(ox, oy, th, sc)) in trees.iter().enumerate() {
-            let tx = cx + ox;
-            let ty = base_y + oy;
-
-            for dy in -4..=4i32 {
-                for dx in -12..=12i32 {
-                    if dx * dx * 9 + dy * dy * 81 <= 12 * 12 * 9 {
-                        put_px(&mut pixels, w, h, tx + dx + 4, ty + dy + 2, crate::render::iso_baker::SHADOW_FLAG);
-                    }
-                }
-            }
-
-            let trunk_vis = (th / 3).max(12);
-            for k in 0..trunk_vis {
-                let half_t = if k < 4 { 3 } else { 2 };
-                for dx in -half_t..=half_t {
-                    let c = if dx == -half_t || dx == half_t { 0x0b0e12 }
-                        else if dx < 0 { 0x45382f } else { 0x261e1a };
-                    put_px(&mut pixels, w, h, tx + dx, ty - k, OPAQUE_FLAG | c);
-                }
-            }
-
-            let n_tiers = 6i32;
-            let crown_bot = ty - (trunk_vis - 5);
-            let crown_top = ty - th;
-            for tier in 0..n_tiers {
-                let tf = (tier as f32) / ((n_tiers - 1) as f32);
-                let tier_y = crown_bot - ((tf * (crown_bot - crown_top) as f32) + 0.5) as i32;
-                let tier_w = ((19.5 * (1.0 - tf * 0.72)) * sc).max(5.0);
-                let tier_h = ((12.5 * (1.0 - tf * 0.42)) * sc).max(6.0);
-                let inv_th145 = 1.0 / (tier_h * 1.45);
-                let phase_base = (tier as f32) * 1.9 + (ti as f32) * 2.7;
-
-                // Precompute frond_wave(dx) for this tier once!
-                let max_rw = (tier_w * 1.15) as i32 + 1;
-                let mut fwave = [0.0f32; 80];
-                for dx in -max_rw..=max_rw {
-                    fwave[(dx + max_rw) as usize] = (dx as f32 * 0.65 + phase_base).sin();
-                }
-
-                for dy in (-(tier_h as i32))..=((tier_h * 0.45) as i32) {
-                    let ny = (dy as f32 + tier_h) * inv_th145;
-                    let row_w = (tier_w * (0.18 + ny * 0.92)) as i32;
-                    let inv_rw = 1.0 / (row_w.max(1) as f32);
-                    for dx in -row_w..=row_w {
-                        let nx = (dx as f32) * inv_rw;
-                        let frond_wave = fwave[(dx + max_rw) as usize];
-                        let droop = (nx.abs() * 0.5 + 0.5) * frond_wave * 2.8;
-                        let n_val = hash2f(dx + tier * 17, dy + ti as i32 * 31, seed + tier as u32);
-                        if (dy as f32) > tier_h * 0.25 + droop + (n_val - 0.5) * 3.0 {
-                            continue;
-                        }
-                        if ny < 0.15 && nx.abs() > 0.45 + n_val * 0.3 {
-                            continue;
-                        }
-
-                        let lit = (0.58 - nx * 0.38 - ny * 0.32 + tf * 0.28) + (n_val - 0.5) * 0.32;
-                        let edge = dx.abs() >= row_w - 1 || (dy as f32) >= tier_h * 0.15 + droop;
-                        let col = if edge && lit < 0.62 {
-                            0x060d10
-                        } else if lit > 0.84 {
-                            0x3a6b58
-                        } else if lit > 0.66 {
-                            0x264d3f
-                        } else if lit > 0.46 {
-                            0x17332b
-                        } else {
-                            0x0c1d1c
-                        };
-                        put_px(&mut pixels, w, h, tx + dx, tier_y + dy, OPAQUE_FLAG | col);
-                    }
-                }
-            }
-            for k in 0..5 {
-                put_px(&mut pixels, w, h, tx, crown_top - k, OPAQUE_FLAG | if k < 2 { 0x3a6b58 } else { 0x17332b });
-            }
-        }
-    } else {
-        let is_autumn = variant == 6 || variant == 7;
-        let trees: [(i32, i32, i32, f32); 2] = match variant % 2 {
-            0 => [(-13, -2, 40, 1.08), (14, 3, 34, 0.94)],
-            _ => [(-11, 4, 35, 0.96), (11, -4, 44, 1.12)],
-        };
-
-        for (ti, &(ox, oy, th, sc)) in trees.iter().enumerate() {
-            let tx = cx + ox;
-            let ty = base_y + oy;
-
-            for dy in -5..=5i32 {
-                for dx in -16..=16i32 {
-                    if dx * dx * 9 + dy * dy * 81 <= 16 * 16 * 9 {
-                        put_px(&mut pixels, w, h, tx + dx + 5, ty + dy + 2, crate::render::iso_baker::SHADOW_FLAG);
-                    }
-                }
-            }
-
-            let fork_y = th / 2;
-            for k in 0..fork_y {
-                let half_t = if k < 5 { 3 } else { 2 };
-                for dx in -half_t..=half_t {
-                    let c = if dx == -half_t || dx == half_t { 0x0b0e12 } else if dx < 0 { 0x4d3f35 } else { 0x2a221d };
-                    put_px(&mut pixels, w, h, tx + dx, ty - k, OPAQUE_FLAG | c);
-                }
-            }
-            for k in 0..(th / 3) {
-                put_px(&mut pixels, w, h, tx - k / 2, ty - fork_y - k, OPAQUE_FLAG | 0x3c3129);
-                put_px(&mut pixels, w, h, tx + k / 2, ty - fork_y - k, OPAQUE_FLAG | 0x261f1a);
-            }
-
-            let lobes: [(f32, f32, f32); 9] = [
-                (-11.0,  2.0, 10.5), ( 11.0,  3.0, 10.0), (  0.0,  5.0, 11.0),
-                (-13.0, -6.0, 10.0), ( 12.0, -5.0, 10.5), ( -5.0, -9.0, 11.5),
-                (  6.0, -9.0, 11.0), (  0.0, -14.0, 10.5), ( -1.0, -2.0, 12.0),
-            ];
-            let c_cy = ty - th + 6;
-            for (li, &(lx, ly, lr)) in lobes.iter().enumerate() {
-                let lcx = tx + (lx * sc) as i32;
-                let lcy = c_cy + (ly * sc) as i32;
-                let r = (lr * sc) as i32;
-                let inv_r = 1.0 / (r.max(1) as f32);
-                let l_lit_base = 0.52 - (lx * (1.0 / 24.0)) * 0.25 - (ly * (1.0 / 22.0)) * 0.30;
-                let l_seed = seed + li as u32 * 11;
-                let lx_off = li as f32 * 3.1;
-                let ly_off = -(ti as f32 * 4.7);
-                for dy in -r..=r {
-                    let v = (dy as f32) * inv_r;
-                    let v2 = v * v;
-                    let ny_c = dy as f32 * 0.28 + ly_off;
-                    for dx in -r..=r {
-                        let u = (dx as f32) * inv_r;
-                        let r2 = u * u + v2;
-                        // Early reject corners where even min noise (-0.36) can't bring d <= 0.76
-                        if r2 > 1.13 { continue; }
-                        let n = fbm2(dx as f32 * 0.28 + lx_off, ny_c, l_seed);
-                        let d = r2 + (n - 0.5) * 0.72;
-                        if d > 0.76 { continue; }
-                        let global_lit = l_lit_base - u * 0.34 - v * 0.34 + (n - 0.5) * 0.42;
-                        let rim = d > 0.63;
-                        let col = if rim && global_lit < 0.58 {
-                            0x071011
-                        } else if is_autumn {
-                            if global_lit > 0.80 { 0x6b5c34 }
-                            else if global_lit > 0.60 { 0x4b4829 }
-                            else if global_lit > 0.40 { 0x2c3322 }
-                            else { 0x141d19 }
-                        } else {
-                            if global_lit > 0.80 { 0x375f48 }
-                            else if global_lit > 0.60 { 0x244636 }
-                            else if global_lit > 0.40 { 0x162f26 }
-                            else { 0x0b1b18 }
-                        };
-                        put_px(&mut pixels, w, h, lcx + dx, lcy + dy, OPAQUE_FLAG | col);
-                    }
-                }
-            }
-        }
-    }
-
-    IsoProp::new(w, h, cx, base_y, pixels)
+/// Build studio 3D waist-high navigable light-cover prop by index from `ArtPack`.
+#[allow(dead_code)]
+pub fn build_light_cover_prop(variant: usize) -> IsoProp {
+    let pack = crate::render::art_pack::art_pack();
+    let n = pack.light_covers.len().max(1);
+    pack.light_covers[variant % n].clone()
 }

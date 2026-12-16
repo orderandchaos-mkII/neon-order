@@ -47,6 +47,12 @@ pub struct GroundTextureBank {
 
 impl GroundTextureBank {
     pub fn build() -> Self {
+        let pack = crate::render::art_pack::art_pack();
+        if pack.textures.len() == TEX_COUNT * TEX_PIXELS {
+            return Self {
+                maps: pack.textures.clone(),
+            };
+        }
         let mut maps = vec![[0u8; 4]; TEX_COUNT * TEX_PIXELS];
         #[cfg(not(target_arch = "wasm32"))]
         std::thread::scope(|scope| {
@@ -75,6 +81,77 @@ impl GroundTextureBank {
         )
     }
 
+    /// Aperiodic 3-tap Hex-Lattice Stochastic Sampler (Heitz & Neyret / Unreal Hex-Tiling):
+    /// Divides continuous 2x world-space coordinates into a triangular hex-center lattice;
+    /// each vertex applies a deterministic random UV shift + exact 90-deg integer rotation
+    /// (zero blur!) and height-weighted contrast blending so large open expanses NEVER tile!
+    #[inline(always)]
+    pub fn sample_hex_stochastic(&self, tid: usize, u2: f32, v2: f32) -> (f32, f32, f32, f32) {
+        // Cell scale ~112 texels (= 56 world px = 3.5 tiles) -> preserves natural macro detail
+        // while breaking up every square repetition axis!
+        const INV_CELL: f32 = 1.0 / 112.0;
+        const F2: f32 = 0.366_025_4; // (sqrt(3) - 1) / 2
+        let ux = u2 * INV_CELL;
+        let vy = v2 * INV_CELL;
+        let s = (ux + vy) * F2;
+        let ix = fast_floor(ux + s);
+        let iy = fast_floor(vy + s);
+        let fx = (ux + s) - (ix as f32);
+        let fy = (vy + s) - (iy as f32);
+
+        let (v1x, v1y, v2x, v2y, v3x, v3y, w1, w2, w3) = if fx > fy {
+            (ix, iy, ix + 1, iy, ix + 1, iy + 1, 1.0 - fx, fx - fy, fy)
+        } else {
+            (ix, iy, ix, iy + 1, ix + 1, iy + 1, 1.0 - fy, fy - fx, fx)
+        };
+
+        let iu = u2 as i32;
+        let iv = v2 as i32;
+        let base = tid * TEX_PIXELS;
+
+        #[inline(always)]
+        fn tap(maps: &[[u8; 4]], base: usize, iu: i32, iv: i32, vx: i32, vy: i32) -> (f32, f32, f32, f32) {
+            let mut h = (vx as u32)
+                .wrapping_mul(374_761_393)
+                .wrapping_add((vy as u32).wrapping_mul(668_265_263))
+                .wrapping_add(0x9E37_79B9);
+            h = (h ^ (h >> 13)).wrapping_mul(1_274_126_177);
+            h ^= h >> 16;
+            let ox = (h & 255) as i32;
+            let oy = ((h >> 8) & 255) as i32;
+            let (ru, rv) = match (h >> 16) & 3 {
+                0 => (iu, iv),
+                1 => (-iv, iu),
+                2 => (-iu, -iv),
+                _ => (iv, -iu),
+            };
+            let idx = base + ((((rv + oy) as usize) & TEX_MASK) << 8) + (((ru + ox) as usize) & TEX_MASK);
+            let p = maps[idx];
+            (
+                (p[0] as f32) * INV_255,
+                (p[1] as f32) * INV_255,
+                (p[2] as f32) * INV_255,
+                (p[3] as f32) * INV_255,
+            )
+        }
+
+        let (r1, g1, b1, h1) = tap(&self.maps, base, iu, iv, v1x, v1y);
+        let (r2, g2, b2, h2) = tap(&self.maps, base, iu, iv, v2x, v2y);
+        let (r3, g3, b3, h3) = tap(&self.maps, base, iu, iv, v3x, v3y);
+
+        // Height-weighted quadratic barycentric weights keep cracks/pebbles razor-sharp!
+        let ew1 = w1 * w1 * (0.35 + h1);
+        let ew2 = w2 * w2 * (0.35 + h2);
+        let ew3 = w3 * w3 * (0.35 + h3);
+        let inv = 1.0 / (ew1 + ew2 + ew3 + 1e-5);
+        (
+            (r1 * ew1 + r2 * ew2 + r3 * ew3) * inv,
+            (g1 * ew1 + g2 * ew2 + g3 * ew3) * inv,
+            (b1 * ew1 + b2 * ew2 + b3 * ew3) * inv,
+            (h1 * ew1 + h2 * ew2 + h3 * ew3) * inv,
+        )
+    }
+
     #[inline(always)]
     pub fn sample_rgb(&self, tid: usize, u: i32, v: i32) -> (f32, f32, f32) {
         let idx = tid * TEX_PIXELS + (((v as usize) & TEX_MASK) << 8) + ((u as usize) & TEX_MASK);
@@ -91,6 +168,29 @@ impl GroundTextureBank {
         let idx = tid * TEX_PIXELS + (((v as usize) & TEX_MASK) << 8) + ((u as usize) & TEX_MASK);
         (self.maps[idx][3] as f32) * INV_255
     }
+}
+
+/// Height-map terrain splatting blend (Dawn of War / StarCraft II / Diablo IV style):
+/// Higher stones/cracks/slag chunks break cleanly through transitions instead of muddy airbrush fades!
+#[inline(always)]
+pub fn height_blend(
+    a: (f32, f32, f32),
+    ha: f32,
+    b: (f32, f32, f32),
+    hb: f32,
+    mask: f32,
+    depth: f32,
+) -> ((f32, f32, f32), f32) {
+    let ma = ha + (1.0 - mask);
+    let mb = hb + mask;
+    let hi = ma.max(mb) - depth;
+    let wa = (ma - hi).max(0.0);
+    let wb = (mb - hi).max(0.0);
+    let t = wb / (wa + wb + 1e-5);
+    (
+        (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t, a.2 + (b.2 - a.2) * t),
+        ha + (hb - ha) * t,
+    )
 }
 
 // ---- Exact Periodic (Zero-Seam) Procedural Math Helpers ----

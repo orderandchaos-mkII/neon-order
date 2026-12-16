@@ -12,7 +12,9 @@
 //   - Feathery Riverbank Reed & Cattail Clumps along natural country rivers
 // ============================================================================
 
-use crate::engine::maps::{FeatureKind, RoadSpline, UrbanFeature};
+#![allow(dead_code)]
+
+use crate::engine::maps::{map_district_theme, DistrictTheme, FeatureKind, RoadSpline, UrbanFeature};
 use crate::engine::types::*;
 
 #[inline(always)]
@@ -190,6 +192,53 @@ fn draw_iso_box_hi(
     }
 }
 
+/// Stamp ANY studio pre-rendered 3D `IsoProp` (`OPAQUE_FLAG` + soft `SHADOW_FLAG`)
+/// directly onto the 2x hi-res ground cache (`buf_hi`) at scale `scale` (1.0 = native 2x)!
+fn stamp_iso_prop_hi(
+    buf: &mut [u32],
+    bw: usize,
+    bh: usize,
+    prop: &crate::render::sprites::IsoProp,
+    cx: i32,
+    cy: i32,
+    scale: f32,
+) {
+    let dw = ((prop.w as f32) * scale).round().max(1.0) as i32;
+    let dh = ((prop.h as f32) * scale).round().max(1.0) as i32;
+    let x0 = cx - ((prop.anchor_x as f32) * scale).round() as i32;
+    let y0 = cy - ((prop.anchor_y as f32) * scale).round() as i32;
+    let inv = 1.0 / scale.max(0.05);
+    let y_start = y0.max(0);
+    let y_end = (y0 + dh).min(bh as i32);
+    let x_start = x0.max(0);
+    let x_end = (x0 + dw).min(bw as i32);
+    if y_start >= y_end || x_start >= x_end {
+        return;
+    }
+    let sh_inv = 255u32 - 110u32;
+    for py in y_start..y_end {
+        let sy = ((((py - y0) as f32) + 0.5) * inv) as usize;
+        if sy >= prop.h { continue; }
+        let srow = sy * prop.w;
+        let drow = (py as usize) * bw;
+        for px in x_start..x_end {
+            let sx = ((((px - x0) as f32) + 0.5) * inv) as usize;
+            if sx >= prop.w { continue; }
+            let p = prop.pixels[srow + sx];
+            if p == 0 { continue; }
+            let di = drow + (px as usize);
+            if p >= crate::render::iso_baker::OPAQUE_FLAG {
+                buf[di] = p & 0x00FF_FFFF;
+            } else if p == crate::render::iso_baker::SHADOW_FLAG {
+                let d = buf[di];
+                let rb = (((d & 0x00FF_00FF) * sh_inv) >> 8) & 0x00FF_00FF;
+                let g = (((d & 0x0000_FF00) * sh_inv) >> 8) & 0x0000_FF00;
+                buf[di] = rb | g;
+            }
+        }
+    }
+}
+
 /// 1. Warm Sodium-Amber Cyberpunk Streetlamp + Luminous Wet-Asphalt Light Pool!
 fn draw_streetlamp_hi(buf: &mut [u32], w: usize, h: usize, cx: i32, cy: i32, arm_dx: i32, cyan_tint: bool) {
     // Soft luminous elliptical pool projected onto the wet street/sidewalk below the luminaire!
@@ -336,42 +385,100 @@ fn draw_boulder_hi(buf: &mut [u32], w: usize, h: usize, cx: i32, cy: i32, rad: i
             if d > 0.88 { continue; }
             let lit = 0.56 - fx * 0.48 - fy * 0.45 + (jag - 0.5) * 0.25;
             let rim = d > 0.72;
-            let moss = !wet && fy < -0.25 && jag > 0.56;
+            let rust_patina = !wet && fy < -0.25 && jag > 0.56;
             let c = if rim && lit < 0.55 {
-                0x090d13
-            } else if moss {
-                if lit > 0.65 { 0x34543c } else { 0x1e3628 }
+                0x090b0f
+            } else if rust_patina {
+                if lit > 0.65 { 0x624b3c } else { 0x3b2c23 }
             } else if wet {
-                if lit > 0.74 { 0x5c727c } else if lit > 0.46 { 0x354750 } else { 0x1a262e }
+                if lit > 0.74 { 0x56595b } else if lit > 0.46 { 0x34383b } else { 0x1b1e21 }
             } else {
-                if lit > 0.74 { 0x626c75 } else if lit > 0.46 { 0x3e464f } else { 0x21272e }
+                if lit > 0.74 { 0x626569 } else if lit > 0.46 { 0x3e4146 } else { 0x22252a }
             };
             put_hi(buf, w, h, cx + dx, cy + dy - (rad / 3), c);
         }
     }
 }
 
-/// 7. Feathery Riverbank Reed, Cattail & Marsh Shrub Clump!
+/// 7. Twisted Rusted Rebar & Ruined Industrial Bank Debris (ZERO green reeds!)
 fn draw_reeds_hi(buf: &mut [u32], w: usize, h: usize, cx: i32, cy: i32, seed: u32) {
-    draw_shadow_ell(buf, w, h, cx + 2, cy + 1, 6, 3, 75);
-    for b in 0..9i32 {
+    draw_shadow_ell(buf, w, h, cx + 2, cy + 1, 7, 3, 82);
+    for b in 0..7i32 {
         let hval = hash2u(cx + b, cy, seed);
         let ox = ((hval & 15) as i32) - 7;
         let oy = (((hval >> 4) & 7) as i32) - 3;
-        let blade_h = 7 + ((hval >> 8) % 8) as i32;
+        let rod_h = 6 + ((hval >> 8) % 8) as i32;
         let lean = (((hval >> 12) % 3) as i32) - 1;
-        let has_cattail = (b % 3 == 0) && blade_h >= 11;
-        for z in 0..blade_h {
-            let bx = cx + ox + (lean * z) / 5;
+        for z in 0..rod_h {
+            let bx = cx + ox + (lean * z) / 4;
             let by = cy + oy - z;
-            let c = if z > blade_h - 3 { 0x3d6647 } else if z > 2 { 0x22402f } else { 0x11241c };
+            let c = if z > rod_h - 3 { 0x6e4732 } else if z > 2 { 0x453229 } else { 0x241d1a };
             put_hi(buf, w, h, bx, by, c);
         }
-        if has_cattail {
-            let tx = cx + ox + (lean * blade_h) / 5;
-            let ty = cy + oy - blade_h;
-            put_hi(buf, w, h, tx, ty, 0x5c3c24);
-            put_hi(buf, w, h, tx, ty + 1, 0x452b18);
+    }
+}
+
+/// Stamp a top-down 128x128 RGBA Nano Banana ground decal projected flat onto the 2:1
+/// isometric ground plane (`half_h = half_w / 2`), with optional 90-deg rotation/mirroring!
+#[allow(clippy::too_many_arguments)]
+fn stamp_decal_iso_hi(
+    buf: &mut [u32],
+    bw: usize,
+    bh: usize,
+    decal: &crate::render::art_pack::DecalRgba,
+    cx: i32,
+    cy: i32,
+    half_w: i32,
+    alpha_mul: u32, // 0..256
+    rot_bits: u32,
+) {
+    let half_h = (half_w / 2).max(4);
+    let y0 = (cy - half_h).max(0);
+    let y1 = (cy + half_h).min(bh as i32 - 1);
+    let x0 = (cx - half_w).max(0);
+    let x1 = (cx + half_w).min(bw as i32 - 1);
+    if y0 > y1 || x0 > x1 {
+        return;
+    }
+    let inv_w = (decal.w as f32) / ((half_w * 2).max(1) as f32);
+    let inv_h = (decal.h as f32) / ((half_h * 2).max(1) as f32);
+    let max_u = (decal.w - 1) as i32;
+    let max_v = (decal.h - 1) as i32;
+    let rot = rot_bits & 3;
+    let flip = (rot_bits & 4) != 0;
+
+    for py in y0..=y1 {
+        let v_raw = (((py - (cy - half_h)) as f32) * inv_h) as i32;
+        let row = (py as usize) * bw;
+        for px in x0..=x1 {
+            let u_raw = (((px - (cx - half_w)) as f32) * inv_w) as i32;
+            let (mut su, sv) = match rot {
+                0 => (u_raw, v_raw),
+                1 => (max_u - v_raw, u_raw),
+                2 => (max_u - u_raw, max_v - v_raw),
+                _ => (v_raw, max_v - u_raw),
+            };
+            if flip {
+                su = max_u - su;
+            }
+            let si = ((sv.clamp(0, max_v) as usize) * decal.w + (su.clamp(0, max_u) as usize)) * 4;
+            let sa = ((decal.rgba[si + 3] as u32) * alpha_mul) >> 8;
+            if sa < 6 {
+                continue;
+            }
+            let di = row + (px as usize);
+            let dst = buf[di];
+            let dr = (dst >> 16) & 0xFF;
+            let dg = (dst >> 8) & 0xFF;
+            let db = dst & 0xFF;
+            let sr = decal.rgba[si] as u32;
+            let sg = decal.rgba[si + 1] as u32;
+            let sb = decal.rgba[si + 2] as u32;
+            let inv = 255 - sa;
+            let rr = (dr * inv + sr * sa) >> 8;
+            let gg = (dg * inv + sg * sa) >> 8;
+            let bb = (db * inv + sb * sa) >> 8;
+            buf[di] = (rr << 16) | (gg << 8) | bb;
         }
     }
 }
@@ -453,14 +560,118 @@ pub fn stamp_world_doodads(
     hi_h: usize,
     iso_ox: i32,
     iso_oy: i32,
+    map_id: i32,
     tiles: &[u8; MAP_TILES],
-    elevs: &[u8; MAP_TILES],
+    _elevs: &[u8; MAP_TILES],
     elev_smooth: &[f32],
     urban_smooth: &[f32],
     road_splines: &[RoadSpline],
     urban_features: &[UrbanFeature],
 ) {
     let mut items: Vec<(i32, Doodad)> = Vec::with_capacity(1800);
+
+    // ---- -1. Stamp Flat 2:1 Isometric Studio Battlefield Ground Decals FIRST (underneath vertical props!) ----
+    // Decals: 0=crater, 1=oil_slick, 2=rubble_patch, 3=scrap_plates, 4=blast_scorch, 5=storm_grate
+    let decals = &crate::render::art_pack::art_pack().decals;
+    if decals.len() >= 6 {
+        for ty in 2..(MAP_H - 2) {
+            let row = ty * MAP_W;
+            for tx in 2..(MAP_W - 2) {
+                let idx = row + tx;
+                let tt = tiles[idx];
+                if matches!(tt, TERRAIN_WATER | TERRAIN_FORD | TERRAIN_BUILDING | TERRAIN_WALL) {
+                    continue;
+                }
+                let h = hash2u(tx as i32, ty as i32, 31337);
+                let wx = (tx as f32) * 16.0 + 3.0 + ((h & 7) as f32) * 1.4;
+                let wy = (ty as f32) * 16.0 + 3.0 + (((h >> 3) & 7) as f32) * 1.4;
+
+                // 1. Building wall-base rubble/grate skirts (breaks crisp ground-to-wall contact seams!)
+                let adj_bldg = tiles[idx - 1] == TERRAIN_BUILDING
+                    || tiles[idx + 1] == TERRAIN_BUILDING
+                    || tiles[idx - MAP_W] == TERRAIN_BUILDING
+                    || tiles[idx + MAP_W] == TERRAIN_BUILDING;
+                if adj_bldg && tt != TERRAIN_ROAD && (h % 5) == 0 {
+                    let ez = sample_elev(elev_smooth, wx, wy);
+                    let (hx, hy) = world_to_hi(wx, wy, ez, iso_ox, iso_oy);
+                    let (did, hw, am) = match (h >> 6) % 3 {
+                        0 => (2usize, 26 + ((h >> 9) % 10) as i32, 200u32), // rubble skirt
+                        1 => (1usize, 24 + ((h >> 9) % 10) as i32, 185u32), // dark oil stain
+                        _ => (5usize, 18 + ((h >> 9) % 6) as i32, 215u32),  // storm drain grate
+                    };
+                    stamp_decal_iso_hi(buf_hi, hi_w, hi_h, &decals[did], hx, hy, hw, am, h >> 12);
+                    continue;
+                }
+
+                // 1b. Rocky Crags scree & broken-stone rubble skirt connecting tight 2–5 rock outcrops!
+                if matches!(tt, TERRAIN_OPEN | TERRAIN_DENSE_COVER | TERRAIN_LIGHT_COVER)
+                    && map_district_theme(map_id, tx, ty) == DistrictTheme::RockyCrags
+                {
+                    let mut near_rock = tt == TERRAIN_DENSE_COVER;
+                    if !near_rock {
+                        'rk: for dy in -2isize..=2 {
+                            let nr = ((ty as isize + dy) as usize) * MAP_W;
+                            for dx in -2isize..=2 {
+                                if tiles[nr + ((tx as isize + dx) as usize)] == TERRAIN_DENSE_COVER {
+                                    near_rock = true;
+                                    break 'rk;
+                                }
+                            }
+                        }
+                    }
+                    if near_rock && (h % 3) != 0 {
+                        let ez = sample_elev(elev_smooth, wx, wy);
+                        let (hx, hy) = world_to_hi(wx, wy, ez, iso_ox, iso_oy);
+                        let hw = 30 + ((h >> 8) % 16) as i32;
+                        let am = 175 + ((h >> 12) % 45) as u32;
+                        stamp_decal_iso_hi(buf_hi, hi_w, hi_h, &decals[2], hx, hy, hw, am, h >> 15);
+                    }
+                }
+
+                // 2. Open wasteland storytelling decals (sparse craters/scorches on plowed fields, full scrap decals on raw wasteland!)
+                if tt == TERRAIN_HYDRO_FARM && (h % 97) == 0 {
+                    let ez = sample_elev(elev_smooth, wx, wy);
+                    let (hx, hy) = world_to_hi(wx, wy, ez, iso_ox, iso_oy);
+                    let (did, hw, am) = if ((h >> 6) & 1) == 0 {
+                        (0usize, 26 + ((h >> 9) % 12) as i32, 185u32) // artillery shell crater in field
+                    } else {
+                        (4usize, 26 + ((h >> 9) % 10) as i32, 165u32) // blast scorch mark in field
+                    };
+                    stamp_decal_iso_hi(buf_hi, hi_w, hi_h, &decals[did], hx, hy, hw, am, h >> 12);
+                } else if tt == TERRAIN_OPEN && (h % 53) == 0 {
+                    let ez = sample_elev(elev_smooth, wx, wy);
+                    let (hx, hy) = world_to_hi(wx, wy, ez, iso_ox, iso_oy);
+                    let (did, hw, am) = match (h >> 6) % 5 {
+                        0 => (0usize, 32 + ((h >> 9) % 16) as i32, 210u32), // artillery crater
+                        1 => (4usize, 30 + ((h >> 9) % 14) as i32, 195u32), // blast scorch mark
+                        2 => (2usize, 28 + ((h >> 9) % 12) as i32, 205u32), // masonry rubble patch
+                        3 => (3usize, 26 + ((h >> 9) % 12) as i32, 200u32), // scattered rusted scrap plates
+                        _ => (1usize, 28 + ((h >> 9) % 14) as i32, 175u32), // dark chemical oil slick
+                    };
+                    stamp_decal_iso_hi(buf_hi, hi_w, hi_h, &decals[did], hx, hy, hw, am, h >> 12);
+                } else if matches!(tt, TERRAIN_INDUSTRIAL | TERRAIN_TARMAC | TERRAIN_PLAZA) && (h % 41) == 0 {
+                    let ez = sample_elev(elev_smooth, wx, wy);
+                    let (hx, hy) = world_to_hi(wx, wy, ez, iso_ox, iso_oy);
+                    let (did, hw, am) = match (h >> 6) % 3 {
+                        0 => (1usize, 26 + ((h >> 9) % 14) as i32, 195u32), // industrial oil slick
+                        1 => (5usize, 18 + ((h >> 9) % 6) as i32, 210u32),  // recessed storm grate
+                        _ => (3usize, 24 + ((h >> 9) % 10) as i32, 190u32), // scrap metal sheets
+                    };
+                    stamp_decal_iso_hi(buf_hi, hi_w, hi_h, &decals[did], hx, hy, hw, am, h >> 12);
+                } else if matches!(tt, TERRAIN_DENSE_COVER | TERRAIN_LIGHT_COVER) && (h % 19) == 0 {
+                    // Oil stains, rusted plates & rubble pads grounding scrapyard & light-cover clusters!
+                    let ez = sample_elev(elev_smooth, wx, wy);
+                    let (hx, hy) = world_to_hi(wx, wy, ez, iso_ox, iso_oy);
+                    let (did, hw, am) = match (h >> 6) % 3 {
+                        0 => (3usize, 28 + ((h >> 9) % 12) as i32, 200u32),
+                        1 => (1usize, 26 + ((h >> 9) % 12) as i32, 185u32),
+                        _ => (2usize, 26 + ((h >> 9) % 10) as i32, 195u32),
+                    };
+                    stamp_decal_iso_hi(buf_hi, hi_w, hi_h, &decals[did], hx, hy, hw, am, h >> 12);
+                }
+            }
+        }
+    }
 
     // ---- 0. Handcrafted Urban Fighting Area Micro-Props (Car Parks, Main Squares, Junk Yards, Pocket Parks!) ----
     for (fi, feat) in urban_features.iter().enumerate() {
@@ -515,10 +726,10 @@ pub fn stamp_world_doodads(
                     if rv < 10.0 || rv > v_len - 10.0 || (rv - mid_v).abs() < 18.0 { continue; }
                     let mut u = 17.0f32;
                     let mut bay = 0u32;
-                    while u < u_len - 14.0 {
+                    while u < u_len - 18.0 {
                         let h = hash2u((fi * 31 + ri * 7) as i32, bay as i32, 607);
-                        // Realistic ~58% occupancy so players see crisp painted empty stalls + parked rows!
-                        if (h % 100) < 58 {
+                        // Sparser abandoned wrecks (24%) so painted lots stay uncluttered with crisp 3D burned sedans!
+                        if (h % 100) < 24 {
                             let (wx, wy) = if feat.along_x { (fx0 + u, fy0 + rv) } else { (fx0 + rv, fy0 + u) };
                             let tx = ((wx / 16.0) as i32).clamp(1, MAP_W as i32 - 2) as usize;
                             let ty = ((wy / 16.0) as i32).clamp(1, MAP_H as i32 - 2) as usize;
@@ -528,14 +739,11 @@ pub fn stamp_world_doodads(
                                 items.push((hy, Doodad::Car { cx: hx, cy: hy, along_u: !feat.along_x, var: h >> 3 }));
                             }
                         }
-                        u += 18.0;
+                        u += 32.0;
                         bay += 1;
                     }
                 }
-                // Entrance Security Ticket Kiosk + Corner Floodlights
-                let (kx, ky) = (fx0 + 12.0, fy0 + fh_px * 0.5);
-                let (khx, khy) = world_to_hi(kx, ky, sample_elev(elev_smooth, kx, ky), iso_ox, iso_oy);
-                items.push((khy, Doodad::Kiosk { cx: khx, cy: khy }));
+                // Corner Floodlights only (ZERO fake military pillbox kiosk inside painted parking lanes!)
                 for (ox, oy) in [(10.0, 10.0), (fw_px - 10.0, fh_px - 10.0)] {
                     let wx = fx0 + ox;
                     let wy = fy0 + oy;
@@ -544,38 +752,8 @@ pub fn stamp_world_doodads(
                 }
             }
             FeatureKind::JunkYard => {
-                // Tight CQB Salvage Labyrinth: Double-Stacked Containers, Scrap Heaps & Crushed Hulks!
-                let mut py = fy0 + 24.0;
-                let mut row_i = 0u32;
-                while py < fy0 + fh_px - 20.0 {
-                    let mut px = fx0 + 24.0;
-                    let mut col_i = 0u32;
-                    while px < fx0 + fw_px - 20.0 {
-                        // Keep central haul-lane clear for CQB maneuver
-                        if (px - fcx).abs() < 16.0 || (py - fcy).abs() < 16.0 {
-                            px += 26.0;
-                            col_i += 1;
-                            continue;
-                        }
-                        let tx = ((px / 16.0) as i32).clamp(1, MAP_W as i32 - 2) as usize;
-                        let ty = ((py / 16.0) as i32).clamp(1, MAP_H as i32 - 2) as usize;
-                        if !matches!(tiles[ty * MAP_W + tx], TERRAIN_BUILDING | TERRAIN_ROAD | TERRAIN_WATER | TERRAIN_WALL) {
-                            let h = hash2u((fi * 19 + row_i as usize) as i32, col_i as i32, 733);
-                            let ez = sample_elev(elev_smooth, px, py);
-                            let (hx, hy) = world_to_hi(px, py, ez, iso_ox, iso_oy);
-                            match h % 5 {
-                                0 => items.push((hy, Doodad::StackedContainer { cx: hx, cy: hy, along_u: feat.along_x, var: h >> 3 })),
-                                1 | 2 => items.push((hy, Doodad::ScrapPile { cx: hx, cy: hy, seed: h })),
-                                3 => items.push((hy, Doodad::Container { cx: hx, cy: hy, along_u: (h & 8) != 0, var: h >> 4 })),
-                                _ => items.push((hy, Doodad::Barrier { cx: hx, cy: hy, along_u: feat.along_x })),
-                            }
-                        }
-                        px += 26.0;
-                        col_i += 1;
-                    }
-                    py += 24.0;
-                    row_i += 1;
-                }
+                // Real gameplay-colliding containers, gantry cranes & barrels are placed by `planned_container_depot`!
+                // Do NOT bake uncollidable ghost containers over the depot floor.
             }
             FeatureKind::PocketPark => {
                 // Mossy boulders & subtle corner park lamps along the memorial walkway
@@ -595,7 +773,6 @@ pub fn stamp_world_doodads(
         let mut s_acc = 0.0f32;
         let mut next_lamp = 32.0f32;
         let mut side_flip = (sp_i & 1) == 0;
-        let mut next_clutter = 46.0f32;
 
         for win in sp.pts.windows(2) {
             let (x0, y0) = win[0];
@@ -606,7 +783,6 @@ pub fn stamp_world_doodads(
             if len < 0.5 { continue; }
             let nx = -dy / len;
             let ny = dx / len;
-            let along_u = dx.abs() >= dy.abs();
 
             // 1. Sodium-Amber Streetlamps on alternating curbs in urban/plaza/bridge zones!
             while s_acc + len >= next_lamp {
@@ -631,37 +807,11 @@ pub fn stamp_world_doodads(
                 side_flip = !side_flip;
                 next_lamp += 64.0;
             }
-
-            // 2. Concrete Jersey Barriers, Sandbags & Parked Cyberpunk Cars tucked off-curb!
-            while s_acc + len >= next_clutter {
-                let frac = ((next_clutter - s_acc) / len).clamp(0.0, 1.0);
-                let mx = x0 + dx * frac;
-                let my = y0 + dy * frac;
-                let h = hash2u(mx as i32, my as i32, 811 + sp_i as u32);
-                let sgn = if (h & 1) == 0 { 1.0 } else { -1.0 };
-                let off = sp.half_w_px + 7.5;
-                let wx = mx + nx * sgn * off;
-                let wy = my + ny * sgn * off;
-                let tx = ((wx / 16.0) as i32).clamp(2, MAP_W as i32 - 3) as usize;
-                let ty = ((wy / 16.0) as i32).clamp(2, MAP_H as i32 - 3) as usize;
-                let tt = tiles[ty * MAP_W + tx];
-                if matches!(tt, TERRAIN_PLAZA | TERRAIN_INDUSTRIAL | TERRAIN_TARMAC) {
-                    let ez = sample_elev(elev_smooth, wx, wy);
-                    let (hx, hy) = world_to_hi(wx, wy, ez, iso_ox, iso_oy);
-                    match (h >> 2) % 5 {
-                        0 | 1 => items.push((hy, Doodad::Barrier { cx: hx, cy: hy, along_u })),
-                        2 => items.push((hy, Doodad::Car { cx: hx, cy: hy, along_u, var: h >> 6 })),
-                        3 => items.push((hy, Doodad::Sandbags { cx: hx, cy: hy, along_u })),
-                        _ => {}
-                    }
-                }
-                next_clutter += 82.0 + ((h >> 8) % 44) as f32;
-            }
             s_acc += len;
         }
     }
 
-    // ---- B. Industrial Shipping Containers, Hillside Boulders, Ford Stones & Riverbank Reeds! ----
+    // ---- B. Subtle Organic Ford Stones & Very Sparse Varied Shoreline Boulders (ZERO repetitive bank dashes!) ----
     for ty in 2..(MAP_H - 2) {
         for tx in 2..(MAP_W - 2) {
             let idx = ty * MAP_W + tx;
@@ -670,28 +820,7 @@ pub fn stamp_world_doodads(
             let wx = (tx as f32) * 16.0 + 4.0 + ((h & 7) as f32);
             let wy = (ty as f32) * 16.0 + 4.0 + (((h >> 3) & 7) as f32);
 
-            if tt == TERRAIN_INDUSTRIAL && (h % 29) == 0 {
-                // Check 3x3 neighborhood has no building/road/water so shipping container sits neatly in yard!
-                let mut clear = true;
-                'chk: for oy in -1..=1isize {
-                    for ox in -1..=1isize {
-                        let nt = tiles[((ty as isize + oy) as usize) * MAP_W + ((tx as isize + ox) as usize)];
-                        if matches!(nt, TERRAIN_BUILDING | TERRAIN_ROAD | TERRAIN_WATER | TERRAIN_FORD | TERRAIN_WALL) {
-                            clear = false; break 'chk;
-                        }
-                    }
-                }
-                if clear {
-                    let ez = sample_elev(elev_smooth, wx, wy);
-                    let (hx, hy) = world_to_hi(wx, wy, ez, iso_ox, iso_oy);
-                    if ((h >> 8) & 3) == 0 {
-                        items.push((hy, Doodad::Car { cx: hx, cy: hy, along_u: (h & 16) != 0, var: 0 }));
-                    } else {
-                        items.push((hy, Doodad::Container { cx: hx, cy: hy, along_u: (h & 16) != 0, var: h >> 6 }));
-                    }
-                }
-            } else if matches!(tt, TERRAIN_OPEN | TERRAIN_LIGHT_COVER | TERRAIN_HYDRO_FARM) {
-                // Check if bordering a deep river or rocky River Ford!
+            if matches!(tt, TERRAIN_OPEN | TERRAIN_HYDRO_FARM) {
                 let mut near_water = false;
                 let mut near_ford = false;
                 for (ox, oy) in [(-1isize, 0), (1, 0), (0, -1), (0, 1)] {
@@ -699,53 +828,86 @@ pub fn stamp_world_doodads(
                     if nt == TERRAIN_WATER { near_water = true; }
                     if nt == TERRAIN_FORD { near_ford = true; }
                 }
-                if near_ford && (h % 3) == 0 {
-                    // Wet mossy river boulders framing the shallow cobblestone River Ford!
+                if near_ford && (h % 5) == 0 {
                     let ez = sample_elev(elev_smooth, wx, wy);
                     let (hx, hy) = world_to_hi(wx, wy, ez, iso_ox, iso_oy);
-                    items.push((hy, Doodad::Boulder { cx: hx, cy: hy, rad: 4 + (h % 4) as i32, seed: h, wet: true }));
-                } else if near_water && (h % 4) == 0 && urban_smooth[idx] < 0.25 {
-                    // Riverbank reeds, cattails & wet shoreline stones along countryside rivers!
+                    items.push((hy, Doodad::Boulder { cx: hx, cy: hy, rad: 3 + (h % 3) as i32, seed: h, wet: true }));
+                } else if near_water && (h % 19) == 0 && urban_smooth[idx] < 0.20 {
+                    // Sparse, varied natural shoreline stones (ZERO mechanical repeating curb dashes!)
                     let ez = sample_elev(elev_smooth, wx, wy);
                     let (hx, hy) = world_to_hi(wx, wy, ez, iso_ox, iso_oy);
-                    if (h & 1) == 0 {
-                        items.push((hy, Doodad::Reeds { cx: hx, cy: hy, seed: h }));
-                    } else {
-                        items.push((hy, Doodad::Boulder { cx: hx, cy: hy, rad: 3 + (h % 4) as i32, seed: h, wet: true }));
+                    items.push((hy, Doodad::Boulder { cx: hx, cy: hy, rad: 2 + (h % 3) as i32, seed: h, wet: true }));
+                } else if map_district_theme(map_id, tx, ty) == DistrictTheme::RockyCrags && (h % 4) == 0 {
+                    // Scattered small angular scree stones & loose rubble between 2–5 clustered rocks!
+                    let mut near_rock = false;
+                    'rk2: for dy in -2isize..=2 {
+                        let nr = ((ty as isize + dy) as usize) * MAP_W;
+                        for dx in -2isize..=2 {
+                            if tiles[nr + ((tx as isize + dx) as usize)] == TERRAIN_DENSE_COVER {
+                                near_rock = true;
+                                break 'rk2;
+                            }
+                        }
                     }
-                } else if elevs[idx] == 2 && (h % 37) == 0 {
-                    // Fractured mossy granite rock outcrops on elevated ridges!
-                    let ez = sample_elev(elev_smooth, wx, wy);
-                    let (hx, hy) = world_to_hi(wx, wy, ez, iso_ox, iso_oy);
-                    items.push((hy, Doodad::Boulder { cx: hx, cy: hy, rad: 5 + (h % 4) as i32, seed: h, wet: false }));
-                } else if tt == TERRAIN_LIGHT_COVER && (h % 19) == 0 {
-                    let ez = sample_elev(elev_smooth, wx, wy);
-                    let (hx, hy) = world_to_hi(wx, wy, ez, iso_ox, iso_oy);
-                    items.push((hy, Doodad::Boulder { cx: hx, cy: hy, rad: 3 + (h % 3) as i32, seed: h, wet: false }));
+                    if near_rock {
+                        let ez = sample_elev(elev_smooth, wx, wy);
+                        let (hx, hy) = world_to_hi(wx, wy, ez, iso_ox, iso_oy);
+                        items.push((hy, Doodad::Boulder { cx: hx, cy: hy, rad: 2 + ((h >> 6) % 3) as i32, seed: h, wet: false }));
+                    }
                 }
             }
         }
     }
 
-    // Isometric painter's sort back-to-front by screen Y before stamping!
-    items.sort_unstable_by_key(|it| it.0);
+    // Isometric painter's sort back-to-front by screen Y (with deterministic X tie-breaker!) before stamping!
+    // 100% unified studio pre-rendered 3D ArtPack props (ZERO legacy pixel-art boxes!)
+    let pack = crate::render::art_pack::art_pack();
+    items.sort_by_key(|it| (it.0, it.1.sort_x()));
     for (_, d) in items {
         match d {
             Doodad::Lamp { cx, cy, arm_dx, cyan } => draw_streetlamp_hi(buf_hi, hi_w, hi_h, cx, cy, arm_dx, cyan),
-            Doodad::Barrier { cx, cy, along_u } => draw_jersey_barrier_hi(buf_hi, hi_w, hi_h, cx, cy, along_u),
-            Doodad::Car { cx, cy, along_u, var } => draw_parked_car_hi(buf_hi, hi_w, hi_h, cx, cy, along_u, var),
-            Doodad::Container { cx, cy, along_u, var } => draw_container_hi(buf_hi, hi_w, hi_h, cx, cy, along_u, var),
-            Doodad::StackedContainer { cx, cy, along_u, var } => draw_stacked_container_hi(buf_hi, hi_w, hi_h, cx, cy, along_u, var),
-            Doodad::Sandbags { cx, cy, along_u } => draw_sandbags_hi(buf_hi, hi_w, hi_h, cx, cy, along_u),
-            Doodad::Boulder { cx, cy, rad, seed, wet } => draw_boulder_hi(buf_hi, hi_w, hi_h, cx, cy, rad, seed, wet),
-            Doodad::Reeds { cx, cy, seed } => draw_reeds_hi(buf_hi, hi_w, hi_h, cx, cy, seed),
-            Doodad::Monument { cx, cy } => draw_monument_hi(buf_hi, hi_w, hi_h, cx, cy),
-            Doodad::ScrapPile { cx, cy, seed } => draw_scrap_pile_hi(buf_hi, hi_w, hi_h, cx, cy, seed),
-            Doodad::Kiosk { cx, cy } => draw_kiosk_hi(buf_hi, hi_w, hi_h, cx, cy),
+            Doodad::Barrier { cx, cy, along_u } => {
+                let p = if along_u { &pack.light_covers[7] } else { &pack.light_covers[9] };
+                stamp_iso_prop_hi(buf_hi, hi_w, hi_h, p, cx, cy, 0.72);
+            }
+            Doodad::Car { cx, cy, .. } => {
+                stamp_iso_prop_hi(buf_hi, hi_w, hi_h, &pack.light_covers[10], cx, cy, 0.72);
+            }
+            Doodad::Container { cx, cy, var, .. } => {
+                let p = if (var & 1) == 0 { &pack.covers[8] } else { &pack.covers[7] };
+                stamp_iso_prop_hi(buf_hi, hi_w, hi_h, p, cx, cy, 0.80);
+            }
+            Doodad::StackedContainer { cx, cy, var, .. } => {
+                let p = if (var & 1) == 0 { &pack.covers[6] } else { &pack.covers[7] };
+                stamp_iso_prop_hi(buf_hi, hi_w, hi_h, p, cx, cy, 0.84);
+            }
+            Doodad::Sandbags { cx, cy, .. } => {
+                stamp_iso_prop_hi(buf_hi, hi_w, hi_h, &pack.light_covers[4], cx, cy, 0.74);
+            }
+            Doodad::Boulder { cx, cy, rad, seed, wet } => {
+                let sc = if wet { 0.26 + ((seed % 5) as f32) * 0.03 } else { 0.42 + (rad as f32) * 0.04 };
+                let pool = [5usize, 83, 85, 92];
+                let slot = pool[(seed as usize) % pool.len()].min(pack.covers.len().saturating_sub(1));
+                stamp_iso_prop_hi(buf_hi, hi_w, hi_h, &pack.covers[slot], cx, cy, sc);
+            }
+            Doodad::Reeds { cx, cy, .. } => {
+                stamp_iso_prop_hi(buf_hi, hi_w, hi_h, &pack.light_covers[1], cx, cy, 0.56);
+            }
+            Doodad::Monument { cx, cy } => {
+                stamp_iso_prop_hi(buf_hi, hi_w, hi_h, &pack.covers[17], cx, cy, 0.96);
+            }
+            Doodad::ScrapPile { cx, cy, seed } => {
+                let p = if (seed & 1) == 0 { &pack.light_covers[8] } else { &pack.light_covers[1] };
+                stamp_iso_prop_hi(buf_hi, hi_w, hi_h, p, cx, cy, 0.74);
+            }
+            Doodad::Kiosk { cx, cy } => {
+                stamp_iso_prop_hi(buf_hi, hi_w, hi_h, &pack.light_covers[5], cx, cy, 0.74);
+            }
         }
     }
 }
 
+#[allow(dead_code)]
 enum Doodad {
     Lamp { cx: i32, cy: i32, arm_dx: i32, cyan: bool },
     Barrier { cx: i32, cy: i32, along_u: bool },
@@ -758,4 +920,23 @@ enum Doodad {
     Monument { cx: i32, cy: i32 },
     ScrapPile { cx: i32, cy: i32, seed: u32 },
     Kiosk { cx: i32, cy: i32 },
+}
+
+impl Doodad {
+    #[inline(always)]
+    fn sort_x(&self) -> i32 {
+        match *self {
+            Self::Lamp { cx, .. }
+            | Self::Barrier { cx, .. }
+            | Self::Car { cx, .. }
+            | Self::Container { cx, .. }
+            | Self::StackedContainer { cx, .. }
+            | Self::Sandbags { cx, .. }
+            | Self::Boulder { cx, .. }
+            | Self::Reeds { cx, .. }
+            | Self::Monument { cx, .. }
+            | Self::ScrapPile { cx, .. }
+            | Self::Kiosk { cx, .. } => cx,
+        }
+    }
 }

@@ -188,7 +188,7 @@
           <div class="boot-steps" aria-live="polite">
             <div class="boot-step active" id="step-fetch">
               <span class="boot-step-tag">[01]</span>
-              <span>LOADING TACTICAL COMMAND SYSTEM</span>
+              <span>LOADING ENGINE &amp; 137 3D UNIT MODELS</span>
               <span class="boot-step-state" id="step-fetch-st">ACTIVE</span>
             </div>
             <div class="boot-step" id="step-init">
@@ -318,6 +318,7 @@
   <script type="module">
     import init, {
       launch_neon_order,
+      web_load_unit_pack_3d,
       web_toggle_mute,
       web_toggle_music,
       web_toggle_video,
@@ -577,42 +578,62 @@
     ro.observe(stage);
     window.addEventListener('resize', notifyStageResize);
 
-    // ---- Streaming WASM Fetch with Genuine Byte-Level Progress ----
-    async function fetchWasmWithProgress(url) {
-      const resp = await fetch(url);
-      if (!resp.ok) {
-        throw new Error(`HTTP ${resp.status} while fetching ${url}`);
+    // ---- Parallel Streaming Fetch (WASM + 137-Unit 3D Sprite Pack) with Byte-Level Progress ----
+    async function fetchPairWithProgress(urlA, urlB) {
+      const [respA, respB] = await Promise.all([fetch(urlA), fetch(urlB)]);
+      if (!respA.ok) {
+        throw new Error(`HTTP ${respA.status} while fetching ${urlA}`);
       }
-      const total = Number(resp.headers.get('Content-Length') || 0);
-      if (!resp.body || !total) {
-        setProgress(55, 'DOWNLOADING COMMAND DATA...');
-        const buf = await resp.arrayBuffer();
-        setProgress(78, `KERNEL RECEIVED (${(buf.byteLength / 1048576).toFixed(2)} MB)`);
-        return new Uint8Array(buf);
-      }
+      const totalA = Number(respA.headers.get('Content-Length') || 0);
+      const totalB = respB.ok ? Number(respB.headers.get('Content-Length') || 0) : 0;
+      const totalAll = totalA + totalB;
+      let recvA = 0;
+      let recvB = 0;
 
-      const reader = resp.body.getReader();
-      const chunks = [];
-      let received = 0;
+      const updateBar = () => {
+        const recv = recvA + recvB;
+        if (totalAll > 0) {
+          const ratio = Math.min(1, recv / totalAll);
+          const mbNow = (recv / 1048576).toFixed(2);
+          const mbTot = (totalAll / 1048576).toFixed(2);
+          setProgress(6 + ratio * 72, `SYNCING ENGINE + 3D PACK // ${mbNow} / ${mbTot} MB`);
+        } else {
+          setProgress(48, `SYNCING ENGINE + 3D PACK // ${(recv / 1048576).toFixed(2)} MB`);
+        }
+      };
 
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        chunks.push(value);
-        received += value.byteLength;
-        const ratio = Math.min(1, received / total);
-        const mbNow = (received / 1048576).toFixed(2);
-        const mbTot = (total / 1048576).toFixed(2);
-        setProgress(8 + ratio * 68, `SYNCING COMMAND DATA // ${mbNow} / ${mbTot} MB`);
-      }
+      const readStream = async (resp, onBytes) => {
+        if (!resp.body) {
+          const buf = new Uint8Array(await resp.arrayBuffer());
+          onBytes(buf.byteLength);
+          return buf;
+        }
+        const reader = resp.body.getReader();
+        const chunks = [];
+        let got = 0;
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          chunks.push(value);
+          got += value.byteLength;
+          onBytes(got);
+        }
+        const out = new Uint8Array(got);
+        let offset = 0;
+        for (const chunk of chunks) {
+          out.set(chunk, offset);
+          offset += chunk.byteLength;
+        }
+        return out;
+      };
 
-      const out = new Uint8Array(received);
-      let offset = 0;
-      for (const chunk of chunks) {
-        out.set(chunk, offset);
-        offset += chunk.byteLength;
-      }
-      return out;
+      const [bytesA, bytesB] = await Promise.all([
+        readStream(respA, (n) => { recvA = n; updateBar(); }),
+        respB.ok
+          ? readStream(respB, (n) => { recvB = n; updateBar(); })
+          : Promise.resolve(null),
+      ]);
+      return [bytesA, bytesB];
     }
 
     async function boot() {
@@ -623,9 +644,11 @@
         }
 
         const wasmUrl = new URL('./wasm/neon_order_bg.wasm', import.meta.url).href;
-        const wasmBytes = await fetchWasmWithProgress(wasmUrl);
+        const packUrl = new URL('./wasm/unit_pack_3d.no3d', import.meta.url).href;
+        const [wasmBytes, packBytes] = await fetchPairWithProgress(wasmUrl, packUrl);
 
-        setStep('step-fetch', 'done', `${(wasmBytes.byteLength / 1048576).toFixed(2)} MB`);
+        const totalMb = ((wasmBytes.byteLength + (packBytes ? packBytes.byteLength : 0)) / 1048576).toFixed(1);
+        setStep('step-fetch', 'done', `${totalMb} MB`);
         setStep('step-init', 'active', 'COMPILING');
         setProgress(82, 'PREPARING COMMAND SYSTEMS...');
 
@@ -633,6 +656,12 @@
         await new Promise((r) => requestAnimationFrame(r));
 
         await init({ module_or_path: wasmBytes });
+        if (packBytes && packBytes.byteLength > 0) {
+          const ok3d = web_load_unit_pack_3d(packBytes);
+          console.log('[NEON ORDER] 3D unit_pack_3d.no3d installed:', ok3d, `(${(packBytes.byteLength / 1048576).toFixed(2)} MB)`);
+        } else {
+          console.warn('[NEON ORDER] unit_pack_3d.no3d unavailable; falling back to procedural sprites');
+        }
 
         setStep('step-init', 'done', 'READY');
         setStep('step-boot', 'active', 'MOUNTING');

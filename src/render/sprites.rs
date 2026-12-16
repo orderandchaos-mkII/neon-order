@@ -40,7 +40,7 @@ use crate::render::font::draw_text;
 use crate::render::iso_baker::{bake_iso_frame_pair, frame_to_argb, BakedFrame, ModelKind, OPAQUE_FLAG, SHADOW_FLAG};
 #[cfg(target_arch = "wasm32")]
 use crate::render::iso_baker::{bake_iso_frame_pair, BakedFrame, ModelKind, OPAQUE_FLAG, SHADOW_FLAG};
-use crate::render::landscape::{build_organic_tree_prop, build_unified_building_prop};
+use crate::render::landscape::build_unified_building_prop;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::render::png_io::write_argb_png;
 
@@ -114,12 +114,393 @@ pub struct UnitSheet {
     pub frame_h: usize,
     /// Display scale at camera zoom=1.0 (baked at 2x+ hi-res so close-up zooms stay razor-sharp!)
     pub render_scale: f32,
+    /// Sprite pixels per `1.0 * legs_H` for 3D-baked mech pelvis stomp/sway sync (0.0 for non-3D/legacy)
+    pub mech_pelvis_scale: f32,
     /// `[team][anim * facings + facing]`
     pub body: [Vec<Sprite>; 2],
     /// Optional independent 32-facing turret sheet `[team][facing]` (MCH & IFV)
     pub turret: Option<[Vec<Sprite>; 2]>,
+    /// Exact per-angle firing offsets in raw sprite pixels relative to `(anchor_x, anchor_y)`:
+    /// `[facing][0 = primary barrel, 1 = secondary/twin barrel]`.
+    pub muzzle_px: Vec<[(i32, i32); 2]>,
+    /// Pre-scaled O(1) runtime lookup in unzoomed world-iso pixels (`muzzle_px * render_scale`):
+    /// indexed directly by `dir_idx = 0..facings` (faster than a HashMap, ~0.3ns!).
+    pub muzzle_offsets: Vec<[(f32, f32); 2]>,
 }
 
+impl UnitSheet {
+    /// Set per-angle firing offsets in raw sprite pixels relative to `(anchor_x, anchor_y)`
+    /// and pre-multiply them into the O(1) runtime `muzzle_offsets` lookup table!
+    pub fn set_muzzle_px(&mut self, table: Vec<[(i32, i32); 2]>) {
+        let f_cnt = self.facings.max(1);
+        let sc = self.render_scale;
+        let mut px_out = Vec::with_capacity(f_cnt);
+        let mut iso_out = Vec::with_capacity(f_cnt);
+        for d in 0..f_cnt {
+            let pair = table.get(d).copied().unwrap_or([(0, -10), (0, -10)]);
+            px_out.push(pair);
+            iso_out.push([
+                (pair[0].0 as f32 * sc, pair[0].1 as f32 * sc),
+                (pair[1].0 as f32 * sc, pair[1].1 as f32 * sc),
+            ]);
+        }
+        self.muzzle_px = px_out;
+        self.muzzle_offsets = iso_out;
+    }
+
+    /// Returns the exact firing frame sprite for `dir` (`turret[0][dir]` if turreted, else
+    /// `body[0][(anim_frames - 1) * facings + dir]` — the unit's firing stance frame!).
+    #[inline]
+    pub fn firing_sprite_for_dir(&self, dir: usize) -> Option<&Sprite> {
+        let f_cnt = self.facings.max(1);
+        let d = dir % f_cnt;
+        if let Some(ref tur) = self.turret {
+            tur[0].get(d)
+        } else {
+            let row = self.anim_frames.saturating_sub(1);
+            self.body[0].get(row * f_cnt + d)
+        }
+    }
+
+    /// Solve a clean 3D `(fwd_w, rgt_w, z_w)` projection across ALL facings from manually-adjusted
+    /// cardinal angles (`0, fac/4, fac/2, 3*fac/4`) — great for propagating manual tweaks cleanly!
+    pub fn propagate_muzzle_px_from_cardinals(&self, barrel_idx: usize) -> Vec<(i32, i32)> {
+        let f_cnt = self.facings.max(1);
+        let sc = self.render_scale.max(0.01);
+        let b = barrel_idx & 1;
+        let mut pts = [(0.0f32, 0.0f32); 4];
+        for k in 0..4 {
+            let di = (k * f_cnt) / 4;
+            let p = self.muzzle_px.get(di).map(|v| v[b]).unwrap_or((0, -10));
+            pts[k] = (p.0 as f32 * sc, p.1 as f32 * sc);
+        }
+        let z_est = -0.25 * (pts[0].1 + pts[1].1 + pts[2].1 + pts[3].1);
+        let a = 0.5 * (pts[0].0 - pts[2].0); // fwd - rgt
+        let bb = 0.5 * (pts[3].0 - pts[1].0); // fwd + rgt
+        let fwd = 0.5 * (a + bb);
+        let rgt = 0.5 * (bb - a);
+        let mut out = Vec::with_capacity(f_cnt);
+        for d in 0..f_cnt {
+            let h = (d as f32) * (std::f32::consts::TAU / f_cnt as f32);
+            let wx = fwd * h.cos() - rgt * h.sin();
+            let wy = fwd * h.sin() + rgt * h.cos();
+            let px = ((wx - wy) / sc).round() as i32;
+            let py = ((0.5 * (wx + wy) - z_est) / sc).round() as i32;
+            out.push((px, py));
+        }
+        out
+    }
+
+    /// Automated solid-mesh (`alpha >= 235`) firing-frame barrel-tip detector!
+    /// Computes an accurate per-angle first pass for every facing `0..facings` (including
+    /// separated Left/Right barrels on twin-gun vehicles & dual-pod mechs like Gorgon & BMPT!).
+    pub fn compute_auto_muzzle_px(&self, unit_id: u8) -> Vec<[(i32, i32); 2]> {
+        let f_cnt = self.facings.max(1);
+        let sc = self.render_scale.max(0.01);
+        let has_turret = self.turret.is_some();
+        let is_dual = matches!(
+            unit_id,
+            6 | 7 | 10 | 11 | 21 | 27 | 42 | 43 | 51 | 58 | 80 | 81 | 82 | 87 | 98 | 116 | 131 | 132
+        );
+
+        let measure_dir_tip = |di: usize, side_filter: i8| -> Option<(f32, f32)> {
+            let sp = self.firing_sprite_for_dir(di)?;
+            let h = (di as f32) * (std::f32::consts::TAU / f_cnt as f32);
+            let fx = h.cos();
+            let fy = h.sin();
+            let ux0 = fx - fy;
+            let uy0 = 0.5 * (fx + fy);
+            let ul = ux0.hypot(uy0).max(1e-4);
+            let (ux, uy) = (ux0 / ul, uy0 / ul);
+            // Screen projection of unit's RIGHT-hand vector `(-sin h, cos h)`
+            let rx = -fy;
+            let ry = fx;
+            let vx0 = rx - ry;
+            let vy0 = 0.5 * (rx + ry);
+            let vl = vx0.hypot(vy0).max(1e-4);
+            let (vx, vy) = (vx0 / vl, vy0 / vl);
+
+            let mut solid_ymin = sp.h as i32;
+            let mut solid_ymax = 0i32;
+            if !has_turret {
+                for y in 0..sp.h {
+                    let row = &sp.pixels[y * sp.w..(y + 1) * sp.w];
+                    if row.iter().any(|&p| (p >> 24) >= 235) {
+                        solid_ymin = solid_ymin.min(y as i32);
+                        solid_ymax = solid_ymax.max(y as i32);
+                    }
+                }
+            }
+            let body_h = (solid_ymax - solid_ymin).max(1) as f32;
+            let y_lo = if !has_turret { solid_ymin + (body_h * 0.14) as i32 } else { 0 };
+            let y_hi = if !has_turret { solid_ymax - (body_h * 0.38) as i32 } else { sp.h as i32 - 1 };
+
+            let mut cands: Vec<(f32, f32, f32)> = Vec::new();
+            for y in y_lo.max(0)..=y_hi.min(sp.h as i32 - 1) {
+                let row = &sp.pixels[(y as usize) * sp.w..((y as usize) + 1) * sp.w];
+                let dy = (y - sp.anchor_y) as f32;
+                for (x, &p) in row.iter().enumerate() {
+                    if (p >> 24) < 235 {
+                        continue;
+                    }
+                    let dx = (x as i32 - sp.anchor_x) as f32;
+                    if side_filter != 0 {
+                        let s_dot = dx * vx + dy * vy;
+                        if (side_filter > 0 && s_dot < 2.0) || (side_filter < 0 && s_dot > -2.0) {
+                            continue;
+                        }
+                    }
+                    let proj = dx * ux + dy * uy;
+                    cands.push((proj, dx, dy));
+                }
+            }
+            if cands.len() < 4 {
+                return None;
+            }
+            cands.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+            let take_n = cands.len().min(8);
+            let mut sx = 0.0f32;
+            let mut sy = 0.0f32;
+            for k in 0..take_n {
+                sx += cands[k].1;
+                sy += cands[k].2;
+            }
+            Some((sx / take_n as f32, sy / take_n as f32))
+        };
+
+        // Step 1: Solve rock-steady 3D `(fwd, rgt, z)` from 4 cardinal facings (`0, fac/4, fac/2, 3*fac/4`)
+        let mut card = [(0.0f32, -10.0f32); 4];
+        for k in 0..4 {
+            let di = (k * f_cnt) / 4;
+            if let Some((px, py)) = measure_dir_tip(di, 0) {
+                card[k] = (px * sc, py * sc);
+            }
+        }
+        let z_est = -0.25 * (card[0].1 + card[1].1 + card[2].1 + card[3].1);
+        let a = 0.5 * (card[0].0 - card[2].0);
+        let bb = 0.5 * (card[3].0 - card[1].0);
+        let fwd_base = (0.5 * (a + bb)).clamp(2.0, 26.0);
+        let rgt_base = (0.5 * (bb - a)).clamp(-8.0, 8.0);
+
+        // For dual-barrel / dual-pod units (Gorgon, BMPT, Vanguard, etc.), measure exact lateral
+        // right/left separation on South-facing (`dir = fac/8`) where left/right pods split cleanly!
+        let (rgt_r, rgt_l, fwd_r, fwd_l, z_r, z_l) = if is_dual && has_turret && f_cnt >= 8 {
+            let di_s = (f_cnt / 8).max(1);
+            let tip_r = measure_dir_tip(di_s, 1);
+            let tip_l = measure_dir_tip(di_s, -1);
+            if let (Some((rx_px, ry_px)), Some((lx_px, ly_px))) = (tip_r, tip_l) {
+                // At South (`h = pi/4`): `iso_dx = -sqrt(2) * rgt`, `iso_dy = 0.7071 * fwd - z`!
+                let rr = ((-rx_px * sc) * 0.7071).clamp(1.2, 10.5);
+                let rl = ((-lx_px * sc) * 0.7071).clamp(-10.5, -1.2);
+                let zr = (0.7071 * fwd_base - ry_px * sc).clamp(4.0, 32.0);
+                let zl = (0.7071 * fwd_base - ly_px * sc).clamp(4.0, 32.0);
+                (rr, rl, fwd_base, fwd_base, 0.5 * (z_est + zr), 0.5 * (z_est + zl))
+            } else {
+                (3.0, -3.0, fwd_base, fwd_base, z_est, z_est)
+            }
+        } else {
+            (rgt_base, rgt_base, fwd_base, fwd_base, z_est, z_est)
+        };
+
+        let mut out = Vec::with_capacity(f_cnt);
+        for d in 0..f_cnt {
+            let h = (d as f32) * (std::f32::consts::TAU / f_cnt as f32);
+            let proj_3d = |f_v: f32, r_v: f32, z_v: f32| -> (f32, f32) {
+                let wx = f_v * h.cos() - r_v * h.sin();
+                let wy = f_v * h.sin() + r_v * h.cos();
+                ((wx - wy) / sc, (0.5 * (wx + wy) - z_v) / sc)
+            };
+            let (mut p1x, mut p1y) = proj_3d(fwd_r, rgt_r, z_r);
+            let (p2x, p2y) = proj_3d(fwd_l, rgt_l, z_l);
+
+            // For single-barrel turreted vehicles, snap gently to each angle's exact solid tip pixel
+            // (eliminates any subtle pitch/perspective drift on angled artillery or long barrels!).
+            if has_turret && !is_dual {
+                if let Some((mx, my)) = measure_dir_tip(d, 0) {
+                    if (mx - p1x).hypot(my - p1y) <= 10.0 {
+                        p1x = p1x * 0.25 + mx * 0.75;
+                        p1y = p1y * 0.25 + my * 0.75;
+                    }
+                }
+            }
+
+            let b1 = (p1x.round() as i32, p1y.round() as i32);
+            let b2 = if is_dual {
+                (p2x.round() as i32, p2y.round() as i32)
+            } else {
+                b1
+            };
+            out.push([b1, b2]);
+        }
+        out
+    }
+
+    /// Populate this sheet's O(1) muzzle table from a saved override map if present (and matching
+    /// facing count), otherwise auto-compute from solid 3D pixels!
+    pub fn apply_muzzle_offsets(&mut self, unit_id: u8, saved: Option<&Vec<[(i32, i32); 2]>>) {
+        if let Some(tbl) = saved {
+            if tbl.len() == self.facings {
+                self.set_muzzle_px(tbl.clone());
+                return;
+            }
+        }
+        let auto = self.compute_auto_muzzle_px(unit_id);
+        self.set_muzzle_px(auto);
+    }
+}
+
+/// Embedded calibrated per-angle muzzle offset table (used by WASM & as fallback on Desktop!).
+const EMBEDDED_MUZZLE_OFFSETS_JSON: &str = include_str!("../../assets/muzzle_offsets.json");
+
+fn parse_pair_array(src: &str) -> Vec<(i32, i32)> {
+    let mut out = Vec::new();
+    let bytes = src.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'[' {
+            if let Some(rel_end) = src[i + 1..].find(']') {
+                let inner = &src[i + 1..i + 1 + rel_end];
+                if let Some(comma) = inner.find(',') {
+                    let a = inner[..comma].trim().parse::<i32>();
+                    let b = inner[comma + 1..].trim().parse::<i32>();
+                    if let (Ok(x), Ok(y)) = (a, b) {
+                        out.push((x, y));
+                    }
+                }
+                i += rel_end + 2;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Parse `assets/muzzle_offsets.json` into `unit_id -> Vec<[(dx1, dy1), (dx2, dy2)]>` (zero external crates!).
+pub fn parse_muzzle_offsets_json(text: &str) -> HashMap<usize, Vec<[(i32, i32); 2]>> {
+    let mut map = HashMap::new();
+    let Some(u_pos) = text.find("\"units\"") else {
+        return map;
+    };
+    let rest = &text[u_pos..];
+    let Some(brace_start) = rest.find('{') else {
+        return map;
+    };
+    let body = &rest[brace_start + 1..];
+    let bytes = body.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'"' {
+            let k0 = i + 1;
+            let Some(k_rel) = body[k0..].find('"') else { break; };
+            let key = &body[k0..k0 + k_rel];
+            i = k0 + k_rel + 1;
+            let Ok(uid) = key.parse::<usize>() else { continue; };
+            let Some(obj_rel) = body[i..].find('{') else { break; };
+            let obj_start = i + obj_rel + 1;
+            let Some(obj_end_rel) = body[obj_start..].find('}') else { break; };
+            let obj = &body[obj_start..obj_start + obj_end_rel];
+            i = obj_start + obj_end_rel + 1;
+
+            let extract_arr = |field: &str| -> Vec<(i32, i32)> {
+                let pat = format!("\"{field}\"");
+                let Some(p) = obj.find(&pat) else { return Vec::new(); };
+                let after = &obj[p + pat.len()..];
+                let Some(a0) = after.find('[') else { return Vec::new(); };
+                // Find matching outer `]` (depth 0)
+                let mut depth = 0i32;
+                let mut end_idx = after.len();
+                for (ci, ch) in after[a0..].char_indices() {
+                    if ch == '[' { depth += 1; }
+                    else if ch == ']' {
+                        depth -= 1;
+                        if depth == 0 {
+                            end_idx = a0 + ci;
+                            break;
+                        }
+                    }
+                }
+                parse_pair_array(&after[a0 + 1..end_idx])
+            };
+
+            let b1 = extract_arr("b1");
+            if b1.is_empty() {
+                continue;
+            }
+            let b2 = extract_arr("b2");
+            let mut pairs = Vec::with_capacity(b1.len());
+            for k in 0..b1.len() {
+                pairs.push([b1[k], b2.get(k).copied().unwrap_or(b1[k])]);
+            }
+            map.insert(uid, pairs);
+        } else {
+            i += 1;
+        }
+    }
+    map
+}
+
+/// Load calibrated per-angle muzzle offsets (disk `assets/muzzle_offsets.json` on Native, embedded on WASM!).
+pub fn load_muzzle_offsets_table() -> HashMap<usize, Vec<[(i32, i32); 2]>> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let candidates = [
+            PathBuf::from("assets/muzzle_offsets.json"),
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets/muzzle_offsets.json"),
+        ];
+        for p in candidates {
+            if let Ok(txt) = fs::read_to_string(&p) {
+                let parsed = parse_muzzle_offsets_json(&txt);
+                if !parsed.is_empty() {
+                    return parsed;
+                }
+            }
+        }
+    }
+    parse_muzzle_offsets_json(EMBEDDED_MUZZLE_OFFSETS_JSON)
+}
+
+/// Save per-angle muzzle offset table cleanly to `assets/muzzle_offsets.json`!
+#[cfg(not(target_arch = "wasm32"))]
+pub fn save_muzzle_offsets_file(
+    path: &std::path::Path,
+    entries: &std::collections::BTreeMap<usize, (&'static str, Vec<[(i32, i32); 2]>)>,
+) -> std::io::Result<()> {
+    let mut out = String::with_capacity(entries.len() * 280);
+    out.push_str("{\n  \"version\": 1,\n  \"units\": {\n");
+    let total = entries.len();
+    for (idx, (&uid, (name, pairs))) in entries.iter().enumerate() {
+        let fmt_arr = |bi: usize| -> String {
+            let mut s = String::from("[");
+            for (k, p) in pairs.iter().enumerate() {
+                if k > 0 { s.push(','); }
+                s.push_str(&format!("[{},{}]", p[bi].0, p[bi].1));
+            }
+            s.push(']');
+            s
+        };
+        let b1 = fmt_arr(0);
+        let b2 = fmt_arr(1);
+        let same = pairs.iter().all(|p| p[0] == p[1]);
+        let safe_name = name.replace('"', "");
+        let comma = if idx + 1 < total { "," } else { "" };
+        if same {
+            out.push_str(&format!(
+                "    \"{uid}\": {{ \"name\": \"{safe_name}\", \"facings\": {}, \"b1\": {b1} }}{comma}\n",
+                pairs.len()
+            ));
+        } else {
+            out.push_str(&format!(
+                "    \"{uid}\": {{ \"name\": \"{safe_name}\", \"facings\": {}, \"b1\": {b1}, \"b2\": {b2} }}{comma}\n",
+                pairs.len()
+            ));
+        }
+    }
+    out.push_str("  }\n}\n");
+    fs::write(path, out)
+}
+
+#[derive(Clone)]
 pub struct IsoProp {
     pub w: usize,
     pub h: usize,
@@ -142,6 +523,22 @@ impl IsoProp {
         };
         p.compute_row_bounds();
         p
+    }
+
+    /// Horizontally mirror an `IsoProp` so a NW–SE (`\`, `+X`) linear wall/pipe/barrier aligns
+    /// cleanly along the orthogonal NE–SW (`/`, `+Y`) 2:1 isometric axis!
+    pub fn flipped_x(&self) -> Self {
+        let w = self.w;
+        let h = self.h;
+        let mut pixels = vec![0u32; w * h];
+        for y in 0..h {
+            let row = y * w;
+            for x in 0..w {
+                pixels[row + (w - 1 - x)] = self.pixels[row + x];
+            }
+        }
+        let ax = (w as i32) - 1 - self.anchor_x;
+        Self::new(w, h, ax, self.anchor_y, pixels)
     }
 
     pub fn compute_row_bounds(&mut self) {
@@ -177,12 +574,16 @@ pub struct SpriteAtlas {
     wasm_scale_hi: usize,
     /// Direct O(1) lookup from `unit_type` (`0..NUM_UNIT_TYPES`) -> bespoke sheet index (`unit_sheet_map[ut] == ut as u16`)!
     pub unit_sheet_map: [u16; NUM_UNIT_TYPES],
-    /// Unified cohesive multi-tile brutalist Blade Runner buildings cached by
-    /// `(variant, stories, dmg_stage, bw_tiles, bh_tiles)` — zero internal voxel seams!
-    pub prop_bldg_cache: HashMap<(u8, u8, u8, u8, u8), IsoProp>,
+    /// Unified cohesive multi-tile brutalist buildings cached by
+    /// `(variant, stories, dmg_stage, bw_tiles, bh_tiles, style_seed)` — zero internal seams or clone rows!
+    pub prop_bldg_cache: HashMap<(u8, u8, u8, u8, u8, u8), IsoProp>,
     pub prop_wall: IsoProp,
-    /// 8 varied 2x HI-RES illustrated alpine pines, spruces & broadleaf woodland trees!
-    pub prop_trees: [IsoProp; 8],
+    /// All 18 studio 3D district cover & landmark props (deadwood, basalt crags, containers, Hesco bastions, ruins, factories, skyscrapers, pylons, monuments)!
+    pub prop_covers: Vec<IsoProp>,
+    /// All 11 studio 3D half-low defensive infantry cover props (NW–SE `\` default orientation)!
+    pub prop_light_cover: Vec<IsoProp>,
+    /// Mirrored NE–SW (`/`) linear wall, jersey barrier & pipe-run counterparts for directional autotiling!
+    pub prop_light_cover_ne: Vec<IsoProp>,
     /// Pre-baked 64x64 3D-lit volumetric billowing pixel-art smoke puffs (alpha<<24 | rgb)!
     pub smoke_puffs: [Sprite; 6],
     /// Oily charcoal smoke puffs with bottom ember bounce for fires & burning ruins!
@@ -193,13 +594,37 @@ pub struct SpriteAtlas {
     pub explosion_frames: [Sprite; 12],
     /// 12-frame 112x112 diffused subsurface-scattering blast sequence for detonations INSIDE smoke!
     pub in_smoke_blast_frames: [Sprite; 12],
-    /// Pre-baked 2x hi-res charred & blast-breached destroyed vehicle hulks [IFV, MCH, SUP, APC][team][facing]!
+    /// Core pre-baked charred vehicle wrecks `[IFV, Strider(pose0), Supply, APC][team][facing]` (legacy API parity)
     #[cfg(not(target_arch = "wasm32"))]
     pub wreck_bodies: [[Vec<Sprite>; 2]; 4],
     #[cfg(not(target_arch = "wasm32"))]
     pub wreck_turrets: [Option<[Vec<Sprite>; 2]>; 4],
     #[cfg(target_arch = "wasm32")]
     wasm_wrecks: [OnceLock<([Vec<Sprite>; 2], Option<[Vec<Sprite>; 2]>)>; 4],
+    /// True 3D Toppled / Crashed Walker Wrecks `[family 0..3][pose 0..3][team 0..2][facing]`:
+    ///   family 0 = Strider (side-toppled / face-planted / blown-in-half)
+    ///   family 1 = Quad    (belly-slammed / turret-blown-off / nose-crashed)
+    ///   family 2 = Spider  (curled-flat / flipped-upside-down / split-carapace)
+    #[cfg(not(target_arch = "wasm32"))]
+    pub mech_wrecks: [[[Vec<Sprite>; 2]; 3]; 3],
+    #[cfg(target_arch = "wasm32")]
+    wasm_mech_wrecks: [[OnceLock<[Vec<Sprite>; 2]>; 3]; 3],
+    /// Pre-baked 3D fallen infantry combat droid corpses `[role 0..6][pose 0..3][team 0..2][facing 0..8]`:
+    ///   0=Rifle/Cmd, 1=Shield, 2=ATGM/MG, 3=Jetpack, 4=Stealth/Sniper/Phase, 5=Exosuit/Overseer!
+    #[cfg(not(target_arch = "wasm32"))]
+    pub corpse_droids: [[[Vec<Sprite>; 2]; 3]; 6],
+    #[cfg(target_arch = "wasm32")]
+    wasm_corpse_droids: [OnceLock<[[Vec<Sprite>; 2]; 3]>; 6],
+    /// High-res Blender Cycles 3D faction-matched fallen infantry corpses `[faction*2 + tier][pose 0..3][facing 0..8]`
+    pub baked_corpses: [Option<[Vec<Sprite>; 3]>; 6],
+    /// High-res Blender Cycles 3D toppled mech wrecks `[faction*3 + family][pose 0..3][facing 0..8]`
+    pub baked_mech_wrecks: [Option<[Vec<Sprite>; 3]>; 9],
+    /// On-demand bespoke per-unit charred vehicle wrecks `(team, unit_type, dir, variant 0..3)` —
+    /// EVERY tank, MBT, IFV, hover-tank, SPH, MLRS, SAM, APC, truck & crane keeps its own 3D silhouette!
+    pub veh_wreck_body_cache: HashMap<(u8, u8, u8, u8), Sprite>,
+    pub veh_wreck_turret_cache: HashMap<(u8, u8, u8, u8), Sprite>,
+    /// On-demand bespoke per-unit crashed drone / VTOL wrecks `(team, unit_type, dir, variant 0..3)`!
+    pub air_wreck_cache: HashMap<(u8, u8, u8, u8), Sprite>,
 }
 
 #[derive(Clone, Copy)]
@@ -442,8 +867,11 @@ fn bake_single_unit_sheet(spec: &UnitBakeSpec, scale_hi: usize) -> UnitSheet {
         frame_w: fw,
         frame_h: fh,
         render_scale: rscale,
+        mech_pelvis_scale: 0.0,
         body: [b0, b1],
         turret,
+        muzzle_px: Vec::new(),
+        muzzle_offsets: Vec::new(),
     }
 }
 
@@ -578,18 +1006,21 @@ fn bake_all_unit_sheets(specs: &[UnitBakeSpec], scale_hi: usize) -> Vec<UnitShee
                 frame_w: fw,
                 frame_h: fh,
                 render_scale: rscale,
+                mech_pelvis_scale: 0.0,
                 body: [b0, b1],
                 turret: match (t0, t1) {
                     (Some(a), Some(b)) => Some([a, b]),
                     _ => None,
                 },
+                muzzle_px: Vec::new(),
+                muzzle_offsets: Vec::new(),
             }
         })
         .collect()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-const ATLAS_CACHE_MAGIC_V9: &[u8; 8] = b"NOA10PAR";
+const ATLAS_CACHE_MAGIC_V9: &[u8; 8] = b"NOA11PAR";
 
 #[cfg(not(target_arch = "wasm32"))]
 fn atlas_cache_dir() -> Option<PathBuf> {
@@ -608,7 +1039,7 @@ fn atlas_cache_dir() -> Option<PathBuf> {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn atlas_cache_path_v9() -> Option<PathBuf> {
-    Some(atlas_cache_dir()?.join("atlas_hires_v10_par.zlib"))
+    Some(atlas_cache_dir()?.join("atlas_hires_v11_par.zlib"))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -796,8 +1227,11 @@ fn load_cached_units_v9(specs: &[UnitBakeSpec]) -> Option<Vec<UnitSheet>> {
             frame_w: spec.w,
             frame_h: spec.h,
             render_scale: spec.render_scale,
+            mech_pelvis_scale: 0.0,
             body: [b0, b1],
             turret,
+            muzzle_px: Vec::new(),
+            muzzle_offsets: Vec::new(),
         });
     }
     Some(sheets)
@@ -947,6 +1381,9 @@ impl SpriteAtlas {
                 s.anim_frames = if s.anim_frames >= 6 { 2 } else { 1 };
             }
             let wasm_sheets: Vec<OnceLock<UnitSheet>> = (0..specs.len()).map(|_| OnceLock::new()).collect();
+            let mut baked_corpses: [Option<[Vec<Sprite>; 3]>; 6] = std::array::from_fn(|_| None);
+            let mut baked_mech_wrecks: [Option<[Vec<Sprite>; 3]>; 9] = std::array::from_fn(|_| None);
+            apply_wasm_no3d_deaths(&mut baked_corpses, &mut baked_mech_wrecks);
             return Self {
                 wasm_specs: specs,
                 wasm_sheets,
@@ -954,13 +1391,26 @@ impl SpriteAtlas {
                 unit_sheet_map,
                 prop_bldg_cache: HashMap::with_capacity(96),
                 prop_wall: build_blast_wall_prop(),
-                prop_trees: std::array::from_fn(build_organic_tree_prop),
+                prop_covers: crate::render::art_pack::art_pack().covers.clone(),
+                prop_light_cover: crate::render::art_pack::art_pack().light_covers.clone(),
+                prop_light_cover_ne: crate::render::art_pack::art_pack()
+                    .light_covers
+                    .iter()
+                    .map(IsoProp::flipped_x)
+                    .collect(),
                 smoke_puffs: std::array::from_fn(|v| build_volumetric_smoke_puff(v as u32, false)),
                 dark_smoke_puffs: std::array::from_fn(|v| build_volumetric_smoke_puff(v as u32 + 10, true)),
                 fire_frames: std::array::from_fn(build_pixel_fire_frame),
                 explosion_frames: std::array::from_fn(build_pixel_explosion_frame),
                 in_smoke_blast_frames: std::array::from_fn(build_in_smoke_explosion_frame),
                 wasm_wrecks: std::array::from_fn(|_| OnceLock::new()),
+                wasm_mech_wrecks: std::array::from_fn(|_| std::array::from_fn(|_| OnceLock::new())),
+                wasm_corpse_droids: std::array::from_fn(|_| OnceLock::new()),
+                baked_corpses,
+                baked_mech_wrecks,
+                veh_wreck_body_cache: HashMap::with_capacity(64),
+                veh_wreck_turret_cache: HashMap::with_capacity(64),
+                air_wreck_cache: HashMap::with_capacity(48),
             };
         }
 
@@ -971,11 +1421,18 @@ impl SpriteAtlas {
         // 1. Parallel-decompress `NOA9_PAR` (or cold-bake all 92 bespoke per-unit sheets)!
         let (specs, unit_sheet_map) = build_sheet_specs();
         let mut all_sheets = load_or_bake_units(&specs, scale_hi);
-        let extra_sheets = all_sheets.split_off(CORE_UNIT_COUNT);
-        let units = all_sheets;
+        let mut extra_sheets = all_sheets.split_off(CORE_UNIT_COUNT);
+        let mut units = all_sheets;
 
-        // 2. Parallel-bake ALL FX, smoke puffs, trees, wall AND 384 vehicle wrecks in ONE unified work-stealing pool!
-        let wreck_types = [UTYPE_IFV, UTYPE_WALKER, UTYPE_SUPPLY, UTYPE_APC];
+        // 2. Parallel-bake ALL FX, smoke puffs, wall, core vehicle wrecks,
+        //    9 TRUE 3D TOPPLED walker wrecks (3 families x 3 collapse poses),
+        //    AND 18 fallen 3D infantry droid corpses (6 roles x 3 death poses) in ONE unified pool!
+        let veh_wreck_slots: [(usize, u8); 3] = [(0, UTYPE_IFV), (2, UTYPE_SUPPLY), (3, UTYPE_APC)];
+        let mech_families: [(usize, ModelKind, usize, f32, u8); 3] = [
+            (0, ModelKind::WreckMechStrider, 132, 3.55, 0),
+            (1, ModelKind::WreckMechQuad,    136, 3.85, 1),
+            (2, ModelKind::WreckMechSpider,  128, 3.65, 2),
+        ];
 
         #[derive(Clone, Copy)]
         enum AssetJob {
@@ -984,10 +1441,11 @@ impl SpriteAtlas {
             InSmoke(usize),
             SmokePuff(usize),
             DarkSmokePuff(usize),
-            Tree(usize),
             Wall,
-            WreckBody { wi: usize, team: usize },
-            WreckTurret { wi: usize, team: usize },
+            WreckBody { wi: usize, ut: u8, team: usize },
+            WreckTurret { wi: usize, ut: u8, team: usize },
+            ToppledMechWreck { fam: usize, pose: usize, kind: ModelKind, sz: usize, span: f32, faction: u8 },
+            DroidCorpse { role: usize, pose: usize },
         }
         enum AssetOut {
             Fire(usize, Sprite),
@@ -995,26 +1453,36 @@ impl SpriteAtlas {
             InSmoke(usize, Sprite),
             SmokePuff(usize, Sprite),
             DarkSmokePuff(usize, Sprite),
-            Tree(usize, IsoProp),
             Wall(IsoProp),
             WreckBody { wi: usize, team: usize, sprites: Vec<Sprite> },
             WreckTurret { wi: usize, team: usize, sprites: Vec<Sprite> },
+            ToppledMechPair { fam: usize, pose: usize, team0: Vec<Sprite>, team1: Vec<Sprite> },
+            DroidCorpsePair { role: usize, pose: usize, team0: Vec<Sprite>, team1: Vec<Sprite> },
         }
 
-        let mut jobs = Vec::with_capacity(64);
+        let mut jobs = Vec::with_capacity(80);
         // Heaviest tasks first for minimal tail latency!
-        for (wi, &wt_u8) in wreck_types.iter().enumerate() {
+        for &(fam, kind, sz, span, faction) in &mech_families {
+            for pose in 0..3usize {
+                jobs.push(AssetJob::ToppledMechWreck { fam, pose, kind, sz, span, faction });
+            }
+        }
+        for &(wi, wt_u8) in &veh_wreck_slots {
             let ut = wt_u8 as usize;
             for team in 0..2usize {
-                jobs.push(AssetJob::WreckBody { wi, team });
+                jobs.push(AssetJob::WreckBody { wi, ut: wt_u8, team });
                 if units[ut].turret.is_some() {
-                    jobs.push(AssetJob::WreckTurret { wi, team });
+                    jobs.push(AssetJob::WreckTurret { wi, ut: wt_u8, team });
                 }
+            }
+        }
+        for role in 0..6usize {
+            for pose in 0..3usize {
+                jobs.push(AssetJob::DroidCorpse { role, pose });
             }
         }
         for i in 0..12 { jobs.push(AssetJob::InSmoke(i)); }
         for i in 0..12 { jobs.push(AssetJob::Explosion(i)); }
-        for i in 0..8 { jobs.push(AssetJob::Tree(i)); }
         for i in 0..6 { jobs.push(AssetJob::SmokePuff(i)); }
         for i in 0..4 { jobs.push(AssetJob::DarkSmokePuff(i)); }
         for i in 0..8 { jobs.push(AssetJob::Fire(i)); }
@@ -1037,36 +1505,39 @@ impl SpriteAtlas {
                             AssetJob::InSmoke(f) => AssetOut::InSmoke(f, build_in_smoke_explosion_frame(f)),
                             AssetJob::SmokePuff(v) => AssetOut::SmokePuff(v, build_volumetric_smoke_puff(v as u32, false)),
                             AssetJob::DarkSmokePuff(v) => AssetOut::DarkSmokePuff(v, build_volumetric_smoke_puff(v as u32 + 10, true)),
-                            AssetJob::Tree(v) => AssetOut::Tree(v, build_organic_tree_prop(v)),
                             AssetJob::Wall => AssetOut::Wall(build_blast_wall_prop()),
-                            AssetJob::WreckBody { wi, team } => {
-                                let ut = wreck_types[wi] as usize;
-                                let sheet = &units_ref[ut];
-                                let slump_y = if wreck_types[wi] == UTYPE_WALKER { 5 } else { 2 };
+                            AssetJob::WreckBody { wi, ut, team } => {
+                                let sheet = &units_ref[ut as usize];
                                 let sprites = (0..sheet.facings)
                                     .map(|f| build_charred_wreck_sprite(
                                         &sheet.body[team][f],
                                         (wi as u32) * 97 + (f as u32) * 13 + (team as u32) * 7,
-                                        slump_y,
+                                        2,
                                         false,
                                     ))
                                     .collect();
                                 AssetOut::WreckBody { wi, team, sprites }
                             }
-                            AssetJob::WreckTurret { wi, team } => {
-                                let ut = wreck_types[wi] as usize;
-                                let sheet = &units_ref[ut];
+                            AssetJob::WreckTurret { wi, ut, team } => {
+                                let sheet = &units_ref[ut as usize];
                                 let turrets = sheet.turret.as_ref().unwrap();
-                                let slump_y = if wreck_types[wi] == UTYPE_WALKER { 6 } else { 3 };
                                 let sprites = (0..sheet.facings)
                                     .map(|f| build_charred_wreck_sprite(
                                         &turrets[team][f],
                                         (wi as u32) * 131 + (f as u32) * 19 + (team as u32) * 11,
-                                        slump_y,
+                                        3,
                                         true,
                                     ))
                                     .collect();
                                 AssetOut::WreckTurret { wi, team, sprites }
+                            }
+                            AssetJob::ToppledMechWreck { fam, pose, kind, sz, span, faction } => {
+                                let (t0, t1) = bake_toppled_mech_wreck_pair(fam, pose, kind, sz, span, faction, 16);
+                                AssetOut::ToppledMechPair { fam, pose, team0: t0, team1: t1 }
+                            }
+                            AssetJob::DroidCorpse { role, pose } => {
+                                let (t0, t1) = bake_droid_corpse_pair(role, pose, 64);
+                                AssetOut::DroidCorpsePair { role, pose, team0: t0, team1: t1 }
                             }
                         };
                         out.push(item);
@@ -1082,10 +1553,11 @@ impl SpriteAtlas {
         let mut smk_opt: [Option<Sprite>; 12] = std::array::from_fn(|_| None);
         let mut puff_opt: [Option<Sprite>; 6] = std::array::from_fn(|_| None);
         let mut dpuff_opt: [Option<Sprite>; 4] = std::array::from_fn(|_| None);
-        let mut tree_opt: [Option<IsoProp>; 8] = std::array::from_fn(|_| None);
         let mut wall_opt: Option<IsoProp> = None;
         let mut wb: [[Vec<Sprite>; 2]; 4] = std::array::from_fn(|_| [Vec::new(), Vec::new()]);
         let mut wt: [Option<[Vec<Sprite>; 2]>; 4] = std::array::from_fn(|_| None);
+        let mut mw: [[[Vec<Sprite>; 2]; 3]; 3] = std::array::from_fn(|_| std::array::from_fn(|_| [Vec::new(), Vec::new()]));
+        let mut cd: [[[Vec<Sprite>; 2]; 3]; 6] = std::array::from_fn(|_| std::array::from_fn(|_| [Vec::new(), Vec::new()]));
 
         for item in results {
             match item {
@@ -1094,23 +1566,67 @@ impl SpriteAtlas {
                 AssetOut::InSmoke(i, sp) => smk_opt[i] = Some(sp),
                 AssetOut::SmokePuff(i, sp) => puff_opt[i] = Some(sp),
                 AssetOut::DarkSmokePuff(i, sp) => dpuff_opt[i] = Some(sp),
-                AssetOut::Tree(i, pr) => tree_opt[i] = Some(pr),
                 AssetOut::Wall(pr) => wall_opt = Some(pr),
                 AssetOut::WreckBody { wi, team, sprites } => wb[wi][team] = sprites,
                 AssetOut::WreckTurret { wi, team, sprites } => {
                     let pair = wt[wi].get_or_insert_with(|| [Vec::new(), Vec::new()]);
                     pair[team] = sprites;
                 }
+                AssetOut::ToppledMechPair { fam, pose, team0, team1 } => {
+                    mw[fam][pose][0] = team0;
+                    mw[fam][pose][1] = team1;
+                }
+                AssetOut::DroidCorpsePair { role, pose, team0, team1 } => {
+                    cd[role][pose][0] = team0;
+                    cd[role][pose][1] = team1;
+                }
             }
         }
 
+        let mut baked_corpses: [Option<[Vec<Sprite>; 3]>; 6] = std::array::from_fn(|_| None);
+        let mut baked_mech_wrecks: [Option<[Vec<Sprite>; 3]>; 9] = std::array::from_fn(|_| None);
+        let pack_mtime = apply_no3d_pack_from_disk(
+            &mut units,
+            &mut extra_sheets,
+            &unit_sheet_map,
+            &mut baked_corpses,
+            &mut baked_mech_wrecks,
+            n_threads,
+        );
+        apply_baked_3d_overrides(&mut units, &mut extra_sheets, &unit_sheet_map, pack_mtime);
+        apply_baked_3d_deaths(&mut baked_corpses, &mut baked_mech_wrecks, pack_mtime);
+
+        // Populate O(1) per-angle muzzle lookup arrays from `assets/muzzle_offsets.json`
+        // (auto-detecting solid barrel tips for any unit not yet manually mapped)!
+        let muzzle_table = load_muzzle_offsets_table();
+        let mut sheet_done = vec![false; units.len() + extra_sheets.len()];
+        for uid in 0..NUM_UNIT_TYPES {
+            let slot = unit_sheet_map[uid] as usize;
+            let saved = muzzle_table.get(&uid);
+            // Only overwrite a shared procedural slot if uninitialized OR explicitly mapped in JSON!
+            if slot < sheet_done.len() && (!sheet_done[slot] || saved.is_some()) {
+                let target: Option<&mut UnitSheet> = if slot < units.len() {
+                    units.get_mut(slot)
+                } else {
+                    extra_sheets.get_mut(slot - units.len())
+                };
+                if let Some(sheet) = target {
+                    sheet.apply_muzzle_offsets(uid as u8, saved);
+                    sheet_done[slot] = true;
+                }
+            }
+        }
+
+        let pack = crate::render::art_pack::art_pack();
         Self {
             units,
             extra_sheets,
             unit_sheet_map,
             prop_bldg_cache: HashMap::with_capacity(96),
             prop_wall: wall_opt.expect("wall prop"),
-            prop_trees: tree_opt.map(|o| o.expect("tree prop")),
+            prop_covers: pack.covers.clone(),
+            prop_light_cover: pack.light_covers.clone(),
+            prop_light_cover_ne: pack.light_covers.iter().map(IsoProp::flipped_x).collect(),
             smoke_puffs: puff_opt.map(|o| o.expect("smoke puff")),
             dark_smoke_puffs: dpuff_opt.map(|o| o.expect("dark smoke puff")),
             fire_frames: fire_opt.map(|o| o.expect("fire frame")),
@@ -1118,6 +1634,13 @@ impl SpriteAtlas {
             in_smoke_blast_frames: smk_opt.map(|o| o.expect("in-smoke blast frame")),
             wreck_bodies: wb,
             wreck_turrets: wt,
+            mech_wrecks: mw,
+            corpse_droids: cd,
+            baked_corpses,
+            baked_mech_wrecks,
+            veh_wreck_body_cache: HashMap::with_capacity(64),
+            veh_wreck_turret_cache: HashMap::with_capacity(64),
+            air_wreck_cache: HashMap::with_capacity(48),
         }
         }
     }
@@ -1131,18 +1654,33 @@ impl SpriteAtlas {
         { self.units.len() + self.extra_sheets.len() }
     }
 
+    #[inline]
+    pub fn bldg_style_seed(bx: u8, by: u8) -> u8 {
+        // Stratified architectural variety seed so adjacent city-block buildings (pitch 3, 4, 8, 9) NEVER clone!
+        let gx = bx / 3;
+        let gy = by / 3;
+        (gx.wrapping_add(gy.wrapping_mul(2)) ^ (bx.wrapping_mul(5).wrapping_add(by.wrapping_mul(7)) >> 3)) & 3
+    }
+
     /// Fetch (or lazily bake & cache once) a unified cohesive multi-tile `(bw x bh)` building sprite!
-    pub fn get_building_prop(&mut self, variant: u8, stories: u8, dmg_stage: u8, bw: u8, bh: u8) -> &IsoProp {
-        let key = (variant % (BLDG_VARIANT_COUNT as u8), stories.clamp(1, 3), dmg_stage.min(2), bw.clamp(1, 5), bh.clamp(1, 5));
+    pub fn get_building_prop(&mut self, variant: u8, stories: u8, dmg_stage: u8, bw: u8, bh: u8, style_seed: u8) -> &IsoProp {
+        let key = (
+            variant % (BLDG_VARIANT_COUNT as u8),
+            stories.clamp(1, 3),
+            dmg_stage.min(2),
+            bw.clamp(1, 5),
+            bh.clamp(1, 5),
+            style_seed & 3,
+        );
         self.prop_bldg_cache
             .entry(key)
-            .or_insert_with(|| build_unified_building_prop(key.0, key.1, key.2, key.3, key.4))
+            .or_insert_with(|| build_unified_building_prop(key.0, key.1, key.2, key.3, key.4, key.5))
     }
 
     /// Pre-warm ALL 3 damage stages (`0=intact, 1=damaged, 2=critical`) for every building archetype
     /// present on the active map IN PARALLEL during map load so explosions/damage NEVER stutter!
     pub fn prewarm_map_buildings(&mut self, s: &crate::engine::state::SimState) {
-        let mut missing: Vec<(u8, u8, u8, u8, u8)> = Vec::with_capacity(64);
+        let mut missing: Vec<(u8, u8, u8, u8, u8, u8)> = Vec::with_capacity(96);
         let nb = (s.bldg_count as usize).min(MAX_BUILDINGS);
         for b in 0..nb {
             if s.b_active[b] == 0 { continue; }
@@ -1150,8 +1688,9 @@ impl SpriteAtlas {
             let st = s.b_stories[b].clamp(1, 3);
             let bw = s.b_w[b].clamp(1, 5);
             let bh = s.b_h[b].clamp(1, 5);
+            let ss = Self::bldg_style_seed(s.b_x[b], s.b_y[b]);
             for dmg in 0..=2u8 {
-                let key = (var, st, dmg, bw, bh);
+                let key = (var, st, dmg, bw, bh, ss);
                 if !self.prop_bldg_cache.contains_key(&key) && !missing.contains(&key) {
                     missing.push(key);
                 }
@@ -1161,7 +1700,7 @@ impl SpriteAtlas {
         #[cfg(target_arch = "wasm32")]
         {
             for k in missing {
-                self.prop_bldg_cache.insert(k, build_unified_building_prop(k.0, k.1, k.2, k.3, k.4));
+                self.prop_bldg_cache.insert(k, build_unified_building_prop(k.0, k.1, k.2, k.3, k.4, k.5));
             }
             return;
         }
@@ -1169,14 +1708,14 @@ impl SpriteAtlas {
         {
         let n_threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 8);
         let chunk_sz = missing.len().div_ceil(n_threads);
-        type BldgCacheEntry = ((u8, u8, u8, u8, u8), IsoProp);
+        type BldgCacheEntry = ((u8, u8, u8, u8, u8, u8), IsoProp);
         let built: Vec<BldgCacheEntry> = std::thread::scope(|scope| {
             let mut handles = Vec::new();
             for chunk in missing.chunks(chunk_sz) {
                 handles.push(scope.spawn(move || {
                     chunk
                         .iter()
-                        .map(|&k| (k, build_unified_building_prop(k.0, k.1, k.2, k.3, k.4)))
+                        .map(|&k| (k, build_unified_building_prop(k.0, k.1, k.2, k.3, k.4, k.5)))
                         .collect::<Vec<_>>()
                 }));
             }
@@ -1193,7 +1732,16 @@ impl SpriteAtlas {
         let slot = self.unit_sheet_map[(unit_type as usize).min(NUM_UNIT_TYPES - 1)] as usize;
         #[cfg(target_arch = "wasm32")]
         {
-            self.wasm_sheets[slot].get_or_init(|| bake_single_unit_sheet(&self.wasm_specs[slot], self.wasm_scale_hi))
+            static WASM_MUZZLE_TABLE: OnceLock<HashMap<usize, Vec<[(i32, i32); 2]>>> = OnceLock::new();
+            self.wasm_sheets[slot].get_or_init(|| {
+                let spec = &self.wasm_specs[slot];
+                let saved_map = WASM_MUZZLE_TABLE.get_or_init(load_muzzle_offsets_table);
+                let saved = saved_map.get(&(spec.unit_id as usize));
+                let mut sheet = decode_wasm_no3d_unit_sheet(spec.unit_id as u16, spec.code, spec.name)
+                    .unwrap_or_else(|| bake_single_unit_sheet(spec, self.wasm_scale_hi));
+                sheet.apply_muzzle_offsets(spec.unit_id, saved);
+                sheet
+            })
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -1203,6 +1751,31 @@ impl SpriteAtlas {
                 &self.extra_sheets[slot - self.units.len()]
             }
         }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn unit_sheet_mut(&mut self, unit_type: u8) -> &mut UnitSheet {
+        let slot = self.unit_sheet_map[(unit_type as usize).min(NUM_UNIT_TYPES - 1)] as usize;
+        if slot < self.units.len() {
+            &mut self.units[slot]
+        } else {
+            &mut self.extra_sheets[slot - self.units.len()]
+        }
+    }
+
+    /// O(1) direct per-angle firing offset lookup in unzoomed world-iso pixels `(iso_dx, iso_dy)`!
+    /// Uses the EXACT same facing quantization as `get_body` / `get_turret` — zero trig, zero hashing!
+    #[inline(always)]
+    pub fn muzzle_iso_offset(&self, unit_type: u8, heading256: i16, barrel_idx: usize) -> (f32, f32) {
+        let sheet = self.unit_sheet(unit_type);
+        let f_cnt = sheet.facings.max(1);
+        let step = (256 / f_cnt).max(1);
+        let dir = ((((heading256 as i32) + (step as i32 / 2)) & 255) as usize) / step;
+        sheet
+            .muzzle_offsets
+            .get(dir % f_cnt)
+            .map(|p| p[barrel_idx & 1])
+            .unwrap_or((0.0, -8.0))
     }
 
     #[inline]
@@ -1240,23 +1813,75 @@ impl SpriteAtlas {
         }
     }
 
+    #[inline]
+    pub fn mech_wreck_family(unit_type: u8) -> Option<usize> {
+        let def = &UNIT_DEFS[(unit_type as usize).min(NUM_UNIT_TYPES - 1)];
+        match def.chassis_kind {
+            CHASSIS_MECH_STRIDER => Some(0),
+            CHASSIS_MECH_QUAD    => Some(1),
+            CHASSIS_MECH_SPIDER  => Some(2),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub fn droid_corpse_role(unit_type: u8) -> usize {
+        let def = &UNIT_DEFS[(unit_type as usize).min(NUM_UNIT_TYPES - 1)];
+        match def.chassis_kind {
+            CHASSIS_INF_SHIELD => 1,
+            CHASSIS_INF_ATGM | CHASSIS_INF_MG => 2,
+            CHASSIS_INF_JETPACK => 3,
+            CHASSIS_INF_PHASE | CHASSIS_INF_SNIPER | CHASSIS_VEH_EW => 4,
+            CHASSIS_INF_EXOSUIT | CHASSIS_INF_OVERSEER => 5,
+            _ => 0,
+        }
+    }
+
+    #[inline]
+    pub fn baked_corpse_slot(unit_type: u8) -> usize {
+        let def = &UNIT_DEFS[(unit_type as usize).min(NUM_UNIT_TYPES - 1)];
+        let fac = (def.faction as usize).min(2);
+        let alt = matches!(
+            def.chassis_kind,
+            CHASSIS_INF_JETPACK | CHASSIS_INF_PHASE | CHASSIS_INF_SNIPER | CHASSIS_VEH_EW | CHASSIS_INF_EXOSUIT | CHASSIS_INF_OVERSEER
+        ) as usize;
+        fac * 2 + alt
+    }
+
+    #[inline]
+    pub fn droid_corpse_scale(&self, unit_type: u8) -> f32 {
+        let slot = Self::baked_corpse_slot(unit_type);
+        if self.baked_corpses[slot].is_some() {
+            return 0.235;
+        }
+        #[cfg(target_arch = "wasm32")]
+        { 0.64 }
+        #[cfg(not(target_arch = "wasm32"))]
+        { 0.32 }
+    }
+
     #[cfg(target_arch = "wasm32")]
     fn wasm_wreck_slot(&self, slot: usize) -> &([Vec<Sprite>; 2], Option<[Vec<Sprite>; 2]>) {
-        const WRECK_TYPES: [u8; 4] = [UTYPE_IFV, UTYPE_WALKER, UTYPE_SUPPLY, UTYPE_APC];
         self.wasm_wrecks[slot].get_or_init(|| {
-            let wt_u8 = WRECK_TYPES[slot];
+            if slot == 1 {
+                let (t0, t1) = bake_toppled_mech_wreck_pair(0, 0, ModelKind::WreckMechStrider, 66, 3.55, 0, 12);
+                return ([t0, t1], None);
+            }
+            let wt_u8 = match slot {
+                2 => UTYPE_SUPPLY,
+                3 => UTYPE_APC,
+                _ => UTYPE_IFV,
+            };
             let sheet = self.unit_sheet(wt_u8);
-            let slump_b = if wt_u8 == UTYPE_WALKER { 3 } else { 1 };
-            let slump_t = if wt_u8 == UTYPE_WALKER { 3 } else { 2 };
             let wb: [Vec<Sprite>; 2] = std::array::from_fn(|team| {
                 (0..sheet.facings)
-                    .map(|f| build_charred_wreck_sprite(&sheet.body[team][f], (slot as u32) * 97 + (f as u32) * 13 + (team as u32) * 7, slump_b, false))
+                    .map(|f| build_charred_wreck_sprite(&sheet.body[team][f], (slot as u32) * 97 + (f as u32) * 13 + (team as u32) * 7, 1, false))
                     .collect()
             });
             let wt = sheet.turret.as_ref().map(|turrets| {
                 std::array::from_fn(|team| {
                     (0..sheet.facings)
-                        .map(|f| build_charred_wreck_sprite(&turrets[team][f], (slot as u32) * 131 + (f as u32) * 19 + (team as u32) * 11, slump_t, true))
+                        .map(|f| build_charred_wreck_sprite(&turrets[team][f], (slot as u32) * 131 + (f as u32) * 19 + (team as u32) * 11, 2, true))
                         .collect()
                 })
             });
@@ -1264,8 +1889,189 @@ impl SpriteAtlas {
         })
     }
 
+    #[cfg(target_arch = "wasm32")]
+    fn wasm_mech_wreck(&self, fam: usize, pose: usize) -> &[Vec<Sprite>; 2] {
+        let f = fam.min(2);
+        let p = pose % 3;
+        self.wasm_mech_wrecks[f][p].get_or_init(|| {
+            let (kind, sz, span, fac) = match f {
+                1 => (ModelKind::WreckMechQuad, 68, 3.85, 1),
+                2 => (ModelKind::WreckMechSpider, 64, 3.65, 2),
+                _ => (ModelKind::WreckMechStrider, 66, 3.55, 0),
+            };
+            let (t0, t1) = bake_toppled_mech_wreck_pair(f, p, kind, sz, span, fac, 12);
+            [t0, t1]
+        })
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn wasm_corpse_role(&self, role: usize) -> &[[Vec<Sprite>; 2]; 3] {
+        let r = role.min(5);
+        self.wasm_corpse_droids[r].get_or_init(|| {
+            let (p0t0, p0t1) = bake_droid_corpse_pair(r, 0, 32);
+            let (p1t0, p1t1) = bake_droid_corpse_pair(r, 1, 32);
+            let (p2t0, p2t1) = bake_droid_corpse_pair(r, 2, 32);
+            [[p0t0, p0t1], [p1t0, p1t1], [p2t0, p2t1]]
+        })
+    }
+
+    #[inline]
+    pub fn get_mech_wreck(&self, team: u8, unit_type: u8, heading256: i16, pose: u8) -> Option<&Sprite> {
+        let fam = Self::mech_wreck_family(unit_type)?;
+        let p = (pose as usize) % 3;
+        let fac = (UNIT_DEFS[(unit_type as usize).min(NUM_UNIT_TYPES - 1)].faction as usize).min(2);
+        if let Some(ref poses) = self.baked_mech_wrecks[fac * 3 + fam] {
+            let vec = &poses[p];
+            let f_cnt = vec.len();
+            if f_cnt > 0 {
+                let step = 256 / f_cnt;
+                let dir = ((((heading256 as i32) + (step as i32 / 2)) & 255) as usize) / step;
+                return Some(&vec[dir % f_cnt]);
+            }
+        }
+        let t = (team as usize) & 1;
+        #[cfg(not(target_arch = "wasm32"))]
+        let vec = &self.mech_wrecks[fam][p][t];
+        #[cfg(target_arch = "wasm32")]
+        let vec = &self.wasm_mech_wreck(fam, p)[t];
+        let f_cnt = vec.len();
+        if f_cnt == 0 { return None; }
+        let step = 256 / f_cnt;
+        let dir = ((((heading256 as i32) + (step as i32 / 2)) & 255) as usize) / step;
+        Some(&vec[dir % f_cnt])
+    }
+
+    #[inline]
+    pub fn get_droid_corpse(&self, team: u8, unit_type: u8, heading256: i16, pose: u8) -> &Sprite {
+        let p_idx = (pose as usize) % 3;
+        let b_slot = Self::baked_corpse_slot(unit_type);
+        if let Some(ref poses) = self.baked_corpses[b_slot] {
+            let vec = &poses[p_idx];
+            if !vec.is_empty() {
+                let f_cnt = vec.len();
+                let step = 256 / f_cnt;
+                let dir = ((((heading256 as i32) + (step as i32 / 2)) & 255) as usize) / step;
+                return &vec[dir % f_cnt];
+            }
+        }
+        let role = Self::droid_corpse_role(unit_type);
+        let t_idx = (team as usize) & 1;
+        #[cfg(not(target_arch = "wasm32"))]
+        let vec = &self.corpse_droids[role][p_idx][t_idx];
+        #[cfg(target_arch = "wasm32")]
+        let vec = &self.wasm_corpse_role(role)[p_idx][t_idx];
+        let f_cnt = vec.len().max(1);
+        let step = 256 / f_cnt;
+        let dir = ((((heading256 as i32) + (step as i32 / 2)) & 255) as usize) / step;
+        &vec[dir % f_cnt]
+    }
+
+    /// Pre-warm on-demand bespoke charred vehicle wreck `(body + optional turret)` for ANY of the 137 units
+    /// across 3 distinct destruction variations (`0=blown-off turret/breach, 1=skewed turret/side char, 2=canted crater hulk`)!
+    /// Call before parallel strip passes so strip workers read `&SpriteAtlas` with zero lock contention.
+    pub fn ensure_vehicle_wreck(&mut self, team: u8, unit_type: u8, heading256: i16, turret_heading256: i16, variant: u8) {
+        if Self::mech_wreck_family(unit_type).is_some() {
+            return; // Walkers use pre-baked true 3D toppled `mech_wrecks`!
+        }
+        let ut = unit_type.min((NUM_UNIT_TYPES - 1) as u8);
+        let tm = team & 1;
+        let var = variant % 3;
+        let (f_cnt, has_turret) = {
+            let sheet = self.unit_sheet(ut);
+            (sheet.facings.max(1), sheet.turret.is_some())
+        };
+        let step = 256 / f_cnt;
+        let b_dir = (((((heading256 as i32) + (step as i32 / 2)) & 255) as usize) / step) % f_cnt;
+        let b_key = (tm, ut, b_dir as u8, var);
+        if !self.veh_wreck_body_cache.contains_key(&b_key) {
+            let sp = {
+                let sheet = self.unit_sheet(ut);
+                let src = &sheet.body[tm as usize][b_dir];
+                let seed = (ut as u32) * 197 + (b_dir as u32) * 17 + (tm as u32) * 11 + (var as u32) * 61;
+                build_variant_vehicle_wreck(src, seed, var, false)
+            };
+            self.veh_wreck_body_cache.insert(b_key, sp);
+        }
+        if has_turret {
+            let t_dir = (((((turret_heading256 as i32) + (step as i32 / 2)) & 255) as usize) / step) % f_cnt;
+            let t_key = (tm, ut, t_dir as u8, var);
+            if !self.veh_wreck_turret_cache.contains_key(&t_key) {
+                let sp = {
+                    let sheet = self.unit_sheet(ut);
+                    let src = &sheet.turret.as_ref().unwrap()[tm as usize][t_dir];
+                    let seed = (ut as u32) * 233 + (t_dir as u32) * 23 + (tm as u32) * 13 + (var as u32) * 73;
+                    build_variant_vehicle_wreck(src, seed, var, true)
+                };
+                self.veh_wreck_turret_cache.insert(t_key, sp);
+            }
+        }
+    }
+
+    #[inline]
+    pub fn get_unit_wreck_body(&self, team: u8, unit_type: u8, heading256: i16, variant: u8) -> Option<&Sprite> {
+        if let Some(sp) = self.get_mech_wreck(team, unit_type, heading256, variant) {
+            return Some(sp);
+        }
+        let ut = unit_type.min((NUM_UNIT_TYPES - 1) as u8);
+        let sheet = self.unit_sheet(ut);
+        let f_cnt = sheet.facings.max(1);
+        let step = 256 / f_cnt;
+        let b_dir = (((((heading256 as i32) + (step as i32 / 2)) & 255) as usize) / step) % f_cnt;
+        self.veh_wreck_body_cache
+            .get(&(team & 1, ut, b_dir as u8, variant % 3))
+            .or_else(|| self.get_wreck_body(team, ut, heading256))
+    }
+
+    #[inline]
+    pub fn get_unit_wreck_turret(&self, team: u8, unit_type: u8, turret_heading256: i16, variant: u8) -> Option<&Sprite> {
+        if Self::mech_wreck_family(unit_type).is_some() {
+            return None; // Collapsed walker torso is integrated into the 3D toppled mech wreck!
+        }
+        let ut = unit_type.min((NUM_UNIT_TYPES - 1) as u8);
+        let sheet = self.unit_sheet(ut);
+        sheet.turret.as_ref()?;
+        let f_cnt = sheet.facings.max(1);
+        let step = 256 / f_cnt;
+        let t_dir = (((((turret_heading256 as i32) + (step as i32 / 2)) & 255) as usize) / step) % f_cnt;
+        self.veh_wreck_turret_cache
+            .get(&(team & 1, ut, t_dir as u8, variant % 3))
+            .or_else(|| self.get_wreck_turret(team, ut, turret_heading256))
+    }
+
+    /// Pre-warm on-demand bespoke crashed Drone / VTOL / Gunship / SEAD airframe wreck (`variant 0..3`)!
+    pub fn ensure_air_wreck(&mut self, team: u8, unit_type: u8, heading256: i16, variant: u8) {
+        let ut = unit_type.min((NUM_UNIT_TYPES - 1) as u8);
+        let tm = team & 1;
+        let var = variant % 3;
+        let f_cnt = self.unit_sheet(ut).facings.max(1);
+        let step = 256 / f_cnt;
+        let dir = (((((heading256 as i32) + (step as i32 / 2)) & 255) as usize) / step) % f_cnt;
+        let key = (tm, ut, dir as u8, var);
+        if !self.air_wreck_cache.contains_key(&key) {
+            let sp = {
+                let sheet = self.unit_sheet(ut);
+                let src = &sheet.body[tm as usize][dir];
+                let seed = (ut as u32) * 311 + (dir as u32) * 29 + (tm as u32) * 19 + (var as u32) * 89;
+                build_crashed_air_wreck_sprite(src, seed, var)
+            };
+            self.air_wreck_cache.insert(key, sp);
+        }
+    }
+
+    #[inline]
+    pub fn get_air_wreck(&self, team: u8, unit_type: u8, heading256: i16, variant: u8) -> Option<&Sprite> {
+        let ut = unit_type.min((NUM_UNIT_TYPES - 1) as u8);
+        let f_cnt = self.unit_sheet(ut).facings.max(1);
+        let step = 256 / f_cnt;
+        let dir = (((((heading256 as i32) + (step as i32 / 2)) & 255) as usize) / step) % f_cnt;
+        self.air_wreck_cache.get(&(team & 1, ut, dir as u8, variant % 3))
+    }
+
     #[inline]
     pub fn get_wreck_body(&self, team: u8, unit_type: u8, heading256: i16) -> Option<&Sprite> {
+        if let Some(sp) = self.get_mech_wreck(team, unit_type, heading256, 0) {
+            return Some(sp);
+        }
         let slot = Self::wreck_slot(unit_type)?;
         #[cfg(not(target_arch = "wasm32"))]
         let vec = &self.wreck_bodies[slot][(team as usize) & 1];
@@ -2263,6 +3069,7 @@ fn scale_rgb_prop(col: u32, mul_256: u32) -> u32 {
 /// Build a textured Blade Runner brutalist 3D isometric diamond prism with subtle vertical
 /// rain-grime streaks, floor-slab concrete ribs, roof bevel patina & bottom ground AO!
 #[allow(clippy::too_many_arguments)]
+#[allow(dead_code)]
 fn draw_iso_prism(
     buf: &mut [u32],
     w: usize,
@@ -2345,38 +3152,12 @@ fn draw_iso_prism(
 }
 
 fn build_blast_wall_prop() -> IsoProp {
-    // 2x HI-RES Armored Concrete Arcology Blast Wall (72x68 px, blitted @ zoom * 0.5!)
-    let w = 72usize;
-    let h = 68usize;
-    let cx = 36i32;
-    let base_y = 52i32;
-    let mut pixels = vec![0u32; w * h];
-
-    // Heavy beveled concrete fortress block + raised armored cap + diagonal hazard chevrons!
-    draw_iso_prism(&mut pixels, w, h, cx, base_y, 30, 28, 0x5c6b7e, 0x424f60, 0x28303d, 0x080b12);
-    draw_iso_prism(&mut pixels, w, h, cx, base_y - 26, 25, 6, 0x76879c, 0x526175, 0x343f4f, 0x0a0e16);
-    // Vertical structural armored blast ribs + rivets on both faces
-    for dx in (-24..=24i32).step_by(8) {
-        let slope = if dx < 0 { (dx + 30) / 2 } else { (29 - dx) / 2 };
-        let col = if dx < 0 { 0x627387 } else { 0x354050 };
-        for z in 5..24i32 {
-            set_px_raw(&mut pixels, w, h, cx + dx, base_y - z + slope, OPAQUE_FLAG | col);
-            set_px_raw(&mut pixels, w, h, cx + dx + 1, base_y - z + slope, OPAQUE_FLAG | 0x0c1018);
-        }
+    // Studio pre-rendered 3D fortified concrete arcology blast-wall block (replaces legacy blue cube!)
+    let pack = crate::render::art_pack::art_pack();
+    if pack.covers.len() > 10 {
+        return pack.covers[10].clone();
     }
-    // Crisp 2x diagonal black-and-amber hazard warning stripe band along lower skirt!
-    for dx in -27..27i32 {
-        let slope = if dx < 0 { (dx + 30) / 2 } else { (29 - dx) / 2 };
-        let py = base_y - 9 + slope;
-        for row in 0..4i32 {
-            let diag = ((dx + row + 60) / 4) & 1;
-            let col = if diag == 0 { 0xeab308 } else { 0x11151d };
-            set_px_raw(&mut pixels, w, h, cx + dx, py + row, OPAQUE_FLAG | col);
-        }
-        set_px_raw(&mut pixels, w, h, cx + dx, py - 1, OPAQUE_FLAG | 0x090c12);
-        set_px_raw(&mut pixels, w, h, cx + dx, py + 4, OPAQUE_FLAG | 0x090c12);
-    }
-    IsoProp::new(w, h, cx, base_y, pixels)
+    IsoProp::new(1, 1, 0, 0, vec![0])
 }
 
 // ============================================================================
@@ -3447,4 +4228,903 @@ fn build_charred_wreck_sprite(src: &Sprite, seed: u32, slump_y: i32, is_turret: 
     }
 
     Sprite::new(w, h, src.anchor_x, src.anchor_y, pixels)
+}
+
+/// Raymarch a TRUE 3D TOPPLED / CRASHED mech wreck across `facings` yaw angles (both teams at once!)
+/// for a specific collapse `pose` (`0..=2`), then apply charred soot & blast weathering!
+fn bake_toppled_mech_wreck_pair(
+    fam: usize,
+    pose: usize,
+    kind: ModelKind,
+    sz: usize,
+    world_span: f32,
+    faction: u8,
+    facings: usize,
+) -> (Vec<Sprite>, Vec<Sprite>) {
+    let mut team0 = Vec::with_capacity(facings);
+    let mut team1 = Vec::with_capacity(facings);
+    for f in 0..facings {
+        let yaw = (f as f32) * (std::f32::consts::TAU / facings as f32);
+        let (bf0, bf1) = bake_iso_frame_pair(kind, faction, 0, yaw, pose as u8, sz, sz, world_span, 0.66, true);
+        let sp0 = Sprite::new(bf0.w, bf0.h, bf0.anchor_x, bf0.anchor_y, bf0.pixels);
+        let sp1 = Sprite::new(bf1.w, bf1.h, bf1.anchor_x, bf1.anchor_y, bf1.pixels);
+        let seed = (fam as u32) * 197 + (pose as u32) * 67 + (f as u32) * 13;
+        team0.push(build_charred_wreck_sprite(&sp0, seed, 0, false));
+        team1.push(build_charred_wreck_sprite(&sp1, seed + 7, 0, false));
+    }
+    (team0, team1)
+}
+
+/// Build a bespoke charred & physically deformed vehicle wreck directly from THAT EXACT UNIT'S 3D sprite!
+///   - variant 0: Catastrophic cookoff (jagged central turret-ring blast hole + slight cant; turret rolled ~24 deg for ground scatter!)
+///   - variant 1: Skewed armor kill (canted chassis + side scorch breach; turret tilted ~14 deg crooked on ring!)
+///   - variant 2: Cratered nose-slump (pitched ~-12 deg into shell crater + upper armor chunk sheared off + heavy rust!)
+fn build_variant_vehicle_wreck(src: &Sprite, seed: u32, variant: u8, is_turret: bool) -> Sprite {
+    let w = src.w;
+    let h = src.h;
+    let mut pixels = vec![0u32; w * h];
+    let cx = (w as f32) * 0.5;
+    let cy = (h as f32) * 0.5;
+    let (angle_rad, slump_y, shift_x, crush_y): (f32, f32, f32, f32) = match (variant % 3, is_turret) {
+        (0, false) => ( 0.06, 2.0,  0.0, 0.96),
+        (0, true)  => ( 0.42, 4.0,  0.0, 0.92), // Blown-off turret rotated steeply on the ground!
+        (1, false) => (-0.11, 2.5, -1.0, 0.94),
+        (1, true)  => (-0.24, 3.0,  4.0, 0.96), // Crooked tilted turret sitting askew on ring!
+        (_, false) => ( 0.16, 4.0,  1.0, 0.88), // Cratered nose-slumped hull!
+        (_, true)  => ( 0.22, 5.0, -3.5, 0.92),
+    };
+    let cos_a = (-angle_rad).cos();
+    let sin_a = (-angle_rad).sin();
+    let inv_rx = 1.0 / ((w as f32) * 0.34);
+    let inv_ry = 1.0 / ((h as f32) * 0.34);
+    let inv_crush = 1.0 / crush_y;
+
+    for py in 0..h {
+        let dy_o = (py as f32) - cy - slump_y;
+        let dst_row = py * w;
+        let py_f = (py as f32) * 0.16;
+        for px in 0..w {
+            let dx_o = (px as f32) - cx - shift_x;
+            let sx_f = cx + dx_o * cos_a - (dy_o * inv_crush) * sin_a;
+            let sy_f = cy + dx_o * sin_a + (dy_o * inv_crush) * cos_a;
+            let sxi = sx_f.round() as i32;
+            let syi = sy_f.round() as i32;
+            if sxi < 0 || sxi >= w as i32 || syi < 0 || syi >= h as i32 {
+                continue;
+            }
+            let p = src.pixels[(syi as usize) * w + (sxi as usize)];
+            if p == 0 {
+                continue;
+            }
+            if !src.has_partial_alpha && p == SHADOW_FLAG {
+                if !is_turret {
+                    pixels[dst_row + px] = SHADOW_FLAG;
+                }
+                continue;
+            }
+            let sa = p >> 24;
+            if src.has_partial_alpha {
+                if sa < 10 { continue; }
+                let pr = (p >> 16) & 0xff;
+                let pg = (p >> 8) & 0xff;
+                let pb = p & 0xff;
+                if pr + pg + pb < 16 && sa < 210 {
+                    if !is_turret {
+                        pixels[dst_row + px] = p;
+                    }
+                    continue;
+                }
+            } else if (p & OPAQUE_FLAG) != OPAQUE_FLAG {
+                continue;
+            }
+            let out_alpha = if src.has_partial_alpha { sa << 24 } else { OPAQUE_FLAG };
+
+            let n_scorch = smoke_fbm((px as f32) * 0.16, py_f, seed);
+            let dx = dx_o * inv_rx;
+            let dy = dy_o * inv_ry;
+            let d_center = (dx * dx + dy * dy).sqrt();
+
+            // Jagged blast bite carved out of upper/side armor (variant-distinct damage silhouette!)
+            if variant == 2 && dy < -0.18 && dx > 0.08 && n_scorch > 0.56 {
+                continue;
+            }
+            if variant == 0 && !is_turret && d_center < 0.24 && n_scorch < 0.52 {
+                // Dark hollow blown turret-ring cavity!
+                pixels[dst_row + px] = out_alpha | (12 << 16) | (10 << 8) | 10;
+                continue;
+            }
+            if dy < -0.25 && n_scorch > 0.70 && ((px + py + seed as usize) & 3) == 0 {
+                continue;
+            }
+
+            let r = ((p >> 16) & 0xff) as f32;
+            let g = ((p >> 8) & 0xff) as f32;
+            let b = (p & 0xff) as f32;
+            let luma = r * 0.299 + g * 0.587 + b * 0.114;
+
+            let (nr, ng, nb) = if luma < 28.0 {
+                (10.0, 9.0, 10.0)
+            } else {
+                let soot = (0.26 + n_scorch * 0.34).clamp(0.18, 0.58);
+                let blast_center = (1.0 - d_center * 0.65).clamp(0.0, 1.0);
+                let char_l = (luma * soot * (1.0 - blast_center * 0.36)).clamp(14.0, 98.0);
+                let rust_boost = if variant == 2 { 76.0 } else { 54.0 };
+                let rust = if n_scorch > 0.52 { (n_scorch - 0.52) * rust_boost } else { 0.0 };
+                // Keep a faint 18% echo of original unit paint so Blue/Red & faction metal still reads!
+                let rr = (char_l * 0.90 + r * 0.12 + rust * 1.15).clamp(12.0, 124.0);
+                let gg = (char_l * 0.84 + g * 0.10 + rust * 0.52).clamp(11.0, 102.0);
+                let bb = (char_l * 0.80 + b * 0.12 + rust * 0.22).clamp(11.0, 98.0);
+                (rr, gg, bb)
+            };
+            pixels[dst_row + px] = out_alpha | ((nr as u32) << 16) | ((ng as u32) << 8) | (nb as u32);
+        }
+    }
+    let mut sp = Sprite::new(w, h, src.anchor_x, src.anchor_y, pixels);
+    sp.has_partial_alpha = src.has_partial_alpha;
+    sp
+}
+
+/// Build a bespoke charred, nose-dived / wing-snapped / inverted crashed airframe wreck
+/// directly from THAT EXACT DRONE / VTOL / GUNSHIP'S 3D sprite (`variant 0..=2`)!
+fn build_crashed_air_wreck_sprite(src: &Sprite, seed: u32, variant: u8) -> Sprite {
+    let w = src.w;
+    let h = src.h;
+    let mut pixels = vec![0u32; w * h];
+    let cx = (w as f32) * 0.5;
+    let cy = (h as f32) * 0.5;
+    let (angle_rad, crush_y, shear_wing): (f32, f32, bool) = match variant % 3 {
+        0 => ( 0.46, 0.86, true),  // Nose-dived & one wing sheared off!
+        1 => (-0.32, 0.74, false), // Belly-skidded & flattened cracked airframe!
+        _ => ( 2.86, 0.82, true),  // Flipped inverted/upside-down on the dirt!
+    };
+    let cos_a = (-angle_rad).cos();
+    let sin_a = (-angle_rad).sin();
+    let inv_crush = 1.0 / crush_y;
+    let inv_rx = 1.0 / ((w as f32) * 0.34);
+    let inv_ry = 1.0 / ((h as f32) * 0.34);
+
+    for py in 0..h {
+        let dy_o = (py as f32) - cy;
+        let dst_row = py * w;
+        let py_f = (py as f32) * 0.18;
+        for px in 0..w {
+            let dx_o = (px as f32) - cx;
+            // Shear one wing outward/cracked in variant 0 & 2 for broken airframe silhouette!
+            let wing_crack = if shear_wing && dx_o > (w as f32) * 0.14 { 3.5 } else { 0.0 };
+            let sx_f = cx + (dx_o - wing_crack) * cos_a - (dy_o * inv_crush) * sin_a;
+            let sy_f = cy + (dx_o - wing_crack) * sin_a + (dy_o * inv_crush) * cos_a;
+            let sxi = sx_f.round() as i32;
+            let syi = sy_f.round() as i32;
+            if sxi < 0 || sxi >= w as i32 || syi < 0 || syi >= h as i32 {
+                continue;
+            }
+            let p = src.pixels[(syi as usize) * w + (sxi as usize)];
+            let sa = p >> 24;
+            if src.has_partial_alpha {
+                if sa < 12 { continue; }
+            } else if (p & OPAQUE_FLAG) != OPAQUE_FLAG {
+                continue;
+            }
+            let out_alpha = if src.has_partial_alpha { sa << 24 } else { OPAQUE_FLAG };
+            let n_scorch = smoke_fbm((px as f32) * 0.18, py_f, seed);
+            let dx = dx_o * inv_rx;
+            let dy = dy_o * inv_ry;
+            let d_center = (dx * dx + dy * dy).sqrt();
+            if shear_wing && (dx_o - (w as f32) * 0.14).abs() < 2.2 && n_scorch > 0.36 {
+                continue; // Visible snapped wing gap!
+            }
+            if d_center < 0.22 && n_scorch < 0.42 {
+                pixels[dst_row + px] = out_alpha | (12 << 16) | (10 << 8) | 11;
+                continue;
+            }
+
+            let r = ((p >> 16) & 0xff) as f32;
+            let g = ((p >> 8) & 0xff) as f32;
+            let b = (p & 0xff) as f32;
+            let luma = r * 0.299 + g * 0.587 + b * 0.114;
+            let (nr, ng, nb) = if luma < 26.0 {
+                (10.0, 9.0, 10.0)
+            } else {
+                let soot = (0.30 + n_scorch * 0.34).clamp(0.20, 0.62);
+                let char_l = (luma * soot).clamp(14.0, 108.0);
+                let rust = if n_scorch > 0.55 { (n_scorch - 0.55) * 60.0 } else { 0.0 };
+                let rr = (char_l * 0.90 + r * 0.14 + rust * 1.15).clamp(12.0, 132.0);
+                let gg = (char_l * 0.86 + g * 0.12 + rust * 0.52).clamp(11.0, 114.0);
+                let bb = (char_l * 0.84 + b * 0.14 + rust * 0.24).clamp(12.0, 116.0);
+                (rr, gg, bb)
+            };
+            pixels[dst_row + px] = out_alpha | ((nr as u32) << 16) | ((ng as u32) << 8) | (nb as u32);
+        }
+    }
+    let mut sp = Sprite::new(w, h, (w as i32) / 2, ((h as f32) * 0.58) as i32, pixels);
+    sp.has_partial_alpha = src.has_partial_alpha;
+    sp
+}
+
+/// Gently weather & mute a 3D fallen combat droid corpse sprite so it stays clearly recognizable as a
+/// dead metal droid (with muted team trim) lying flat beneath bright active units!
+fn build_droid_corpse_sprite(src: &Sprite, seed: u32) -> Sprite {
+    let w = src.w;
+    let h = src.h;
+    let mut pixels = vec![0u32; w * h];
+    for py in 0..h {
+        let (rx0, rx1) = src.row_bounds[py];
+        if rx0 >= rx1 { continue; }
+        let row = py * w;
+        let py_f = (py as f32) * 0.22;
+        for px in (rx0 as usize)..(rx1 as usize) {
+            let p = src.pixels[row + px];
+            if p == 0 { continue; }
+            if p == SHADOW_FLAG {
+                pixels[row + px] = SHADOW_FLAG;
+                continue;
+            }
+            if (p & OPAQUE_FLAG) != OPAQUE_FLAG { continue; }
+            let r = ((p >> 16) & 0xff) as f32;
+            let g = ((p >> 8) & 0xff) as f32;
+            let b = (p & 0xff) as f32;
+            let luma = r * 0.299 + g * 0.587 + b * 0.114;
+            let (nr, ng, nb) = if luma < 26.0 {
+                (11.0, 10.0, 12.0)
+            } else {
+                let n = smoke_fbm((px as f32) * 0.22, py_f, seed);
+                let sat_keep = 0.58f32;
+                let dim = (0.64 + n * 0.16).clamp(0.54, 0.80);
+                let rr = ((luma * (1.0 - sat_keep) + r * sat_keep) * dim).clamp(12.0, 175.0);
+                let gg = ((luma * (1.0 - sat_keep) + g * sat_keep) * dim).clamp(12.0, 175.0);
+                let bb = ((luma * (1.0 - sat_keep) + b * sat_keep) * dim).clamp(13.0, 185.0);
+                (rr, gg, bb)
+            };
+            pixels[row + px] = OPAQUE_FLAG | ((nr as u32) << 16) | ((ng as u32) << 8) | (nb as u32);
+        }
+    }
+    Sprite::new(w, h, src.anchor_x, src.anchor_y, pixels)
+}
+
+/// Raymarch 8 isometric facings of a 3D fallen combat droid corpse (`role 0..6, pose 0..3`, both teams at once)!
+fn bake_droid_corpse_pair(role: usize, pose: usize, sz: usize) -> (Vec<Sprite>, Vec<Sprite>) {
+    const FACINGS: usize = 8;
+    let kind = match role {
+        1 => ModelKind::CorpseDroidShield,
+        2 => ModelKind::CorpseDroidHeavyWpn,
+        3 => ModelKind::CorpseDroidJetpack,
+        4 => ModelKind::CorpseDroidStealth,
+        5 => ModelKind::CorpseDroidExo,
+        _ => ModelKind::CorpseDroid,
+    };
+    let span = if role == 5 { 2.40 } else { 2.20 };
+    let mut team0 = Vec::with_capacity(FACINGS);
+    let mut team1 = Vec::with_capacity(FACINGS);
+    for f in 0..FACINGS {
+        let yaw = (f as f32) * (std::f32::consts::TAU / FACINGS as f32);
+        let (bf0, bf1) = bake_iso_frame_pair(kind, 0, 0, yaw, pose as u8, sz, sz, span, 0.58, true);
+        let sp0 = Sprite::new(bf0.w, bf0.h, bf0.anchor_x, bf0.anchor_y, bf0.pixels);
+        let sp1 = Sprite::new(bf1.w, bf1.h, bf1.anchor_x, bf1.anchor_y, bf1.pixels);
+        let seed = (role as u32) * 151 + (pose as u32) * 53 + (f as u32) * 17;
+        team0.push(build_droid_corpse_sprite(&sp0, seed));
+        team1.push(build_droid_corpse_sprite(&sp1, seed + 11));
+    }
+    (team0, team1)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn parse_json_field<'a>(txt: &'a str, key: &str) -> Option<&'a str> {
+    let needle = format!("\"{key}\"");
+    let pos = txt.find(&needle)?;
+    let rest = &txt[pos + needle.len()..];
+    let colon = rest.find(':')?;
+    let val = rest[colon + 1..].trim_start();
+    let end = val.find([',', '}', '\n', '\r']).unwrap_or(val.len());
+    Some(val[..end].trim().trim_matches('"'))
+}
+
+fn decode_webp_bytes(
+    bytes: &[u8],
+    cols: usize,
+    rows: usize,
+    fw: usize,
+    fh: usize,
+    anchor_x: i32,
+    anchor_y: i32,
+) -> Option<Vec<Sprite>> {
+    let mut dec = image_webp::WebPDecoder::new(std::io::Cursor::new(bytes)).ok()?;
+    let (img_w, img_h) = dec.dimensions();
+    let has_alpha = dec.has_alpha();
+    let bpp = if has_alpha { 4 } else { 3 };
+    let mut raw = vec![0u8; (img_w as usize) * (img_h as usize) * bpp];
+    dec.read_image(&mut raw).ok()?;
+
+    let iw = img_w as usize;
+    let ih = img_h as usize;
+    if iw < cols * fw || ih < rows * fh {
+        return None;
+    }
+
+    let mut frames = Vec::with_capacity(cols * rows);
+    for r in 0..rows {
+        for c in 0..cols {
+            let mut pixels = vec![0u32; fw * fh];
+            let sx0 = c * fw;
+            let sy0 = r * fh;
+            for y in 0..fh {
+                let row_src = (sy0 + y) * iw;
+                let row_dst = y * fw;
+                for x in 0..fw {
+                    let off = (row_src + sx0 + x) * bpp;
+                    let cr = raw[off] as u32;
+                    let cg = raw[off + 1] as u32;
+                    let cb = raw[off + 2] as u32;
+                    let ca = if has_alpha { raw[off + 3] as u32 } else { 255 };
+                    if ca >= 4 {
+                        pixels[row_dst + x] = (ca << 24) | (cr << 16) | (cg << 8) | cb;
+                    }
+                }
+            }
+            let mut sp = Sprite::new(fw, fh, anchor_x, anchor_y, pixels);
+            sp.has_partial_alpha = true;
+            frames.push(sp);
+        }
+    }
+    Some(frames)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn decode_webp_sheet(
+    path: &std::path::Path,
+    cols: usize,
+    rows: usize,
+    fw: usize,
+    fh: usize,
+    anchor_x: i32,
+    anchor_y: i32,
+) -> Option<Vec<Sprite>> {
+    let bytes = fs::read(path).ok()?;
+    decode_webp_bytes(&bytes, cols, rows, fw, fh, anchor_x, anchor_y)
+}
+
+fn clone_sprites(src: &[Sprite]) -> Vec<Sprite> {
+    src.iter()
+        .map(|s| {
+            let mut c = Sprite::new(s.w, s.h, s.anchor_x, s.anchor_y, s.pixels.clone());
+            c.has_partial_alpha = s.has_partial_alpha;
+            c
+        })
+        .collect()
+}
+
+fn clone_sprites_with_anchor(src: &[Sprite], ax: i32, ay: i32) -> Vec<Sprite> {
+    src.iter()
+        .map(|s| {
+            let mut c = Sprite::new(s.w, s.h, ax, ay, s.pixels.clone());
+            c.has_partial_alpha = s.has_partial_alpha;
+            c
+        })
+        .collect()
+}
+
+fn split_3pose_sprites(all: Vec<Sprite>, facings: usize) -> Option<[Vec<Sprite>; 3]> {
+    if facings == 0 || all.len() < facings * 3 {
+        return None;
+    }
+    let mut it = all.into_iter();
+    let p0: Vec<Sprite> = it.by_ref().take(facings).collect();
+    let p1: Vec<Sprite> = it.by_ref().take(facings).collect();
+    let p2: Vec<Sprite> = it.by_ref().take(facings).collect();
+    Some([p0, p1, p2])
+}
+
+#[derive(Clone, Copy)]
+struct No3dUnitEntry {
+    fw: usize,
+    fh: usize,
+    facings: usize,
+    anims: usize,
+    ax: i32,
+    ay: i32,
+    rscale: f32,
+    pelvis_scale: f32,
+    body_blob: u32,
+    tur_blob: u32,
+}
+
+#[derive(Clone, Copy)]
+struct No3dDeathEntry {
+    slot: usize,
+    fw: usize,
+    fh: usize,
+    facings: usize,
+    ax: i32,
+    ay: i32,
+    blob_idx: u32,
+}
+
+struct No3dPack {
+    raw: Vec<u8>,
+    blobs: Vec<(usize, usize)>,
+    units: HashMap<u16, No3dUnitEntry>,
+    corpses: Vec<No3dDeathEntry>,
+    mech_wrecks: Vec<No3dDeathEntry>,
+    #[cfg(target_arch = "wasm32")]
+    decoded_blobs: Vec<OnceLock<Option<Vec<Sprite>>>>,
+}
+
+impl No3dPack {
+    fn parse(raw: Vec<u8>) -> Option<Self> {
+        if raw.len() < 24 || &raw[0..4] != b"NO3D" {
+            return None;
+        }
+        let mut cur = 4usize;
+        let rd_u32 = |buf: &[u8], c: &mut usize| -> Option<u32> {
+            let sl = buf.get(*c..*c + 4)?;
+            *c += 4;
+            Some(u32::from_le_bytes([sl[0], sl[1], sl[2], sl[3]]))
+        };
+        let rd_u16 = |buf: &[u8], c: &mut usize| -> Option<u16> {
+            let sl = buf.get(*c..*c + 2)?;
+            *c += 2;
+            Some(u16::from_le_bytes([sl[0], sl[1]]))
+        };
+        let rd_i16 = |buf: &[u8], c: &mut usize| -> Option<i16> {
+            Some(rd_u16(buf, c)? as i16)
+        };
+        let rd_f32 = |buf: &[u8], c: &mut usize| -> Option<f32> {
+            Some(f32::from_bits(rd_u32(buf, c)?))
+        };
+
+        let ver = rd_u32(&raw, &mut cur)?;
+        if ver != 1 {
+            return None;
+        }
+        let n_blobs = rd_u32(&raw, &mut cur)? as usize;
+        let n_units = rd_u32(&raw, &mut cur)? as usize;
+        let n_corpses = rd_u32(&raw, &mut cur)? as usize;
+        let n_mech_wrecks = rd_u32(&raw, &mut cur)? as usize;
+
+        let mut blobs = Vec::with_capacity(n_blobs);
+        for _ in 0..n_blobs {
+            let blen = rd_u32(&raw, &mut cur)? as usize;
+            if cur.checked_add(blen)? > raw.len() {
+                return None;
+            }
+            blobs.push((cur, blen));
+            cur += blen;
+        }
+
+        let mut units = HashMap::with_capacity(n_units);
+        for _ in 0..n_units {
+            let uid = rd_u16(&raw, &mut cur)?;
+            let fw = rd_u16(&raw, &mut cur)? as usize;
+            let fh = rd_u16(&raw, &mut cur)? as usize;
+            let facings = rd_u16(&raw, &mut cur)? as usize;
+            let anims = rd_u16(&raw, &mut cur)? as usize;
+            let ax = rd_i16(&raw, &mut cur)? as i32;
+            let ay = rd_i16(&raw, &mut cur)? as i32;
+            let rscale = rd_f32(&raw, &mut cur)?;
+            let pelvis_scale = rd_f32(&raw, &mut cur)?;
+            let body_blob = rd_u32(&raw, &mut cur)?;
+            let tur_blob = rd_u32(&raw, &mut cur)?;
+            units.insert(
+                uid,
+                No3dUnitEntry { fw, fh, facings, anims, ax, ay, rscale, pelvis_scale, body_blob, tur_blob },
+            );
+        }
+
+        let mut corpses = Vec::with_capacity(n_corpses);
+        for _ in 0..n_corpses {
+            let slot = rd_u16(&raw, &mut cur)? as usize;
+            let fw = rd_u16(&raw, &mut cur)? as usize;
+            let fh = rd_u16(&raw, &mut cur)? as usize;
+            let facings = rd_u16(&raw, &mut cur)? as usize;
+            let ax = rd_i16(&raw, &mut cur)? as i32;
+            let ay = rd_i16(&raw, &mut cur)? as i32;
+            let blob_idx = rd_u32(&raw, &mut cur)?;
+            corpses.push(No3dDeathEntry { slot, fw, fh, facings, ax, ay, blob_idx });
+        }
+
+        let mut mech_wrecks = Vec::with_capacity(n_mech_wrecks);
+        for _ in 0..n_mech_wrecks {
+            let slot = rd_u16(&raw, &mut cur)? as usize;
+            let fw = rd_u16(&raw, &mut cur)? as usize;
+            let fh = rd_u16(&raw, &mut cur)? as usize;
+            let facings = rd_u16(&raw, &mut cur)? as usize;
+            let ax = rd_i16(&raw, &mut cur)? as i32;
+            let ay = rd_i16(&raw, &mut cur)? as i32;
+            let blob_idx = rd_u32(&raw, &mut cur)?;
+            mech_wrecks.push(No3dDeathEntry { slot, fw, fh, facings, ax, ay, blob_idx });
+        }
+
+        #[cfg(target_arch = "wasm32")]
+        let decoded_blobs = (0..n_blobs).map(|_| OnceLock::new()).collect();
+
+        Some(Self {
+            raw,
+            blobs,
+            units,
+            corpses,
+            mech_wrecks,
+            #[cfg(target_arch = "wasm32")]
+            decoded_blobs,
+        })
+    }
+
+    #[inline]
+    fn blob_bytes(&self, idx: u32) -> Option<&[u8]> {
+        let &(off, len) = self.blobs.get(idx as usize)?;
+        self.raw.get(off..off + len)
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+static WASM_NO3D_PACK: OnceLock<No3dPack> = OnceLock::new();
+
+/// Install the deduplicated `NO3D` v1 3D sprite pack fetched by Browser WASM before launching!
+#[cfg(target_arch = "wasm32")]
+pub fn install_unit_pack_3d(bytes: Vec<u8>) -> bool {
+    let Some(pack) = No3dPack::parse(bytes) else {
+        return false;
+    };
+    WASM_NO3D_PACK.set(pack).is_ok()
+}
+
+#[cfg(target_arch = "wasm32")]
+fn decode_wasm_no3d_unit_sheet(uid: u16, code: &'static str, name: &'static str) -> Option<UnitSheet> {
+    let pack = WASM_NO3D_PACK.get()?;
+    let e = pack.units.get(&uid)?;
+    let b_idx = e.body_blob as usize;
+    let body_ref = pack.decoded_blobs.get(b_idx)?.get_or_init(|| {
+        let bytes = pack.blob_bytes(e.body_blob)?;
+        decode_webp_bytes(bytes, e.facings, e.anims, e.fw, e.fh, e.ax, e.ay)
+    });
+    let body0 = clone_sprites_with_anchor(body_ref.as_ref()?, e.ax, e.ay);
+    let body1 = clone_sprites(&body0);
+    let turret = if e.tur_blob != u32::MAX {
+        let t_idx = e.tur_blob as usize;
+        let t_ref = pack.decoded_blobs.get(t_idx)?.get_or_init(|| {
+            let bytes = pack.blob_bytes(e.tur_blob)?;
+            decode_webp_bytes(bytes, e.facings, 1, e.fw, e.fh, e.ax, e.ay)
+        });
+        t_ref.as_ref().map(|ts| {
+            let t0 = clone_sprites_with_anchor(ts, e.ax, e.ay);
+            let t1 = clone_sprites(&t0);
+            [t0, t1]
+        })
+    } else {
+        None
+    };
+    Some(UnitSheet {
+        code,
+        name,
+        facings: e.facings,
+        anim_frames: e.anims,
+        frame_w: e.fw,
+        frame_h: e.fh,
+        render_scale: e.rscale,
+        mech_pelvis_scale: e.pelvis_scale,
+        body: [body0, body1],
+        turret,
+        muzzle_px: Vec::new(),
+        muzzle_offsets: Vec::new(),
+    })
+}
+
+#[cfg(target_arch = "wasm32")]
+fn apply_wasm_no3d_deaths(
+    baked_corpses: &mut [Option<[Vec<Sprite>; 3]>; 6],
+    baked_mech_wrecks: &mut [Option<[Vec<Sprite>; 3]>; 9],
+) {
+    let Some(pack) = WASM_NO3D_PACK.get() else {
+        return;
+    };
+    for c in &pack.corpses {
+        if c.slot < baked_corpses.len() {
+            if let Some(bytes) = pack.blob_bytes(c.blob_idx) {
+                if let Some(all) = decode_webp_bytes(bytes, c.facings, 3, c.fw, c.fh, c.ax, c.ay) {
+                    baked_corpses[c.slot] = split_3pose_sprites(all, c.facings);
+                }
+            }
+        }
+    }
+    for mw in &pack.mech_wrecks {
+        if mw.slot < baked_mech_wrecks.len() {
+            if let Some(bytes) = pack.blob_bytes(mw.blob_idx) {
+                if let Some(all) = decode_webp_bytes(bytes, mw.facings, 3, mw.fw, mw.fh, mw.ax, mw.ay) {
+                    baked_mech_wrecks[mw.slot] = split_3pose_sprites(all, mw.facings);
+                }
+            }
+        }
+    }
+}
+
+/// Native parallel `NO3D` studio pack loader (`assets/unit_pack_3d.no3d`): decodes every unique
+/// deduplicated WebP blob ONCE across CPU threads and populates all units + 3D death sets!
+#[cfg(not(target_arch = "wasm32"))]
+fn apply_no3d_pack_from_disk(
+    units: &mut [UnitSheet],
+    extra_sheets: &mut [UnitSheet],
+    unit_sheet_map: &[u16; NUM_UNIT_TYPES],
+    baked_corpses: &mut [Option<[Vec<Sprite>; 3]>; 6],
+    baked_mech_wrecks: &mut [Option<[Vec<Sprite>; 3]>; 9],
+    n_threads: usize,
+) -> Option<std::time::SystemTime> {
+    let pack_candidates = [
+        PathBuf::from("assets/unit_pack_3d.no3d"),
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets/unit_pack_3d.no3d"),
+    ];
+    let pack_path = pack_candidates.into_iter().find(|p| p.is_file())?;
+    let mtime = fs::metadata(&pack_path).and_then(|m| m.modified()).ok();
+    let bytes = fs::read(&pack_path).ok()?;
+    let pack = No3dPack::parse(bytes)?;
+
+    // Collect unique blob decode jobs (blob_idx -> (cols, rows, fw, fh, ax, ay)) so shared hulls decode ONCE!
+    let mut job_map: HashMap<u32, (usize, usize, usize, usize, i32, i32)> = HashMap::new();
+    for e in pack.units.values() {
+        job_map.entry(e.body_blob).or_insert((e.facings, e.anims, e.fw, e.fh, e.ax, e.ay));
+        if e.tur_blob != u32::MAX {
+            job_map.entry(e.tur_blob).or_insert((e.facings, 1, e.fw, e.fh, e.ax, e.ay));
+        }
+    }
+    for c in &pack.corpses {
+        job_map.entry(c.blob_idx).or_insert((c.facings, 3, c.fw, c.fh, c.ax, c.ay));
+    }
+    for mw in &pack.mech_wrecks {
+        job_map.entry(mw.blob_idx).or_insert((mw.facings, 3, mw.fw, mw.fh, mw.ax, mw.ay));
+    }
+
+    let jobs: Vec<(u32, (usize, usize, usize, usize, i32, i32))> = job_map.into_iter().collect();
+    let q = Mutex::new(jobs.into_iter());
+    let pack_ref = &pack;
+    let decoded_pairs: Vec<(u32, Vec<Sprite>)> = std::thread::scope(|s| {
+        let mut handles = Vec::with_capacity(n_threads);
+        for _ in 0..n_threads {
+            let q_ref = &q;
+            handles.push(s.spawn(move || {
+                let mut local = Vec::new();
+                loop {
+                    let item = { q_ref.lock().unwrap().next() };
+                    let Some((bidx, (cols, rows, fw, fh, ax, ay))) = item else { break; };
+                    if let Some(raw_b) = pack_ref.blob_bytes(bidx) {
+                        if let Some(sp) = decode_webp_bytes(raw_b, cols, rows, fw, fh, ax, ay) {
+                            local.push((bidx, sp));
+                        }
+                    }
+                }
+                local
+            }));
+        }
+        handles.into_iter().flat_map(|h| h.join().expect("no3d decode")).collect()
+    });
+    let decoded: HashMap<u32, Vec<Sprite>> = decoded_pairs.into_iter().collect();
+
+    let mut u_cnt = 0usize;
+    for (&uid_u16, e) in &pack.units {
+        let uid = uid_u16 as usize;
+        if uid >= NUM_UNIT_TYPES { continue; }
+        let Some(b_src) = decoded.get(&e.body_blob) else { continue; };
+        let body0 = clone_sprites_with_anchor(b_src, e.ax, e.ay);
+        let body1 = clone_sprites(&body0);
+        let turret = if e.tur_blob != u32::MAX {
+            decoded.get(&e.tur_blob).map(|t_src| {
+                let t0 = clone_sprites_with_anchor(t_src, e.ax, e.ay);
+                let t1 = clone_sprites(&t0);
+                [t0, t1]
+            })
+        } else {
+            None
+        };
+        let slot = unit_sheet_map[uid] as usize;
+        let target: Option<&mut UnitSheet> = if slot < units.len() {
+            units.get_mut(slot)
+        } else {
+            extra_sheets.get_mut(slot - units.len())
+        };
+        if let Some(sheet) = target {
+            sheet.facings = e.facings;
+            sheet.anim_frames = e.anims;
+            sheet.frame_w = e.fw;
+            sheet.frame_h = e.fh;
+            sheet.render_scale = e.rscale;
+            sheet.mech_pelvis_scale = e.pelvis_scale;
+            sheet.body = [body0, body1];
+            sheet.turret = turret;
+            u_cnt += 1;
+        }
+    }
+
+    let mut c_cnt = 0usize;
+    for c in &pack.corpses {
+        if c.slot < baked_corpses.len() {
+            if let Some(src) = decoded.get(&c.blob_idx) {
+                let cl = clone_sprites_with_anchor(src, c.ax, c.ay);
+                if let Some(poses) = split_3pose_sprites(cl, c.facings) {
+                    baked_corpses[c.slot] = Some(poses);
+                    c_cnt += 1;
+                }
+            }
+        }
+    }
+    let mut m_cnt = 0usize;
+    for mw in &pack.mech_wrecks {
+        if mw.slot < baked_mech_wrecks.len() {
+            if let Some(src) = decoded.get(&mw.blob_idx) {
+                let cl = clone_sprites_with_anchor(src, mw.ax, mw.ay);
+                if let Some(poses) = split_3pose_sprites(cl, mw.facings) {
+                    baked_mech_wrecks[mw.slot] = Some(poses);
+                    m_cnt += 1;
+                }
+            }
+        }
+    }
+
+    eprintln!(
+        "[NO3D] Loaded {u_cnt} units, {c_cnt} 3D corpses, {m_cnt} 3D mech wrecks ({} unique WebP blobs) from {}",
+        decoded.len(),
+        pack_path.display()
+    );
+    mtime
+}
+
+/// Optional native studio override loader: scans `assets/baked_3d/*/meta.json` and hot-swaps
+/// high-res Blender Cycles RGBA WebP sprite sheets onto the matching `unit_id` slots!
+/// When `pack_mtime` is `Some(t)`, only reloads loose folders newer than the `.no3d` pack.
+#[cfg(not(target_arch = "wasm32"))]
+fn apply_baked_3d_overrides(
+    units: &mut [UnitSheet],
+    extra_sheets: &mut [UnitSheet],
+    unit_sheet_map: &[u16; NUM_UNIT_TYPES],
+    pack_mtime: Option<std::time::SystemTime>,
+) {
+    let dir_candidates = [
+        PathBuf::from("assets/baked_3d"),
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets/baked_3d"),
+    ];
+    let Some(base_dir) = dir_candidates.into_iter().find(|p| p.is_dir()) else {
+        return;
+    };
+    let Ok(entries) = fs::read_dir(&base_dir) else {
+        return;
+    };
+    let mut loaded = 0usize;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if !p.is_dir() { continue; }
+        let meta_path = p.join("meta.json");
+        if let Some(pt) = pack_mtime {
+            let meta_newer = fs::metadata(&meta_path)
+                .and_then(|m| m.modified())
+                .map(|mt| mt > pt)
+                .unwrap_or(false);
+            if !meta_newer {
+                continue;
+            }
+        }
+        let Ok(meta_txt) = fs::read_to_string(&meta_path) else { continue; };
+        let Some(uid) = parse_json_field(&meta_txt, "unit_id").and_then(|s| s.parse::<usize>().ok()) else { continue; };
+        if uid >= NUM_UNIT_TYPES { continue; }
+        let Some(fw) = parse_json_field(&meta_txt, "frame_w").and_then(|s| s.parse::<usize>().ok()) else { continue; };
+        let Some(fh) = parse_json_field(&meta_txt, "frame_h").and_then(|s| s.parse::<usize>().ok()) else { continue; };
+        let Some(facings) = parse_json_field(&meta_txt, "facings").and_then(|s| s.parse::<usize>().ok()) else { continue; };
+        let Some(anim_frames) = parse_json_field(&meta_txt, "anim_frames").and_then(|s| s.parse::<usize>().ok()) else { continue; };
+        let Some(anchor_x) = parse_json_field(&meta_txt, "anchor_x").and_then(|s| s.parse::<i32>().ok()) else { continue; };
+        let Some(anchor_y) = parse_json_field(&meta_txt, "anchor_y").and_then(|s| s.parse::<i32>().ok()) else { continue; };
+        let Some(render_scale) = parse_json_field(&meta_txt, "render_scale").and_then(|s| s.parse::<f32>().ok()) else { continue; };
+        let world_span = parse_json_field(&meta_txt, "world_span").and_then(|s| s.parse::<f32>().ok()).unwrap_or(0.0);
+        let legs_h = parse_json_field(&meta_txt, "legs_h").and_then(|s| s.parse::<f32>().ok()).unwrap_or(0.0);
+        let has_turret = parse_json_field(&meta_txt, "has_turret") == Some("true");
+
+        let body_path = p.join("body.webp");
+        let Some(body0) = decode_webp_sheet(&body_path, facings, anim_frames, fw, fh, anchor_x, anchor_y) else {
+            continue;
+        };
+        let body1 = clone_sprites(&body0);
+        let turret = if has_turret {
+            let t_path = p.join("turret.webp");
+            decode_webp_sheet(&t_path, facings, 1, fw, fh, anchor_x, anchor_y).map(|t0| {
+                let t1 = clone_sprites(&t0);
+                [t0, t1]
+            })
+        } else {
+            None
+        };
+
+        let slot = unit_sheet_map[uid] as usize;
+        let target: Option<&mut UnitSheet> = if slot < units.len() {
+            units.get_mut(slot)
+        } else {
+            extra_sheets.get_mut(slot - units.len())
+        };
+        if let Some(sheet) = target {
+            sheet.facings = facings;
+            sheet.anim_frames = anim_frames;
+            sheet.frame_w = fw;
+            sheet.frame_h = fh;
+            sheet.render_scale = render_scale;
+            sheet.mech_pelvis_scale = if world_span > 0.01 && legs_h > 0.01 {
+                (fh as f32 / world_span) * legs_h
+            } else {
+                0.0
+            };
+            sheet.body = [body0, body1];
+            sheet.turret = turret;
+            loaded += 1;
+        }
+    }
+    if loaded > 0 {
+        eprintln!("[3D-SPRITES] Loaded {loaded} high-res Blender Cycles unit sheet(s) from {}", base_dir.display());
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn apply_baked_3d_deaths(
+    baked_corpses: &mut [Option<[Vec<Sprite>; 3]>; 6],
+    baked_mech_wrecks: &mut [Option<[Vec<Sprite>; 3]>; 9],
+    pack_mtime: Option<std::time::SystemTime>,
+) {
+    let dir_candidates = [
+        PathBuf::from("assets/baked_3d/deaths"),
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets/baked_3d/deaths"),
+    ];
+    let Some(base_dir) = dir_candidates.into_iter().find(|p| p.is_dir()) else {
+        return;
+    };
+    let corpse_names = [
+        "corpse_aegis_trooper",  // 0: AEGIS line/heavy
+        "corpse_aegis_recon",    // 1: AEGIS recon/exo
+        "corpse_ferrum_trooper", // 2: FERRUM trooper
+        "corpse_ferrum_exo",     // 3: FERRUM exosuit/overseer
+        "corpse_chimera_stalker",// 4: CHIMERA stalker
+        "corpse_chimera_chitin", // 5: CHIMERA chitin exo
+    ];
+    let mech_names = [
+        ("mech_aegis_strider",  0), // fac=0, fam=0 (Strider)
+        ("mech_aegis_quad",     1), // fac=0, fam=1 (Thor Quad)
+        ("mech_ferrum_goliath", 4), // fac=1, fam=1 (Goliath Quad)
+        ("mech_chimera_gorgon", 6), // fac=2, fam=0 (Mantis-Prime biped)
+        ("mech_chimera_gorgon", 7), // fac=2, fam=1 (Gorgon heavy)
+        ("mech_chimera_spider", 8), // fac=2, fam=2 (Spider-4)
+    ];
+
+    let load_3pose = |p: &Path| -> Option<[Vec<Sprite>; 3]> {
+        let meta_path = p.join("meta.json");
+        if let Some(pt) = pack_mtime {
+            let meta_newer = fs::metadata(&meta_path)
+                .and_then(|m| m.modified())
+                .map(|mt| mt > pt)
+                .unwrap_or(false);
+            if !meta_newer {
+                return None;
+            }
+        }
+        let meta_txt = fs::read_to_string(&meta_path).ok()?;
+        let fw = parse_json_field(&meta_txt, "frame_w")?.parse::<usize>().ok()?;
+        let fh = parse_json_field(&meta_txt, "frame_h")?.parse::<usize>().ok()?;
+        let facings = parse_json_field(&meta_txt, "facings")?.parse::<usize>().ok()?;
+        let ax = parse_json_field(&meta_txt, "anchor_x")?.parse::<i32>().ok()?;
+        let ay = parse_json_field(&meta_txt, "anchor_y")?.parse::<i32>().ok()?;
+        let all = decode_webp_sheet(&p.join("sheet.webp"), facings, 3, fw, fh, ax, ay)?;
+        split_3pose_sprites(all, facings)
+    };
+
+    let mut c_cnt = 0usize;
+    for (slot, name) in corpse_names.iter().enumerate() {
+        let p = base_dir.join(name);
+        if p.is_dir() {
+            if let Some(poses) = load_3pose(&p) {
+                baked_corpses[slot] = Some(poses);
+                c_cnt += 1;
+            }
+        }
+    }
+    let mut m_cnt = 0usize;
+    for &(name, slot) in &mech_names {
+        let p = base_dir.join(name);
+        if p.is_dir() {
+            if let Some(poses) = load_3pose(&p) {
+                baked_mech_wrecks[slot] = Some(poses);
+                m_cnt += 1;
+            }
+        }
+    }
+    if c_cnt > 0 || m_cnt > 0 {
+        eprintln!("[3D-DEATHS] Loaded {c_cnt} 3D faction corpse set(s) & {m_cnt} 3D toppled mech wreck set(s)!");
+    }
 }

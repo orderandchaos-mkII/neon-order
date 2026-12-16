@@ -1851,6 +1851,92 @@ table.ledger tr:hover td { background: rgba(56, 189, 248, 0.06); }
   flex-wrap: wrap;
 }
 
+/* ---- 30-Second Square 3D Unit Showreel Spotlight (inside Armory) ---- */
+.showreel-spotlight {
+  margin-top: 34px;
+  background: var(--bg-panel);
+  border: 1px solid var(--line-steel);
+  box-shadow: 0 22px 60px rgba(0, 0, 0, 0.65), 0 0 36px -10px var(--accent-tint);
+  overflow: hidden;
+}
+.showreel-body {
+  display: grid;
+  grid-template-columns: minmax(280px, 430px) 1fr;
+  align-items: stretch;
+}
+.showreel-stage {
+  background: #04060a;
+  aspect-ratio: 1 / 1;
+  border-right: 1px solid var(--line-hair);
+}
+.showreel-stage video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  background: #04060a;
+}
+.showreel-copy {
+  padding: 28px 32px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 14px;
+}
+.showreel-title {
+  font-family: var(--font-display);
+  font-size: clamp(1.55rem, 2.4vw, 2.05rem);
+  letter-spacing: 0.06em;
+  line-height: 1.1;
+  color: var(--txt-hi);
+  margin: 0;
+}
+.showreel-lead {
+  color: var(--txt-soft);
+  font-size: 0.94rem;
+  line-height: 1.62;
+  margin: 0;
+}
+.showreel-acts {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 4px 0 8px;
+}
+.showreel-act {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 14px;
+  padding: 9px 12px;
+  background: rgba(6, 11, 20, 0.72);
+  border: 1px solid var(--line-hair);
+  border-left-width: 3px;
+}
+.showreel-act.act-aegis { border-left-color: var(--aegis); }
+.showreel-act.act-ferrum { border-left-color: var(--ferrum); }
+.showreel-act.act-chimera { border-left-color: var(--chimera); }
+.showreel-act .act-tag {
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: var(--txt-hi);
+  min-width: 175px;
+}
+.showreel-act.act-aegis .act-tag { color: var(--aegis); }
+.showreel-act.act-ferrum .act-tag { color: var(--ferrum); }
+.showreel-act.act-chimera .act-tag { color: var(--chimera); }
+.showreel-act .act-units {
+  font-size: 0.84rem;
+  color: var(--txt-soft);
+}
+@media (max-width: 900px) {
+  .showreel-body { grid-template-columns: 1fr; }
+  .showreel-stage { border-right: none; border-bottom: 1px solid var(--line-hair); max-width: 480px; width: 100%; margin: 0 auto; }
+  .showreel-copy { padding: 22px 20px; }
+}
+
 .gallery-grid {
   display: grid;
   grid-template-columns: repeat(12, 1fr);

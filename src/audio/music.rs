@@ -66,7 +66,7 @@ impl MusicTrack {
         match self {
             Self::Menu => "QUIETUS // WIND OVER ASH",
             Self::FuldaSprawl => "ASHES OF SECTOR 07",
-            Self::BlackForest => "HOLLOW TIMBER",
+            Self::BlackForest => "DARK TIMBER",
             Self::BlackoutAirfield => "RUST & JET WASH",
         }
     }
@@ -571,7 +571,7 @@ mod tests {
         let expected = [
             (MusicTrack::Menu, 3_456_000usize),
             (MusicTrack::FuldaSprawl, 2_764_800usize),
-            (MusicTrack::BlackForest, 2_880_000usize),
+            (MusicTrack::BlackForest, 3_072_000usize),
             (MusicTrack::BlackoutAirfield, 3_072_000usize),
         ];
         for (track, exp_frames) in expected {

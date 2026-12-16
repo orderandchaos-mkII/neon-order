@@ -128,11 +128,16 @@ impl Simulation {
     #[inline]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn push_event(&mut self, kind: u8, team: u8, x0: i32, y0: i32, x1: i32, y1: i32, val: i16, text: &'static str) {
+        self.push_event_unit(kind, team, x0, y0, x1, y1, val, -1, text);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn push_event_unit(&mut self, kind: u8, team: u8, x0: i32, y0: i32, x1: i32, y1: i32, val: i16, src_unit: i16, text: &'static str) {
         if !self.emit_visual_events || self.ev_count >= MAX_EVENTS {
             return;
         }
         self.events[self.ev_count] = VisualEvent {
-            kind, team, x0: x0 as i16, y0: y0 as i16, x1: x1 as i16, y1: y1 as i16, val, text,
+            kind, team, x0: x0 as i16, y0: y0 as i16, x1: x1 as i16, y1: y1 as i16, val, src_unit, text,
         };
         self.ev_count += 1;
     }
@@ -324,25 +329,96 @@ impl Simulation {
         max_dist_px
     }
 
+    /// Exact weapon muzzle world coordinates `(mx_fp, my_fp, mz_px)` aligned with the unit's
+    /// rendered 16-way turret/walker pod or 8-way infantry barrel tip (deterministic integer Q24.8!).
+    pub fn unit_muzzle_world(s: &SimState, u: usize, shot_seq: u32, fam: u8) -> (i32, i32, i16) {
+        let base_x = s.u_x[u];
+        let base_y = s.u_y[u];
+        let tx = ((base_x >> (FP_SHIFT + 4)).clamp(0, MAP_W as i32 - 1)) as usize;
+        let ty = ((base_y >> (FP_SHIFT + 4)).clamp(0, MAP_H as i32 - 1)) as usize;
+        let el_z = if s.tile_elev[ty * MAP_W + tx] == 0 { -6 } else { 0 };
+        let ut = s.u_type[u];
+        let def = &UNIT_DEFS[ut as usize];
+
+        let stories = Self::unit_garrison_stories(s, u);
+        if stories > 0 {
+            return (base_x, base_y, (el_z + BLDG_ROOF_Z_PX[stories]) as i16);
+        }
+
+        let alt_sign: i32 = if (shot_seq & 1) == 0 { 1 } else { -1 };
+
+        // Determine facing angle quantized cleanly to match the rendered 3D sprite sheet facings!
+        let is_mech = matches!(
+            def.chassis_kind,
+            CHASSIS_MECH_STRIDER | CHASSIS_MECH_QUAD | CHASSIS_MECH_SPIDER
+        );
+        let uses_turret = !def.is_air && def.move_class != MOVE_INFANTRY && (is_mech || matches!(
+            def.chassis_kind,
+            CHASSIS_VEH_IFV | CHASSIS_VEH_MBT | CHASSIS_VEH_TD | CHASSIS_VEH_HOVER
+            | CHASSIS_VEH_FLAME | CHASSIS_VEH_APC | CHASSIS_VEH_SCOUT
+            | CHASSIS_ART_SPH | CHASSIS_ART_MLRS | CHASSIS_ART_MORTAR
+            | CHASSIS_AA_RADAR | CHASSIS_AA_SAM
+        ));
+        let raw_hdg = if uses_turret { s.u_turret_heading[u] } else { s.u_heading[u] };
+        let q_step: i32 = if def.move_class == MOVE_INFANTRY { 32 } else { 16 };
+        let q_hdg = (((((raw_hdg as i32) + q_step / 2) & 255) / q_step) * q_step) as i16;
+
+        // Quarter-pixel (q2) barrel forward reach & lateral right-side offset + Z height!
+        let (fwd_q2, rgt_q2, z_add): (i32, i32, i32) = if def.is_air {
+            (60, alt_sign * 30, 32)
+        } else if def.move_class == MOVE_INFANTRY {
+            match def.chassis_kind {
+                CHASSIS_INF_ATGM => (34, 9, 10),
+                CHASSIS_INF_SNIPER => (36, 7, 8),
+                CHASSIS_INF_EXOSUIT | CHASSIS_INF_OVERSEER => (32, 9, 9),
+                _ => (28, 7, 8),
+            }
+        } else if is_mech {
+            // Pod-mounted shoulder weapon walkers vs centerline-turret quad/spider walkers!
+            match ut {
+                // Gorgon (131) & Mantis-Prime (80): Right pod = Heavy Railgun, Left pod = Missile/Sonic
+                131 | 80 => {
+                    let side = if fam == DMG_KINETIC_AP { 34 } else { -34 };
+                    (70, side, 24)
+                }
+                // Dual-pod walkers (Vanguard 7, Warden 11, Bastion 21, Goliath 51, Flayer 82)
+                7 | 11 | 21 | 51 | 82 => (66, alt_sign * 34, 24),
+                // Turreted quad/spider walkers (Thor Quad 102, Sovereign 63, Tachikoma 77, Stalker TD 79)
+                _ => (72, 0, 20),
+            }
+        } else {
+            match def.chassis_kind {
+                CHASSIS_ART_SPH => (76, 0, 15),
+                CHASSIS_VEH_MBT | CHASSIS_VEH_TD | CHASSIS_VEH_HOVER => {
+                    let lat = if matches!(ut, 132 | 81) { alt_sign * 10 } else { 0 };
+                    (70, lat, 12)
+                }
+                CHASSIS_ART_MLRS | CHASSIS_AA_SAM | CHASSIS_ART_MORTAR => (34, alt_sign * 12, 16),
+                CHASSIS_VEH_IFV | CHASSIS_VEH_APC | CHASSIS_VEH_FLAME | CHASSIS_VEH_SCOUT | CHASSIS_AA_RADAR => {
+                    let lat = if matches!(ut, 6 | 10 | 27 | 42 | 43 | 58 | 87 | 98 | 116) {
+                        alt_sign * 10
+                    } else {
+                        0
+                    };
+                    (54, lat, 11)
+                }
+                _ => (44, 0, 10),
+            }
+        };
+
+        let fx = cos_256(q_hdg) as i32; // Q24.8
+        let fy = sin_256(q_hdg) as i32;
+        let rx = -fy;
+        let ry = fx;
+        let mx_fp = base_x + ((fwd_q2 * fx + rgt_q2 * rx) >> 2);
+        let my_fp = base_y + ((fwd_q2 * fy + rgt_q2 * ry) >> 2);
+        (mx_fp, my_fp, (el_z + z_add) as i16)
+    }
+
     /// Visual firing altitude in isometric Z pixels (for rooftop tracers & muzzle VFX!)
     #[inline]
     pub fn unit_firing_z_px(s: &SimState, u: usize) -> i16 {
-        let tx = ((s.u_x[u] >> (FP_SHIFT + 4)).clamp(0, MAP_W as i32 - 1)) as usize;
-        let ty = ((s.u_y[u] >> (FP_SHIFT + 4)).clamp(0, MAP_H as i32 - 1)) as usize;
-        let el_z = if s.tile_elev[ty * MAP_W + tx] == 0 { -6 } else { 0 };
-        let def = &UNIT_DEFS[s.u_type[u] as usize];
-        if def.is_air {
-            (el_z + 32) as i16
-        } else {
-            let stories = Self::unit_garrison_stories(s, u);
-            if stories > 0 {
-                (el_z + BLDG_ROOF_Z_PX[stories]) as i16
-            } else if def.move_class == MOVE_WALKER {
-                (el_z + 20) as i16
-            } else {
-                (el_z + 9) as i16
-            }
-        }
+        Self::unit_muzzle_world(s, u, 0, 0).2
     }
 
     fn rebuild_spatial_grid(&mut self, s: &SimState) {
@@ -535,13 +611,47 @@ impl Simulation {
         can_step_elevation(norm_path_class(move_class), tt_a, el_a, tt_b, el_b)
     }
 
+    #[inline(always)]
+    fn is_solid_obstacle_for(move_class: u8, tt: u8) -> bool {
+        matches!(tt, TERRAIN_BUILDING | TERRAIN_WALL)
+            || (move_class != MOVE_INFANTRY && move_class != MOVE_AIR_DRONE && !is_tile_passable(move_class, tt))
+    }
+
+    #[inline(always)]
+    fn can_step_tile_safe(
+        s: &SimState,
+        move_class: u8,
+        cur_tx: usize,
+        cur_ty: usize,
+        cur_tile: u8,
+        cur_elev: u8,
+        ntx: usize,
+        nty: usize,
+    ) -> bool {
+        let n_idx = nty * MAP_W + ntx;
+        if !Self::can_step_tile(move_class, cur_tile, cur_elev, s.tile_type[n_idx], s.tile_elev[n_idx]) {
+            return false;
+        }
+        // Strict corner-clip guard: diagonal steps across 1-tile walls/sandbags require BOTH orthogonal flanks passable!
+        if ntx != cur_tx && nty != cur_ty {
+            let c1 = cur_ty * MAP_W + ntx;
+            let c2 = nty * MAP_W + cur_tx;
+            if !Self::can_step_tile(move_class, cur_tile, cur_elev, s.tile_type[c1], s.tile_elev[c1])
+                || !Self::can_step_tile(move_class, cur_tile, cur_elev, s.tile_type[c2], s.tile_elev[c2])
+            {
+                return false;
+            }
+        }
+        true
+    }
+
     #[inline]
     fn is_heavy_slow_terrain(move_class: u8, tt: u8) -> bool {
         match move_class {
             MOVE_INFANTRY => matches!(tt, TERRAIN_FORD | TERRAIN_DENSE_COVER | TERRAIN_RUIN | TERRAIN_WRECK),
-            MOVE_WALKER => matches!(tt, TERRAIN_WATER | TERRAIN_FORD | TERRAIN_LIGHT_COVER),
-            MOVE_WHEEL_AMPHIB => matches!(tt, TERRAIN_WATER | TERRAIN_LIGHT_COVER | TERRAIN_HYDRO_FARM),
-            MOVE_WHEEL => matches!(tt, TERRAIN_FORD | TERRAIN_LIGHT_COVER | TERRAIN_HYDRO_FARM),
+            MOVE_WALKER => matches!(tt, TERRAIN_WATER | TERRAIN_FORD),
+            MOVE_WHEEL_AMPHIB => matches!(tt, TERRAIN_WATER | TERRAIN_HYDRO_FARM),
+            MOVE_WHEEL => matches!(tt, TERRAIN_FORD | TERRAIN_HYDRO_FARM),
             _ => false,
         }
     }
@@ -716,13 +826,13 @@ impl Simulation {
                 let fx0 = (px - nx_fp).clamp(TILE_FP, WORLD_W_FP - TILE_FP);
                 let fy0 = (py - ny_fp).clamp(TILE_FP, WORLD_H_FP - TILE_FP);
                 let ftt0 = s.tile_type[((fy0 >> (FP_SHIFT + 4)) as usize) * MAP_W + ((fx0 >> (FP_SHIFT + 4)) as usize)];
-                if matches!(ftt0, TERRAIN_BUILDING | TERRAIN_WALL | TERRAIN_WRECK) {
+                if Self::is_solid_obstacle_for(move_class, ftt0) || ftt0 == TERRAIN_WRECK {
                     return false;
                 }
                 let fx1 = (px + nx_fp).clamp(TILE_FP, WORLD_W_FP - TILE_FP);
                 let fy1 = (py + ny_fp).clamp(TILE_FP, WORLD_H_FP - TILE_FP);
                 let ftt1 = s.tile_type[((fy1 >> (FP_SHIFT + 4)) as usize) * MAP_W + ((fx1 >> (FP_SHIFT + 4)) as usize)];
-                if matches!(ftt1, TERRAIN_BUILDING | TERRAIN_WALL | TERRAIN_WRECK) {
+                if Self::is_solid_obstacle_for(move_class, ftt1) || ftt1 == TERRAIN_WRECK {
                     return false;
                 }
             }
@@ -753,24 +863,24 @@ impl Simulation {
         best.map(|(nx, ny, _)| (((nx * TILE_PX) + 8) << FP_SHIFT, ((ny * TILE_PX) + 8) << FP_SHIFT))
     }
 
-    /// Returns true if `(wx_fp, wy_fp)` is within `margin_fp` of an adjacent solid building/wall tile.
+    /// Returns true if `(wx_fp, wy_fp)` is within `margin_fp` of an adjacent solid obstacle tile for `move_class`.
     #[inline]
-    fn too_close_to_building(s: &SimState, wx_fp: i32, wy_fp: i32, margin_fp: i32) -> bool {
+    fn too_close_to_building(s: &SimState, move_class: u8, wx_fp: i32, wy_fp: i32, margin_fp: i32) -> bool {
         let tx = ((wx_fp >> (FP_SHIFT + 4)).clamp(0, MAP_W as i32 - 1)) as usize;
         let ty = ((wy_fp >> (FP_SHIFT + 4)).clamp(0, MAP_H as i32 - 1)) as usize;
         let lx = wx_fp & ((TILE_PX << FP_SHIFT) - 1);
         let ly = wy_fp & ((TILE_PX << FP_SHIFT) - 1);
         let hi = (TILE_PX << FP_SHIFT) - margin_fp;
-        if lx >= hi && tx + 1 < MAP_W && matches!(s.tile_type[ty * MAP_W + tx + 1], TERRAIN_BUILDING | TERRAIN_WALL) {
+        if lx >= hi && tx + 1 < MAP_W && Self::is_solid_obstacle_for(move_class, s.tile_type[ty * MAP_W + tx + 1]) {
             return true;
         }
-        if lx < margin_fp && tx > 0 && matches!(s.tile_type[ty * MAP_W + tx - 1], TERRAIN_BUILDING | TERRAIN_WALL) {
+        if lx < margin_fp && tx > 0 && Self::is_solid_obstacle_for(move_class, s.tile_type[ty * MAP_W + tx - 1]) {
             return true;
         }
-        if ly >= hi && ty + 1 < MAP_H && matches!(s.tile_type[(ty + 1) * MAP_W + tx], TERRAIN_BUILDING | TERRAIN_WALL) {
+        if ly >= hi && ty + 1 < MAP_H && Self::is_solid_obstacle_for(move_class, s.tile_type[(ty + 1) * MAP_W + tx]) {
             return true;
         }
-        if ly < margin_fp && ty > 0 && matches!(s.tile_type[(ty - 1) * MAP_W + tx], TERRAIN_BUILDING | TERRAIN_WALL) {
+        if ly < margin_fp && ty > 0 && Self::is_solid_obstacle_for(move_class, s.tile_type[(ty - 1) * MAP_W + tx]) {
             return true;
         }
         false
@@ -1186,7 +1296,7 @@ impl Simulation {
                         if instant_garrison && s.garrison_unit_into_building(u, b) {
                             let st_tier = s.b_stories[b].min(3) as usize;
                             let lbl = match st_tier {
-                                3 => "SPIRE +38% RNG!",
+                                3 => "SPIRE +45% RNG!",
                                 2 => "GARRISON +24% RNG",
                                 _ => "GARRISON +12% RNG",
                             };
@@ -2068,9 +2178,22 @@ impl Simulation {
     }
 
     fn spawn_fire(&mut self, s: &mut SimState, x_fp: i32, y_fp: i32, radius_px: i16, ttl: i16) {
+        // Deduplicate nearby active fires so sustained salvos feed one organic fire instead of stacking 5 bonfires!
+        for k in 0..MAX_FIRES {
+            if s.f_active[k] != 0 {
+                let dx = (s.f_x[k] - x_fp) >> FP_SHIFT;
+                let dy = (s.f_y[k] - y_fp) >> FP_SHIFT;
+                if dx * dx + dy * dy <= 22 * 22 {
+                    s.f_radius[k] = s.f_radius[k].max(radius_px);
+                    s.f_ttl[k] = s.f_ttl[k].max(ttl);
+                    return;
+                }
+            }
+        }
         for k in 0..MAX_FIRES {
             if s.f_active[k] == 0 {
                 s.f_active[k] = 1;
+                s.f_age[k] = 0;
                 s.f_x[k] = x_fp;
                 s.f_y[k] = y_fp;
                 s.f_radius[k] = radius_px;
@@ -2235,8 +2358,8 @@ impl Simulation {
     ) {
         for i in 0..MAX_PROJ {
             if s.p_active[i] == 0 {
-                let sx = s.u_x[src];
-                let sy = s.u_y[src];
+                let shot_seq = (s.tick as u32).wrapping_add(src as u32).wrapping_add(s.u_ammo[src] as u32);
+                let (sx, sy, src_z) = Self::unit_muzzle_world(s, src, shot_seq, fam);
                 let dx = (tx_fp - sx) >> FP_SHIFT;
                 let dy = (ty_fp - sy) >> FP_SHIFT;
                 let dist = isqrt((dx as i64) * (dx as i64) + (dy as i64) * (dy as i64)).max(1);
@@ -2251,7 +2374,7 @@ impl Simulation {
                 s.p_source_unit[i] = src as i16;
                 s.p_target_unit[i] = tgt_unit;
                 s.p_target_bldg[i] = tgt_bldg;
-                s.p_src_z[i] = Self::unit_firing_z_px(s, src);
+                s.p_src_z[i] = src_z;
                 s.p_damage[i] = dmg;
                 s.p_suppress[i] = supp;
                 s.p_pen[i] = pen;
@@ -2384,6 +2507,7 @@ impl Simulation {
                 if s.f_active[k] == 0 { continue; }
                 rem -= 1;
                 s.f_ttl[k] -= 1;
+                s.f_age[k] = s.f_age[k].saturating_add(1);
                 if (tick & 7) == 0 {
                     let fx = s.f_x[k];
                     let fy = s.f_y[k];
@@ -2995,7 +3119,7 @@ impl Simulation {
                         let (bcx, bcy) = s.building_center_px(tb);
                         let st_tier = s.b_stories[tb].min(3) as usize;
                         let lbl = match st_tier {
-                            3 => "SPIRE +38% RNG!",
+                            3 => "SPIRE +45% RNG!",
                             2 => "GARRISON +24% RNG",
                             _ => "GARRISON +12% RNG",
                         };
@@ -3246,10 +3370,10 @@ impl Simulation {
                 move_dist_px = dist_px;
 
                 let adj_wall = !def.is_air && (
-                    (cur_tx + 1 < MAP_W && matches!(s.tile_type[cur_ty * MAP_W + cur_tx + 1], TERRAIN_BUILDING | TERRAIN_WALL))
-                    || (cur_tx > 0 && matches!(s.tile_type[cur_ty * MAP_W + cur_tx - 1], TERRAIN_BUILDING | TERRAIN_WALL))
-                    || (cur_ty + 1 < MAP_H && matches!(s.tile_type[(cur_ty + 1) * MAP_W + cur_tx], TERRAIN_BUILDING | TERRAIN_WALL))
-                    || (cur_ty > 0 && matches!(s.tile_type[(cur_ty - 1) * MAP_W + cur_tx], TERRAIN_BUILDING | TERRAIN_WALL))
+                    (cur_tx + 1 < MAP_W && Self::is_solid_obstacle_for(nav_mc, s.tile_type[cur_ty * MAP_W + cur_tx + 1]))
+                    || (cur_tx > 0 && Self::is_solid_obstacle_for(nav_mc, s.tile_type[cur_ty * MAP_W + cur_tx - 1]))
+                    || (cur_ty + 1 < MAP_H && Self::is_solid_obstacle_for(nav_mc, s.tile_type[(cur_ty + 1) * MAP_W + cur_tx]))
+                    || (cur_ty > 0 && Self::is_solid_obstacle_for(nav_mc, s.tile_type[(cur_ty - 1) * MAP_W + cur_tx]))
                 );
 
                 if dist_px <= 5 {
@@ -3480,10 +3604,10 @@ impl Simulation {
                         if adj_wall {
                             let lx_fp = s.u_x[i] & ((TILE_PX << FP_SHIFT) - 1);
                             let ly_fp = s.u_y[i] & ((TILE_PX << FP_SHIFT) - 1);
-                            let east_blk = cur_tx + 1 < MAP_W && matches!(s.tile_type[cur_ty * MAP_W + cur_tx + 1], TERRAIN_BUILDING | TERRAIN_WALL);
-                            let west_blk = cur_tx > 0 && matches!(s.tile_type[cur_ty * MAP_W + cur_tx - 1], TERRAIN_BUILDING | TERRAIN_WALL);
-                            let south_blk = cur_ty + 1 < MAP_H && matches!(s.tile_type[(cur_ty + 1) * MAP_W + cur_tx], TERRAIN_BUILDING | TERRAIN_WALL);
-                            let north_blk = cur_ty > 0 && matches!(s.tile_type[(cur_ty - 1) * MAP_W + cur_tx], TERRAIN_BUILDING | TERRAIN_WALL);
+                            let east_blk = cur_tx + 1 < MAP_W && Self::is_solid_obstacle_for(nav_mc, s.tile_type[cur_ty * MAP_W + cur_tx + 1]);
+                            let west_blk = cur_tx > 0 && Self::is_solid_obstacle_for(nav_mc, s.tile_type[cur_ty * MAP_W + cur_tx - 1]);
+                            let south_blk = cur_ty + 1 < MAP_H && Self::is_solid_obstacle_for(nav_mc, s.tile_type[(cur_ty + 1) * MAP_W + cur_tx]);
+                            let north_blk = cur_ty > 0 && Self::is_solid_obstacle_for(nav_mc, s.tile_type[(cur_ty - 1) * MAP_W + cur_tx]);
 
                             if east_blk && lx_fp >= 3328 && step_x > 0 {
                                 step_x = if lx_fp >= 3648 && !west_blk { -20 } else { 0 };
@@ -3503,15 +3627,16 @@ impl Simulation {
 
                         let nx = (s.u_x[i] + step_x).clamp(TILE_FP, WORLD_W_FP - TILE_FP);
                         let ny = (s.u_y[i] + step_y).clamp(TILE_FP, WORLD_H_FP - TILE_FP);
-                        let n_idx = ((ny >> (FP_SHIFT + 4)) as usize) * MAP_W + ((nx >> (FP_SHIFT + 4)) as usize);
-                        if Self::can_step_tile(nav_mc, cur_tile, cur_elev, s.tile_type[n_idx], s.tile_elev[n_idx]) {
+                        let ntx = (nx >> (FP_SHIFT + 4)) as usize;
+                        let nty = (ny >> (FP_SHIFT + 4)) as usize;
+                        if Self::can_step_tile_safe(s, nav_mc, cur_tx, cur_ty, cur_tile, cur_elev, ntx, nty) {
                             s.u_x[i] = nx; s.u_y[i] = ny;
                             s.u_vx[i] = step_x; s.u_vy[i] = step_y;
                         } else {
                             wall_clipped = true;
                             let min_slide = (eff_spd_fp / 5).max(24);
-                            let ix_only = cur_ty * MAP_W + ((nx >> (FP_SHIFT + 4)) as usize);
-                            let iy_only = ((ny >> (FP_SHIFT + 4)) as usize) * MAP_W + cur_tx;
+                            let ix_only = cur_ty * MAP_W + ntx;
+                            let iy_only = nty * MAP_W + cur_tx;
                             if step_x.abs() >= min_slide
                                 && Self::can_step_tile(nav_mc, cur_tile, cur_elev, s.tile_type[ix_only], s.tile_elev[ix_only])
                             {
@@ -3573,6 +3698,88 @@ impl Simulation {
                 }
             } else {
                 s.u_stall_ticks[i] = 0;
+                // Autonomous Tactical Duck-to-Cover for stationary foot infantry under contact/fire:
+                // If an idle squad is exposed on open ground while fighting or suppressed, it automatically
+                // hustles up to 4 tiles (~64px) into the nearest uncrowded ground cover (sandbag battlement,
+                // pillbox, oil barrels, low wall, burnt car, deadwood, or ruin) without leaving its sector!
+                if s.phase == PHASE_BATTLE
+                    && s.u_state[i] == STATE_IDLE
+                    && def.move_class == MOVE_INFANTRY
+                    && !def.is_air
+                    && !def.is_command
+                    && s.u_garrison_bldg[i] < 0
+                    && s.u_load_target[i] < 0
+                    && s.u_target_bldg[i] == BLDG_NONE
+                    && s.u_fire_pos_active[i] == 0
+                    && coh < 4
+                    && (tgt >= 0 || s.u_stress[i] > 0)
+                    && (((i as i32) + tick) & 15) == 0
+                    && !matches!(cur_tile, TERRAIN_LIGHT_COVER | TERRAIN_DENSE_COVER | TERRAIN_RUIN | TERRAIN_WRECK)
+                {
+                    let cur_z = s.tile_zone[cur_ty * MAP_W + cur_tx];
+                    let ux_px = s.u_x[i] >> FP_SHIFT;
+                    let uy_px = s.u_y[i] >> FP_SHIFT;
+                    let foe_xy = if tgt >= 0 && (tgt as usize) < MAX_UNITS && s.u_active[tgt as usize] != 0 {
+                        Some((s.u_x[tgt as usize] >> FP_SHIFT, s.u_y[tgt as usize] >> FP_SHIFT))
+                    } else {
+                        None
+                    };
+                    let mut best_cov: Option<(i32, i32, i32)> = None;
+                    for dy in -4..=4i32 {
+                        for dx in -4..=4i32 {
+                            let d2 = dx * dx + dy * dy;
+                            if d2 == 0 || d2 > 16 { continue; }
+                            let tx = (cur_tx as i32) + dx;
+                            let ty = (cur_ty as i32) + dy;
+                            if tx < 3 || tx >= MAP_W as i32 - 3 || ty < 3 || ty >= MAP_H as i32 - 3 { continue; }
+                            let tidx = (ty as usize) * MAP_W + (tx as usize);
+                            let tt = s.tile_type[tidx];
+                            if !matches!(tt, TERRAIN_LIGHT_COVER | TERRAIN_DENSE_COVER | TERRAIN_RUIN | TERRAIN_WRECK) {
+                                continue;
+                            }
+                            if cur_z >= 0 && s.tile_zone[tidx] != cur_z { continue; }
+                            let wx = tx * TILE_PX + 8;
+                            let wy = ty * TILE_PX + 8;
+                            // Skip cover tiles already occupied by another friendly squad so squads fan out!
+                            let gcx = ((wx << FP_SHIFT) >> GRID_SHIFT).clamp(0, GRID_W as i32 - 1) as usize;
+                            let gcy = ((wy << FP_SHIFT) >> GRID_SHIFT).clamp(0, GRID_H as i32 - 1) as usize;
+                            let mut occupied = false;
+                            let mut o = self.cell_head_t[(team as usize) & 1][gcy * GRID_W + gcx];
+                            while o != -1 {
+                                let oi = o as usize;
+                                if oi != i && !UNIT_DEFS[s.u_type[oi] as usize].is_air {
+                                    let odx = (s.u_x[oi] >> FP_SHIFT) - wx;
+                                    let ody = (s.u_y[oi] >> FP_SHIFT) - wy;
+                                    if odx * odx + ody * ody < 20 * 20 {
+                                        occupied = true;
+                                        break;
+                                    }
+                                }
+                                o = self.unit_next_t[oi];
+                            }
+                            if occupied { continue; }
+                            // Don't sprint straight toward an enemy if retreating/sidestepping is available
+                            let mut foe_bias = 0i32;
+                            if let Some((fx, fy)) = foe_xy {
+                                let d2_cur = ((ux_px - fx) as i64).pow(2) + ((uy_px - fy) as i64).pow(2);
+                                let d2_new = ((wx - fx) as i64).pow(2) + ((wy - fy) as i64).pow(2);
+                                if d2_new + 32 * 32 < d2_cur {
+                                    foe_bias = -25;
+                                }
+                            }
+                            let base_val = if tt == TERRAIN_DENSE_COVER { 90 } else { 85 };
+                            let sc = base_val + foe_bias - d2 * 5;
+                            if best_cov.is_none_or(|(_, _, bs)| sc > bs) {
+                                best_cov = Some((wx, wy, sc));
+                            }
+                        }
+                    }
+                    if let Some((cx_px, cy_px, _)) = best_cov {
+                        s.u_state[i] = STATE_MOVE;
+                        s.u_target_x[i] = cx_px << FP_SHIFT;
+                        s.u_target_y[i] = cy_px << FP_SHIFT;
+                    }
+                }
             }
 
             // Pending WARNO Unload-At-Position / Auto-Garrison Arrival (`CMD_UNLOAD_AT`)!
@@ -3627,11 +3834,13 @@ impl Simulation {
             //   - Moving units hitting enemy contact or the shifting AoC frontline widen separation
             //     (28px) so advancing battlegroups automatically fan off roads into broad skirmish lines!
             if !def.is_air && s.u_state[i] != STATE_GARRISONED && s.u_sub_depth[i] == 0 {
+                // Units halted to aim/fire or standing idle MUST NOT spread out!
                 let is_idle = s.u_state[i] == STATE_IDLE;
-                let near_front = !is_idle
+                let is_holding = is_idle || (s.u_vx[i].abs() + s.u_vy[i].abs()) < 28;
+                let near_front = !is_holding
                     && ((tgt >= 0 && dist_to_tgt <= 360)
                         || cur_tile == TERRAIN_ROAD && s.aoc_at_world(s.u_x[i] >> FP_SHIFT, s.u_y[i] >> FP_SHIFT).abs() <= 180);
-                let sep_r_q4: i32 = if is_idle { 12 * 16 } else if near_front { 28 * 16 } else { 18 * 16 };
+                let sep_r_q4: i32 = if is_holding { 12 * 16 } else if near_front { 24 * 16 } else { 18 * 16 };
                 let sep_r_sq: i64 = (sep_r_q4 as i64) * (sep_r_q4 as i64);
                 let cx = ((s.u_x[i] >> GRID_SHIFT).clamp(0, GRID_W as i32 - 1)) as usize;
                 let cy = ((s.u_y[i] >> GRID_SHIFT).clamp(0, GRID_H as i32 - 1)) as usize;
@@ -3668,26 +3877,27 @@ impl Simulation {
                     let py_clamped = push_y.clamp(-cap, cap);
                     let nx = (s.u_x[i] + px_clamped).clamp(TILE_FP, WORLD_W_FP - TILE_FP);
                     let ny = (s.u_y[i] + py_clamped).clamp(TILE_FP, WORLD_H_FP - TILE_FP);
-                    let nt_idx = ((ny >> (FP_SHIFT + 4)) as usize) * MAP_W + ((nx >> (FP_SHIFT + 4)) as usize);
+                    let ntx = (nx >> (FP_SHIFT + 4)) as usize;
+                    let nty = (ny >> (FP_SHIFT + 4)) as usize;
                     let mut final_x = s.u_x[i];
                     let mut final_y = s.u_y[i];
-                    // Never jam a unit within 2px of a building wall; slide smoothly along the open axis instead!
-                    if Self::can_step_tile(nav_mc, cur_tile, cur_elev, s.tile_type[nt_idx], s.tile_elev[nt_idx])
-                        && !Self::too_close_to_building(s, nx, ny, 512)
+                    // Never jam a unit within 2px of a solid wall/barrier; slide smoothly along the open axis instead!
+                    if Self::can_step_tile_safe(s, nav_mc, cur_tx, cur_ty, cur_tile, cur_elev, ntx, nty)
+                        && !Self::too_close_to_building(s, nav_mc, nx, ny, 512)
                     {
                         final_x = nx;
                         final_y = ny;
                     } else {
-                        let ix_only = cur_ty * MAP_W + ((nx >> (FP_SHIFT + 4)) as usize);
-                        let iy_only = ((ny >> (FP_SHIFT + 4)) as usize) * MAP_W + cur_tx;
+                        let ix_only = cur_ty * MAP_W + ntx;
+                        let iy_only = nty * MAP_W + cur_tx;
                         if px_clamped.abs() >= 18
                             && Self::can_step_tile(nav_mc, cur_tile, cur_elev, s.tile_type[ix_only], s.tile_elev[ix_only])
-                            && !Self::too_close_to_building(s, nx, s.u_y[i], 512)
+                            && !Self::too_close_to_building(s, nav_mc, nx, s.u_y[i], 512)
                         {
                             final_x = nx;
                         } else if py_clamped.abs() >= 18
                             && Self::can_step_tile(nav_mc, cur_tile, cur_elev, s.tile_type[iy_only], s.tile_elev[iy_only])
-                            && !Self::too_close_to_building(s, s.u_x[i], ny, 512)
+                            && !Self::too_close_to_building(s, nav_mc, s.u_x[i], ny, 512)
                         {
                             final_y = ny;
                         }
@@ -4091,7 +4301,9 @@ impl Simulation {
             s, src, tgt as i16, -1, s.u_x[tgt], s.u_y[tgt],
             fam, dmg_out, supp_out, pen, proj_spd, p_flags, splash, 56,
         );
-        self.push_event(VEV_MUZZLE, s.u_team[src], s.u_x[src] >> FP_SHIFT, s.u_y[src] >> FP_SHIFT, s.u_x[tgt] >> FP_SHIFT, s.u_y[tgt] >> FP_SHIFT, fam as i16, "");
+        let shot_seq = (s.tick as u32).wrapping_add(src as u32).wrapping_add(s.u_ammo[src] as u32);
+        let (mx, my, _) = Self::unit_muzzle_world(s, src, shot_seq, fam);
+        self.push_event_unit(VEV_MUZZLE, s.u_team[src], mx >> FP_SHIFT, my >> FP_SHIFT, s.u_x[tgt] >> FP_SHIFT, s.u_y[tgt] >> FP_SHIFT, fam as i16, src as i16, "");
     }
 
     /// Law 5: Indirect Artillery / Mortar / MLRS / Smoke Barrage with Recon Corrected Shot & Counter-Battery Ping!
@@ -4155,11 +4367,13 @@ impl Simulation {
             s, src, -1, -1, land_x_fp, land_y_fp,
             def.dmg_family, dmg, supp, def.pen, 16, p_flags, splash, 150,
         );
-        self.push_event(
+        let shot_seq = (s.tick as u32).wrapping_add(src as u32).wrapping_add(s.u_ammo[src] as u32);
+        let (mx, my, _) = Self::unit_muzzle_world(s, src, shot_seq, def.dmg_family);
+        self.push_event_unit(
             VEV_MUZZLE, team,
-            s.u_x[src] >> FP_SHIFT, s.u_y[src] >> FP_SHIFT,
+            mx >> FP_SHIFT, my >> FP_SHIFT,
             land_x_fp >> FP_SHIFT, land_y_fp >> FP_SHIFT,
-            def.dmg_family as i16, "",
+            def.dmg_family as i16, src as i16, "",
         );
     }
 
@@ -4183,7 +4397,9 @@ impl Simulation {
             bcx << FP_SHIFT, bcy << FP_SHIFT,
             fam, base_dmg.max(6) as i16, def.suppress, pen, proj_spd,
         );
-        self.push_event(VEV_MUZZLE, s.u_team[src], s.u_x[src] >> FP_SHIFT, s.u_y[src] >> FP_SHIFT, bcx, bcy, fam as i16, "");
+        let shot_seq = (s.tick as u32).wrapping_add(src as u32).wrapping_add(s.u_ammo[src] as u32);
+        let (mx, my, _) = Self::unit_muzzle_world(s, src, shot_seq, fam);
+        self.push_event_unit(VEV_MUZZLE, s.u_team[src], mx >> FP_SHIFT, my >> FP_SHIFT, bcx, bcy, fam as i16, src as i16, "");
     }
 
     fn update_projectiles(&mut self, s: &mut SimState) {
@@ -4332,8 +4548,11 @@ impl Simulation {
                     s.tile_hp[ty * MAP_W + tx] = hp_u16;
                 }
             }
-            if matches!(fam, DMG_HE_BLAST | DMG_HEAT_AT) && s.rand_int(100) < 18 {
-                self.spawn_fire(s, ix << FP_SHIFT, iy << FP_SHIFT, 22, 140);
+            if matches!(fam, DMG_HE_BLAST | DMG_HEAT_AT)
+                && s.b_hp[b] < (s.b_max_hp[b] * 3) / 4
+                && s.rand_int(100) < 8
+            {
+                self.spawn_fire(s, ix << FP_SHIFT, iy << FP_SHIFT, 20, 120);
             }
         } else {
             // CATASTROPHIC WHOLE-BUILDING COLLAPSE!
@@ -4425,16 +4644,18 @@ impl Simulation {
 
         self.push_event(VEV_EXPLOSION, team, ix, iy, splash.clamp(18, 64), src_type as i32, 0, "");
 
-        // Law 4: Thermobaric impact ALWAYS ignites a persistent fire zone!
+        // Law 4: Thermobaric ignites persistent fire on flammable terrain/structures, and brief fuel-flare on wet stone!
+        let tidx = ((iy / TILE_PX).clamp(0, MAP_H as i32 - 1) as usize) * MAP_W
+            + ((ix / TILE_PX).clamp(0, MAP_W as i32 - 1) as usize);
+        let flam = TERRAIN_PROPS[s.tile_type[tidx] as usize].flammability_pct;
         if fam == DMG_THERMOBARIC || (src_def.traits & TRAIT_THERMOBARIC) != 0 {
-            self.spawn_fire(s, ix_fp, iy_fp, splash.clamp(24, 48) as i16, 240);
-        } else {
-            let tidx = ((iy / TILE_PX).clamp(0, MAP_H as i32 - 1) as usize) * MAP_W
-                + ((ix / TILE_PX).clamp(0, MAP_W as i32 - 1) as usize);
-            let flam = TERRAIN_PROPS[s.tile_type[tidx] as usize].flammability_pct;
-            if flam > 0 && fam == DMG_HE_BLAST && s.rand_int(100) < (flam >> 1) {
-                self.spawn_fire(s, ix_fp, iy_fp, 24, 160);
+            if flam >= 20 || s.building_at_world(ix, iy) >= 0 {
+                self.spawn_fire(s, ix_fp, iy_fp, splash.clamp(22, 38) as i16, 200);
+            } else {
+                self.spawn_fire(s, ix_fp, iy_fp, 14, 52);
             }
+        } else if flam >= 20 && fam == DMG_HE_BLAST && s.rand_int(100) < (flam / 5) {
+            self.spawn_fire(s, ix_fp, iy_fp, 20, 130);
         }
 
         // Damage & suppress all ground units inside splash radius with smooth linear falloff!
@@ -4688,14 +4909,17 @@ impl Simulation {
             self.damage_building(s, garrison_b as usize, dmg.max(14), fam, team, src_u, tx, ty, false);
         }
 
-        // Law 4: Thermobaric ALWAYS ignites persistent fire zones; HE/HEAT ignites flammable cover!
+        // Law 4: Thermobaric ignites persistent fire zones in woods/cover/buildings; brief compact flare on wet concrete!
+        let flam = TERRAIN_PROPS[tile as usize].flammability_pct;
         if fam == DMG_THERMOBARIC || (s.p_damage[p_idx] > 0 && (src_def.traits & TRAIT_THERMOBARIC) != 0 && fam == DMG_HE_BLAST) {
-            self.spawn_fire(s, s.u_x[tgt], s.u_y[tgt], s.p_splash[p_idx].clamp(22, 42), 220);
-        } else {
-            let flam = TERRAIN_PROPS[tile as usize].flammability_pct;
-            if flam > 0 && (fam == DMG_HE_BLAST || fam == DMG_HEAT_AT) && s.rand_int(100) < (flam >> 2) {
-                self.spawn_fire(s, s.u_x[tgt], s.u_y[tgt], 24, 160);
+            if garrison_b >= 0 || flam >= 20 {
+                self.spawn_fire(s, s.u_x[tgt], s.u_y[tgt], s.p_splash[p_idx].clamp(20, 34), 200);
+            } else if src_def.faction != FACTION_AEGIS {
+                // Fuel-based flamethrowers leave a brief, compact burning fuel patch on wet asphalt/concrete
+                self.spawn_fire(s, s.u_x[tgt], s.u_y[tgt], 15, 58);
             }
+        } else if flam >= 20 && (fam == DMG_HE_BLAST || fam == DMG_HEAT_AT) && s.rand_int(100) < (flam / 8) {
+            self.spawn_fire(s, s.u_x[tgt], s.u_y[tgt], 20, 125);
         }
 
         let impact_x_fp = s.u_x[tgt];

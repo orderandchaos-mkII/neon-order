@@ -106,6 +106,7 @@ fn inject_explosions(sess: &mut GameSession, renderer: &mut PixelRenderer) {
             x1: 28,
             y1: UTYPE_WALKER as i16,
             val: 0,
+            src_unit: -1,
             text: "",
         };
     }

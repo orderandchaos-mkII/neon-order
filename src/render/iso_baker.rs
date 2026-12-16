@@ -139,6 +139,9 @@ impl V3 {
     #[inline(always)] fn rot_y(self, c: f32, s: f32) -> V3 {
         V3(self.0 * c + self.2 * s, self.1, -self.0 * s + self.2 * c)
     }
+    #[inline(always)] fn rot_x(self, c: f32, s: f32) -> V3 {
+        V3(self.0, self.1 * c - self.2 * s, self.1 * s + self.2 * c)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -363,6 +366,17 @@ pub enum ModelKind {
     AirGunship,
     AirSead,
     AirSwarm,
+    // Toppled / Crashed 3D Walker Wrecks (`anim` 0..=2 => 3 distinct collapse poses, NEVER standing upright!)
+    WreckMechStrider,
+    WreckMechQuad,
+    WreckMechSpider,
+    // Fallen 3D Infantry Combat Droid Corpses (6 unit-role archetypes x 3 ground poses via `anim` 0..=2!)
+    CorpseDroid,
+    CorpseDroidShield,
+    CorpseDroidHeavyWpn,
+    CorpseDroidJetpack,
+    CorpseDroidStealth,
+    CorpseDroidExo,
 }
 
 /// Precomputed per-frame pose constants (hoisted out of the 1M-iteration SDF loop!).
@@ -439,6 +453,15 @@ fn eval_model(p: V3, kind: ModelKind, faction: u8, unit_id: u8, anim: u8, pose: 
         ModelKind::AirGunship       => sdf_air_gunship(p, faction, unit_id, anim, pose),
         ModelKind::AirSead          => sdf_air_sead(p, faction, unit_id, anim),
         ModelKind::AirSwarm         => sdf_air_swarm(p, unit_id, anim),
+        ModelKind::WreckMechStrider    => sdf_wreck_mech_strider(p, anim),
+        ModelKind::WreckMechQuad       => sdf_wreck_mech_quad(p, anim),
+        ModelKind::WreckMechSpider     => sdf_wreck_mech_spider(p, anim),
+        ModelKind::CorpseDroid         => sdf_corpse_droid(p, 0, anim),
+        ModelKind::CorpseDroidShield   => sdf_corpse_droid(p, 1, anim),
+        ModelKind::CorpseDroidHeavyWpn => sdf_corpse_droid(p, 2, anim),
+        ModelKind::CorpseDroidJetpack  => sdf_corpse_droid(p, 3, anim),
+        ModelKind::CorpseDroidStealth  => sdf_corpse_droid(p, 4, anim),
+        ModelKind::CorpseDroidExo      => sdf_corpse_droid(p, 5, anim),
     }
 }
 
@@ -4506,76 +4529,76 @@ fn sdf_infantry(p: V3, kind_idx: u8, faction: u8, unit_id: u8, anim: u8) -> Hit 
 fn material_rgb(m: Mat, faction: u8, team: u8) -> (f32, f32, f32, f32, bool) {
     let is_blue = team == 0;
     match m {
-        // ---- 70% Dark Neutral Chassis Armor (Faction-Calibrated!) ----
+        // ---- 70% Studio-Calibrated Chassis Armor (Lifted +40% for crisp RTS readability over dark ash!) ----
         Mat::HullDark => match faction {
-            FAC_FERRUM  => (0.14, 0.12, 0.11, 0.40, false), // Deep Cast-Iron Soot
-            FAC_CHIMERA => (0.09, 0.07, 0.14, 0.72, false), // Deep Void Obsidian Lacquer
-            _           => (0.13, 0.16, 0.22, 0.50, false), // Ceramic Gunmetal Slate shadow
+            FAC_FERRUM  => (0.24, 0.21, 0.19, 0.44, false), // Cast-Iron Shadow
+            FAC_CHIMERA => (0.19, 0.16, 0.27, 0.74, false), // Deep Obsidian Shadow
+            _           => (0.23, 0.27, 0.34, 0.54, false), // Gunmetal Slate Shadow
         },
         Mat::HullMid => match faction {
-            FAC_FERRUM  => (0.28, 0.24, 0.21, 0.52, false), // Heavy Riveted Cast-Iron (#302B28)
-            FAC_CHIMERA => (0.19, 0.15, 0.28, 0.84, false), // Obsidian Lacquer Chitin (#1B1624 lifted for iso clarity!)
-            _           => (0.25, 0.31, 0.40, 0.66, false), // Ceramic Gunmetal Slate (#2A3342)
+            FAC_FERRUM  => (0.44, 0.39, 0.34, 0.56, false), // Weathered Riveted Cast-Steel
+            FAC_CHIMERA => (0.34, 0.29, 0.46, 0.84, false), // Satin Obsidian-Violet Carapace
+            _           => (0.40, 0.46, 0.55, 0.68, false), // Matte Ceramic Gunmetal Slate
         },
         Mat::HullLight => match faction {
-            FAC_FERRUM  => (0.43, 0.38, 0.33, 0.64, false), // Weathered Foundry Plate
-            FAC_CHIMERA => (0.33, 0.27, 0.44, 0.90, false), // Polished Obsidian Upper Carapace
-            _           => (0.43, 0.50, 0.60, 0.78, false), // Matte Titanium-Slate Upper Plate
+            FAC_FERRUM  => (0.61, 0.54, 0.47, 0.68, false), // Brushed Foundry Upper Plate
+            FAC_CHIMERA => (0.50, 0.44, 0.64, 0.90, false), // Lit Obsidian-Silver Carapace
+            _           => (0.59, 0.66, 0.76, 0.80, false), // Matte Titanium-Slate Upper Plate
         },
         Mat::TitaniumBright => match faction {
-            FAC_FERRUM  => (0.58, 0.52, 0.45, 0.78, false), // Brushed Industrial Steel Roof
-            FAC_CHIMERA => (0.68, 0.65, 0.74, 0.94, false), // Chrome Bone-White Top Crest
-            _           => (0.65, 0.73, 0.83, 0.88, false), // Matte Titanium Bright Roof
+            FAC_FERRUM  => (0.76, 0.70, 0.61, 0.82, false), // Brushed Industrial Steel Roof
+            FAC_CHIMERA => (0.82, 0.80, 0.88, 0.94, false), // Pearlescent Bone-White Crest
+            _           => (0.78, 0.84, 0.92, 0.88, false), // Matte Titanium Bright Roof
         },
 
         // ---- 20% Secondary Structural Trim & Mechanical Detail ----
         Mat::FactionTrim => match faction {
-            FAC_FERRUM  => (0.86, 0.56, 0.12, 0.46, false), // Industrial Ochre Hazard Trim
-            FAC_CHIMERA => (0.76, 0.72, 0.80, 0.96, false), // Chrome Bone Ribs & Needle Fins
-            _           => (0.56, 0.64, 0.74, 0.84, false), // Matte Titanium Stealth Chamfers
+            FAC_FERRUM  => (0.90, 0.60, 0.16, 0.48, false), // Industrial Ochre Hazard Trim
+            FAC_CHIMERA => (0.84, 0.80, 0.88, 0.96, false), // Chrome Bone Ribs & Needle Fins
+            _           => (0.68, 0.75, 0.84, 0.84, false), // Matte Titanium Stealth Chamfers
         },
         Mat::ArmorTrim => match faction {
-            FAC_FERRUM  => (0.15, 0.13, 0.12, 0.66, false),
-            FAC_CHIMERA => (0.11, 0.09, 0.17, 0.88, false),
-            _           => (0.14, 0.18, 0.24, 0.78, false),
+            FAC_FERRUM  => (0.28, 0.25, 0.23, 0.68, false),
+            FAC_CHIMERA => (0.22, 0.19, 0.31, 0.88, false),
+            _           => (0.26, 0.31, 0.38, 0.78, false),
         },
         Mat::WeaponMetal => match faction {
-            FAC_FERRUM  => (0.20, 0.18, 0.17, 0.84, false),
-            FAC_CHIMERA => (0.16, 0.13, 0.23, 0.94, false),
-            _           => (0.19, 0.23, 0.29, 0.90, false),
+            FAC_FERRUM  => (0.34, 0.31, 0.29, 0.86, false),
+            FAC_CHIMERA => (0.29, 0.26, 0.38, 0.94, false),
+            _           => (0.34, 0.39, 0.46, 0.90, false),
         },
         Mat::HazardYellow => match faction {
-            FAC_FERRUM  => (0.94, 0.62, 0.10, 0.42, false), // Bold Industrial Ochre Hazard Stripes
-            FAC_CHIMERA => (0.74, 0.68, 0.78, 0.86, false), // Chrome Bone Striping
-            _           => (0.88, 0.68, 0.18, 0.44, false),
+            FAC_FERRUM  => (0.94, 0.64, 0.14, 0.44, false), // Bold Industrial Ochre Hazard Stripes
+            FAC_CHIMERA => (0.80, 0.75, 0.84, 0.86, false), // Chrome Bone Striping
+            _           => (0.90, 0.70, 0.22, 0.44, false),
         },
         Mat::CamoOlive => match faction {
-            FAC_FERRUM  => (0.34, 0.31, 0.24, 0.26, false),
-            FAC_CHIMERA => (0.28, 0.22, 0.38, 0.48, false),
-            _           => (0.32, 0.42, 0.32, 0.22, false),
+            FAC_FERRUM  => (0.46, 0.41, 0.33, 0.28, false),
+            FAC_CHIMERA => (0.40, 0.34, 0.52, 0.48, false),
+            _           => (0.44, 0.48, 0.46, 0.26, false),
         },
-        Mat::RubberDark     => (0.10, 0.12, 0.15, 0.16, false),
-        Mat::ChromePiston   => (0.80, 0.86, 0.94, 0.98, false),
+        Mat::RubberDark     => (0.17, 0.18, 0.20, 0.18, false),
+        Mat::ChromePiston   => (0.86, 0.90, 0.96, 0.98, false),
         Mat::ClothDark => match faction {
-            FAC_FERRUM  => (0.15, 0.13, 0.12, 0.16, false),
-            FAC_CHIMERA => (0.16, 0.13, 0.25, 0.34, false),
-            _           => (0.14, 0.17, 0.23, 0.16, false),
+            FAC_FERRUM  => (0.28, 0.25, 0.22, 0.18, false),
+            FAC_CHIMERA => (0.28, 0.24, 0.38, 0.34, false),
+            _           => (0.27, 0.31, 0.38, 0.18, false),
         },
         Mat::TrenchCloth => match faction {
-            FAC_FERRUM  => (0.18, 0.15, 0.13, 0.20, false),
-            FAC_CHIMERA => (0.24, 0.19, 0.36, 0.46, false),
-            _           => (0.12, 0.15, 0.22, 0.22, false),
+            FAC_FERRUM  => (0.34, 0.29, 0.25, 0.22, false),
+            FAC_CHIMERA => (0.38, 0.32, 0.50, 0.46, false),
+            _           => (0.26, 0.30, 0.38, 0.24, false),
         },
         Mat::RustOxide => match faction {
-            FAC_FERRUM  => (0.58, 0.27, 0.13, 0.38, false),
-            FAC_CHIMERA => (0.24, 0.18, 0.32, 0.64, false),
-            _           => (0.42, 0.30, 0.24, 0.36, false),
+            FAC_FERRUM  => (0.66, 0.34, 0.18, 0.40, false),
+            FAC_CHIMERA => (0.36, 0.28, 0.46, 0.64, false),
+            _           => (0.54, 0.40, 0.32, 0.38, false),
         },
-        Mat::CopperMuzzle   => (0.68, 0.40, 0.22, 0.82, false),
+        Mat::CopperMuzzle   => (0.76, 0.48, 0.26, 0.84, false),
 
-        // ---- Crisp Team 0 (Cool Blue) vs Team 1 (Crimson) IFF Markings! ----
-        Mat::TeamMain   => if is_blue { (0.12, 0.56, 0.84, 0.70, false) } else { (0.80, 0.16, 0.24, 0.70, false) },
-        Mat::TeamBright => if is_blue { (0.30, 0.84, 0.98, 0.78, false) } else { (0.98, 0.34, 0.28, 0.78, false) },
+        // ---- Crisp Team 0 (Tactical Steel-Blue) vs Team 1 (Crimson) IFF Markings! ----
+        Mat::TeamMain   => if is_blue { (0.20, 0.64, 0.90, 0.72, false) } else { (0.86, 0.22, 0.28, 0.72, false) },
+        Mat::TeamBright => if is_blue { (0.40, 0.86, 1.00, 0.80, false) } else { (1.00, 0.40, 0.34, 0.80, false) },
 
         // ---- 10% High-Saturation Emissive Focal Accents ----
         Mat::FactionGlow => match faction {
@@ -4773,6 +4796,15 @@ fn model_bounds(kind: ModelKind, unit_id: u8) -> (f32, f32) {
         },
         ModelKind::AirGunship | ModelKind::AirSead => (0.64, 1.72),
         ModelKind::AirSwarm => (0.64, 1.52),
+        ModelKind::WreckMechStrider => (0.36, 1.84),
+        ModelKind::WreckMechQuad    => (0.38, 1.98),
+        ModelKind::WreckMechSpider  => (0.38, 1.86),
+        ModelKind::CorpseDroid
+        | ModelKind::CorpseDroidShield
+        | ModelKind::CorpseDroidHeavyWpn
+        | ModelKind::CorpseDroidJetpack
+        | ModelKind::CorpseDroidStealth => (0.18, 1.12),
+        ModelKind::CorpseDroidExo   => (0.22, 1.22),
         ModelKind::InfOverseer => (0.82, 1.54),
         ModelKind::InfShield if unit_id == UID_AEG_PAC => (0.88, 1.62),
         ModelKind::InfPhase if unit_id == UID_CHM_MRG || unit_id == UID_CHM_PHT => (0.86, 1.60),
@@ -4797,6 +4829,13 @@ fn model_inv_max_z(kind: ModelKind) -> f32 {
         | ModelKind::VehDrill | ModelKind::ArtMortar | ModelKind::ArtSphHull
         | ModelKind::AaRadarHull | ModelKind::AaSamHull => 1.00,
         ModelKind::AirRecon | ModelKind::AirGunship | ModelKind::AirSead | ModelKind::AirSwarm => 0.96,
+        ModelKind::WreckMechStrider | ModelKind::WreckMechQuad | ModelKind::WreckMechSpider => 0.82,
+        ModelKind::CorpseDroid
+        | ModelKind::CorpseDroidShield
+        | ModelKind::CorpseDroidHeavyWpn
+        | ModelKind::CorpseDroidJetpack
+        | ModelKind::CorpseDroidStealth
+        | ModelKind::CorpseDroidExo => 0.48,
         _ => 1.38,
     }
 }
@@ -4925,16 +4964,17 @@ fn shade_pixel(
     };
 
     let base_l = ao * seam * dota_z_grad;
-    let lr = (0.10 + sky * 0.64 + diff * 0.98) * base_l + spec * 0.96 + sodium_rim * rim_r + sky_rim * 0.36 + edge_boost;
-    let lg = (0.12 + sky * 0.80 + diff * 1.02) * base_l + spec * 1.00 + sodium_rim * rim_g + sky_rim * 0.88 + edge_boost * 1.04;
-    let lb = (0.20 + sky * 1.06 + diff * 1.12) * base_l + spec * 1.12 + sodium_rim * rim_b + sky_rim * 1.16 + edge_boost * 1.14;
+    let lr = (0.18 + sky * 0.72 + diff * 1.12) * base_l + spec * 0.92 + sodium_rim * rim_r + sky_rim * 0.38 + edge_boost;
+    let lg = (0.20 + sky * 0.84 + diff * 1.14) * base_l + spec * 0.96 + sodium_rim * rim_g + sky_rim * 0.82 + edge_boost * 1.04;
+    let lb = (0.24 + sky * 1.02 + diff * 1.18) * base_l + spec * 1.04 + sodium_rim * rim_b + sky_rim * 1.04 + edge_boost * 1.10;
 
-    let cr = (((ar * lr).clamp(0.0, 1.0) + bayer).clamp(0.0, 1.0) * 20.0 + 0.5) as i32 as f32 * 0.05;
-    let cg = (((ag * lg).clamp(0.0, 1.0) + bayer).clamp(0.0, 1.0) * 20.0 + 0.5) as i32 as f32 * 0.05;
-    let cb = (((ab * lb).clamp(0.0, 1.0) + bayer).clamp(0.0, 1.0) * 20.0 + 0.5) as i32 as f32 * 0.05;
-    let ri = (cr.clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
-    let gi = (cg.clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
-    let bi = (cb.clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
+    // Smooth continuous 8-bit pre-rendered 3D shading (eliminates harsh 20-step banding & grit static!)
+    let cr = (ar * lr + bayer * 0.32).clamp(0.0, 1.0);
+    let cg = (ag * lg + bayer * 0.32).clamp(0.0, 1.0);
+    let cb = (ab * lb + bayer * 0.32).clamp(0.0, 1.0);
+    let ri = (cr * 255.0 + 0.5) as u32;
+    let gi = (cg * 255.0 + 0.5) as u32;
+    let bi = (cb * 255.0 + 0.5) as u32;
     (OPAQUE_FLAG | (ri << 16) | (gi << 8) | bi, 0)
 }
 
@@ -4994,13 +5034,13 @@ fn run_ink_and_halo_passes(
             }
 
             if max_depth_step > depth_thresh {
-                pixels[idx] = scale_rgb(snap[idx], 76);
+                pixels[idx] = scale_rgb(snap[idx], 92);
             } else if convex_top_bevel && m_c <= 6 {
-                pixels[idx] = add_bevel_hi(snap[idx], 38);
+                pixels[idx] = add_bevel_hi(snap[idx], 46);
             } else if min_ndot < 0.30 {
-                pixels[idx] = scale_rgb(snap[idx], 132);
+                pixels[idx] = scale_rgb(snap[idx], 144);
             } else if mat_edge {
-                pixels[idx] = scale_rgb(snap[idx], 172);
+                pixels[idx] = scale_rgb(snap[idx], 182);
             }
         }
     }
@@ -5198,9 +5238,9 @@ pub fn bake_iso_frame_pair(
                         let sky = (0.5 + 0.5 * n.2) * 0.36;
                         let diff = ndl * (0.26 + 0.74 * sh) * 1.05;
 
-                        // Dota 2 Bottom-to-Top Luminance Gradient (boots/tracks dark -> roof/turret bright!)
+                        // Dota 2 Bottom-to-Top Luminance Gradient (lifted lower range so tracks/boots never crush to black!)
                         let z_norm = (pos.2 * inv_max_z).clamp(0.0, 1.0);
-                        let dota_z_grad = 0.64 + 0.54 * z_norm;
+                        let dota_z_grad = 0.78 + 0.42 * z_norm;
 
                         let grit = surf_noise3(V3(pos.0 * 15.0, pos.1 * 15.0, pos.2 * 15.0));
                         let streak = surf_noise3(V3(pos.0 * 12.0, pos.1 * 12.0, pos.2 * 3.0));
@@ -5299,4 +5339,409 @@ pub fn frame_to_argb(px: u32) -> u32 {
     } else {
         0x0000_0000
     }
+}
+
+// ============================================================================
+// TOPPLED / CRASHED 3D MECH WRECKS (3 Collapse Poses Each — NEVER UPRIGHT!)
+// ============================================================================
+
+/// Crashed Bipedal Strider Mech across 3 distinct ground collapse poses (`pose 0..=2`):
+///   0 = Side-toppled on flank w/ buckled splayed chicken legs & severed cannon
+///   1 = Face-planted flat onto chest/visor w/ folded rear legs & torn dorsal reactor
+///   2 = Blown-in-half: upper torso blasted off waist ring ahead of collapsed legs!
+fn sdf_wreck_mech_strider(p: V3, pose: u8) -> Hit {
+    let mut h = Hit::far();
+    let mode = pose % 3;
+
+    // 1. Fallen upper torso citadel (never vertical!)
+    let tp = match mode {
+        1 => {
+            // Face-planted flat forward onto chest/visor (`x ~ +0.46, z ~ 0.27`, pitched ~82 deg!)
+            p.sub(V3(0.46, 0.02, 0.27)).rot_y(0.14, 0.99).rot_z(0.99, 0.14)
+        }
+        2 => {
+            // Blown completely off waist ring and skidded sideways ahead (`x ~ +0.72, y ~ +0.26, z ~ 0.28`)
+            p.sub(V3(0.72, 0.26, 0.28)).rot_z(0.71, -0.71).rot_x(0.34, -0.94)
+        }
+        _ => {
+            // Side-toppled onto starboard flank (`x ~ +0.42, z ~ 0.31`)
+            p.sub(V3(0.42, -0.05, 0.31)).rot_x(0.588, -0.809).rot_y(0.951, 0.309)
+        }
+    };
+    if box_bound(tp, V3(0.0, 0.0, 0.0), V3(0.90, 0.82, 0.68)) < h.d {
+        let mut torso = Hit::far();
+        torso = torso.u(sd_wedge(tp, V3(0.04, 0.0, 0.0), V3(0.46, 0.34, 0.25), 0.16, 0.10, 0.08, 0.024), Mat::HullMid);
+        torso = torso.u(sd_wedge(tp, V3(0.08, 0.0, 0.19), V3(0.34, 0.25, 0.09), 0.12, 0.06, 0.06, 0.016), Mat::HullLight);
+        torso = torso.u(sd_box(tp, V3(0.42, 0.0, 0.06), V3(0.045, 0.21, 0.055), 0.006), Mat::HullDark);
+        for s in [-1.0f32, 1.0] {
+            let sh_c = V3(-0.04, s * 0.42, 0.12);
+            torso = torso.u(sd_wedge(tp, sh_c, V3(0.28, 0.16, 0.20), 0.08, 0.06, 0.05, 0.018), Mat::HullLight);
+            torso = torso.u(sd_box(tp, sh_c.add(V3(0.0, s * 0.15, 0.02)), V3(0.20, 0.036, 0.11), 0.006), Mat::TeamMain);
+            torso = torso.u(sd_box(tp, sh_c.add(V3(0.14, s * 0.04, 0.16)), V3(0.08, 0.11, 0.04), 0.006), Mat::HazardYellow);
+        }
+        torso = torso.u(sd_wedge(tp, V3(-0.38, 0.0, 0.02), V3(0.18, 0.28, 0.20), 0.02, 0.06, 0.04, 0.016), Mat::ArmorTrim);
+        let breach_c = if mode == 1 { V3(-0.32, 0.04, 0.16) } else { V3(0.05, 0.24, 0.16) };
+        torso = torso.sub_d(sd_sphere(tp, breach_c, 0.22));
+        torso = torso.u(sd_cyl_x(tp, breach_c.sub(V3(0.02, 0.06, 0.05)), 0.055, 0.18), Mat::RustOxide);
+        torso = torso.u(sd_capsule(tp, breach_c.sub(V3(0.10, 0.08, 0.06)), breach_c.add(V3(0.12, 0.08, 0.08)), 0.026), Mat::ChromePiston);
+        // Attached arm weapon bent into dirt
+        torso = torso.u(sd_capsule(tp, V3(0.02, -0.50, -0.02), V3(0.32, -0.58, -0.18), 0.072), Mat::ArmorTrim);
+        torso = torso.u(sd_box(tp, V3(0.46, -0.56, -0.20), V3(0.24, 0.11, 0.10), 0.014), Mat::HullDark);
+        torso = torso.u(sd_cyl_x(tp, V3(0.76, -0.56, -0.20), 0.038, 0.24), Mat::WeaponMetal);
+        h = h.u(torso.d, torso.m);
+    }
+
+    // 2. Collapsed waist gimbal & crushed pelvis lying flat on the dirt
+    let pel_x = if mode == 2 { -0.44 } else { -0.22 };
+    let pel = V3(pel_x, if mode == 2 { -0.16 } else { 0.04 }, 0.20);
+    h = h.u(sd_cyl_x(p, pel.add(V3(0.18, 0.0, 0.03)), 0.15, 0.14), Mat::WeaponMetal);
+    h = h.u(sd_box(p, pel, V3(0.24, 0.28, 0.13), 0.022), Mat::ArmorTrim);
+    h = h.u(sd_cyl_y(p, pel.add(V3(-0.04, 0.0, 0.02)), 0.085, 0.34), Mat::HullDark);
+    h = h.u(sd_cyl_y(p, pel.add(V3(-0.04, 0.0, 0.02)), 0.048, 0.42), Mat::ChromePiston);
+
+    // 3. Buckled, splayed reverse-joint chicken-walker legs collapsed flat (`z <= 0.40`, ZERO upright stance!)
+    let leg_cfg: [(V3, V3, V3, V3, bool); 2] = match mode {
+        1 => [
+            // Face-plant: both knees splayed wide & folded backward in the mud
+            (V3(-0.24, -0.34, 0.18), V3(-0.54, -0.62, 0.28), V3(-0.94, -0.46, 0.14), V3(-1.16, -0.54, 0.09), false),
+            (V3(-0.24,  0.34, 0.18), V3(-0.56,  0.60, 0.26), V3(-0.96,  0.48, 0.14), V3(-1.18,  0.56, 0.09), true),
+        ],
+        2 => [
+            // Blown-in-half: lower legs crumpled sharply sideways behind the blast gap
+            (V3(-0.46, -0.46, 0.18), V3(-0.84, -0.66, 0.24), V3(-1.16, -0.34, 0.12), V3(-1.30, -0.44, 0.09), false),
+            (V3(-0.44,  0.14, 0.22), V3(-0.74,  0.52, 0.34), V3(-1.12,  0.54, 0.15), V3(-1.26,  0.34, 0.09), true),
+        ],
+        _ => [
+            (V3(-0.26, -0.32, 0.17), V3(-0.62, -0.56, 0.20), V3(-0.98, -0.36, 0.13), V3(-1.16, -0.44, 0.09), false),
+            (V3(-0.24,  0.34, 0.23), V3(-0.52,  0.56, 0.36), V3(-0.92,  0.66, 0.15), V3(-1.10,  0.48, 0.09), true),
+        ],
+    };
+    for (hip, knee, ankle, foot, has_snapped_rod) in leg_cfg {
+        h = h.u(sd_capsule(p, hip, knee, 0.090), Mat::ArmorTrim);
+        h = h.u(sd_box(p, hip.add(knee).mul(0.5), V3(0.16, 0.11, 0.11), 0.016), if has_snapped_rod { Mat::TeamMain } else { Mat::HullMid });
+        h = h.u(sd_sphere(p, knee, 0.105), Mat::HullLight);
+        h = h.u(sd_capsule(p, knee, ankle, 0.070), Mat::HullMid);
+        if has_snapped_rod {
+            h = h.u(sd_capsule(p, knee, knee.add(V3(0.16, 0.10, 0.14)), 0.028), Mat::ChromePiston);
+        } else {
+            h = h.u(sd_capsule(p, hip.add(V3(0.0, -0.06, 0.06)), knee.add(V3(0.0, -0.06, 0.05)), 0.026), Mat::ChromePiston);
+        }
+        h = h.u(sd_box(p, foot, V3(0.17, 0.22, 0.075), 0.014), Mat::HullDark);
+        h = h.u(sd_box(p, foot.add(V3(-0.12, 0.0, 0.0)), V3(0.10, 0.07, 0.055), 0.008), Mat::RustOxide);
+    }
+
+    // 4. Severed heavy cannon arm & armor shrapnel lying flat on the dirt!
+    let gp = match mode {
+        1 => p.sub(V3(0.76, -0.62, 0.10)).rot_z(0.80, -0.60),
+        2 => p.sub(V3(0.08, -0.70, 0.10)).rot_z(0.50, 0.866),
+        _ => p.sub(V3(0.56,  0.66, 0.11)).rot_z(0.866, 0.500),
+    };
+    h = h.u(sd_box(gp, V3(0.0, 0.0, 0.0), V3(0.24, 0.10, 0.09), 0.014), Mat::HullMid);
+    h = h.u(sd_cyl_x(gp, V3(0.38, 0.0, 0.0), 0.036, 0.28), Mat::WeaponMetal);
+    h = h.u(sd_box(p, V3(0.92, 0.22, 0.05), V3(0.16, 0.12, 0.032), 0.008), Mat::ArmorTrim);
+    h = h.u(sd_box(p, V3(-0.62, -0.02, 0.05), V3(0.14, 0.11, 0.032), 0.008), Mat::RustOxide);
+
+    h.d = h.d.max(-p.2);
+    h
+}
+
+/// Crashed 4-Leg Heavy Quad-Walker across 3 collapse poses (`pose 0..=2`):
+///   0 = Belly-slammed splayed w/ crooked turret & snapped front leg
+///   1 = Rolled sideways w/ entire heavy siege turret blown completely off onto the ground!
+///   2 = Nose-crashed deep into crater w/ drooping barrels & rear legs kicked up/splayed!
+fn sdf_wreck_mech_quad(p: V3, pose: u8) -> Hit {
+    let mut h = Hit::far();
+    let mode = pose % 3;
+
+    // 1. Crushed heavy octagonal belly chassis slammed onto the dirt
+    let hp = match mode {
+        1 => p.sub(V3(-0.22, -0.10, 0.24)).rot_x(0.848, 0.530).rot_y(0.985, 0.174),
+        2 => p.sub(V3(0.06, 0.0, 0.22)).rot_y(0.848, 0.530),
+        _ => p.sub(V3(0.0, 0.0, 0.21)).rot_y(0.970, 0.242).rot_x(0.985, 0.174),
+    };
+    h = h.u(sd_cyl_z(hp, V3(0.0, 0.0, 0.0), 0.54, 0.13), Mat::HullDark);
+    h = h.u(sd_wedge(hp, V3(0.0, 0.0, 0.06), V3(0.56, 0.52, 0.13), 0.12, 0.10, 0.10, 0.024), Mat::HullMid);
+    h = h.u(sd_cyl_z(hp, V3(0.0, 0.0, 0.20), 0.36, 0.065), Mat::ArmorTrim);
+    if mode == 1 {
+        // Exposed dark scorched turret ring interior where the turret blew off!
+        h = h.u(sd_cyl_z(hp, V3(0.0, 0.0, 0.22), 0.26, 0.055), Mat::RustOxide);
+    }
+
+    // 2. Heavy siege turret: crooked on ring (0), blown clean off into dirt (1), or nose-buried (2)
+    let tp = match mode {
+        1 => p.sub(V3(0.68, 0.52, 0.24)).rot_z(0.50, -0.866).rot_x(0.766, 0.643),
+        2 => p.sub(V3(0.24, 0.04, 0.38)).rot_y(0.766, 0.643).rot_z(0.96, 0.28),
+        _ => p.sub(V3(0.14, -0.10, 0.44)).rot_z(0.82, 0.57).rot_y(0.92, 0.39).rot_x(0.94, -0.34),
+    };
+    if box_bound(tp, V3(0.15, 0.0, 0.0), V3(1.15, 0.85, 0.55)) < h.d {
+        let mut tur = Hit::far();
+        tur = tur.u(sd_wedge(tp, V3(-0.02, 0.0, 0.0), V3(0.54, 0.44, 0.21), 0.20, 0.12, 0.10, 0.022), Mat::HullMid);
+        tur = tur.u(sd_wedge(tp, V3(-0.04, 0.0, 0.17), V3(0.36, 0.30, 0.08), 0.12, 0.08, 0.06, 0.014), Mat::HullLight);
+        tur = tur.u(sd_box(tp, V3(-0.04, 0.0, 0.24), V3(0.22, 0.18, 0.024), 0.006), Mat::TeamMain);
+        tur = tur.sub_d(sd_sphere(tp, V3(0.04, 0.06, 0.22), 0.19));
+        for s in [-1.0f32, 1.0] {
+            tur = tur.u(sd_box(tp, V3(0.08, s * 0.50, 0.0), V3(0.30, 0.13, 0.14), 0.014), Mat::HullLight);
+            tur = tur.u(sd_box(tp, V3(0.04, s * 0.63, 0.02), V3(0.22, 0.032, 0.08), 0.006), Mat::TeamMain);
+            tur = tur.u(sd_cyl_x(tp, V3(0.68, s * 0.50, -0.02), 0.042, 0.40), Mat::WeaponMetal);
+            tur = tur.u(sd_cyl_x(tp, V3(1.06, s * 0.50, -0.02), 0.056, 0.045), Mat::RustOxide);
+        }
+        h = h.u(tur.d, tur.m);
+    }
+
+    // 3. Four splayed/crumpled heavy hydraulic legs
+    let intact_legs: [(f32, f32, f32); 3] = match mode {
+        1 => [(1.0, -1.0, 0.24), (-1.0, -1.0, 0.26), (-1.0, 1.0, 0.40)],
+        2 => [(1.0, 1.0, 0.20), (1.0, -1.0, 0.20), (-1.0, 1.0, 0.44)],
+        _ => [(1.0, 1.0, 0.30), (-1.0, 1.0, 0.34), (-1.0, -1.0, 0.26)],
+    };
+    let cx = if mode == 1 { -0.22 } else { 0.0 };
+    for (sx, sy, kz) in intact_legs {
+        let hip   = V3(cx + sx * 0.42, sy * 0.42, 0.20);
+        let knee  = V3(cx + sx * 0.88, sy * 0.88, kz);
+        let foot  = V3(cx + sx * 1.24, sy * 1.20, 0.07);
+        h = h.u(sd_capsule(p, hip, knee, 0.105), Mat::ArmorTrim);
+        h = h.u(sd_sphere(p, knee, 0.130), Mat::HullLight);
+        h = h.u(sd_box(p, knee.add(V3(sx * 0.08, sy * 0.08, 0.04)), V3(0.08, 0.08, 0.09), 0.012), Mat::HazardYellow);
+        h = h.u(sd_capsule(p, knee, foot, 0.088), Mat::HullMid);
+        h = h.u(sd_cyl_z(p, foot, 0.19, 0.062), Mat::HullDark);
+        h = h.u(sd_cyl_z(p, foot.add(V3(0.0, 0.0, 0.045)), 0.13, 0.036), Mat::RustOxide);
+    }
+    // Snapped detached leg lying askew
+    let (bsx, bsy) = match mode {
+        1 => (1.0f32, 1.0f32),
+        2 => (-1.0, -1.0),
+        _ => (1.0, -1.0),
+    };
+    h = h.u(sd_capsule(p, V3(cx + bsx * 0.40, bsy * 0.40, 0.18), V3(cx + bsx * 0.72, bsy * 0.66, 0.24), 0.095), Mat::ArmorTrim);
+    h = h.u(sd_capsule(p, V3(cx + bsx * 0.68, bsy * 0.64, 0.24), V3(cx + bsx * 0.86, bsy * 0.76, 0.30), 0.032), Mat::ChromePiston);
+    h = h.u(sd_capsule(p, V3(cx + bsx * 0.92, bsy * 0.84, 0.11), V3(cx + bsx * 1.26, bsy * 0.64, 0.08), 0.082), Mat::HullMid);
+    h = h.u(sd_cyl_z(p, V3(cx + bsx * 1.28, bsy * 0.62, 0.07), 0.18, 0.060), Mat::HullDark);
+
+    h.d = h.d.max(-p.2);
+    h
+}
+
+/// Crashed 3-Leg Chimera Spider-Walker across 3 collapse poses (`pose 0..=2`):
+///   0 = Crashed & curled flat on the dirt
+///   1 = Flipped upside-down onto its dorsal carapace w/ 3 dead arachnid legs curled skyward!
+///   2 = Cleaved/split carapace w/ blown detached leg & snapped spire!
+fn sdf_wreck_mech_spider(p: V3, pose: u8) -> Hit {
+    let mut h = Hit::far();
+    let mode = pose % 3;
+
+    let cp = match mode {
+        1 => p.sub(V3(0.0, 0.0, 0.22)).rot_x(-0.966, 0.259).rot_y(0.985, 0.174), // flipped upside down!
+        2 => p.sub(V3(-0.14, 0.08, 0.24)).rot_y(0.94, 0.34).rot_x(0.92, 0.39),
+        _ => p.sub(V3(0.08, -0.04, 0.26)).rot_y(0.866, 0.500).rot_x(0.899, -0.438),
+    };
+    if box_bound(cp, V3(0.0, 0.0, 0.0), V3(0.84, 0.74, 0.52)) < h.d {
+        let mut body = Hit::far();
+        body = body.u(sd_wedge(cp, V3(0.0, 0.0, 0.0), V3(0.52, 0.40, 0.20), 0.20, 0.16, 0.10, 0.026), Mat::HullMid);
+        body = body.u(sd_wedge(cp, V3(0.02, 0.0, 0.15), V3(0.36, 0.26, 0.08), 0.12, 0.10, 0.08, 0.016), Mat::HullLight);
+        body = body.u(sd_box(cp, V3(0.0, 0.0, 0.22), V3(0.22, 0.16, 0.024), 0.008), Mat::TeamMain);
+        body = body.u(sd_sphere(cp, V3(0.46, 0.0, 0.02), 0.065), Mat::HullDark);
+        let br = if mode == 2 { V3(0.10, -0.06, 0.12) } else { V3(-0.18, 0.14, 0.16) };
+        body = body.sub_d(sd_sphere(cp, br, if mode == 2 { 0.28 } else { 0.20 }));
+        body = body.u(sd_cyl_x(cp, br.sub(V3(0.0, 0.04, 0.04)), 0.055, 0.16), Mat::RustOxide);
+        body = body.u(sd_box(cp, V3(0.08, -0.40, 0.0), V3(0.30, 0.075, 0.085), 0.012), Mat::TeamMain);
+        body = body.u(sd_cyl_x(cp, V3(0.52, -0.40, 0.0), 0.032, 0.26), Mat::WeaponMetal);
+        h = h.u(body.d, body.m);
+    }
+
+    let legs: [(V3, V3, V3); 3] = match mode {
+        1 => [
+            // Dead upside-down spider: legs curled awkwardly inward & up (`z ~ 0.42..0.52`)!
+            (V3(0.24,  0.26, 0.24), V3(0.76,  0.74, 0.50), V3(0.54,  0.46, 0.34)),
+            (V3(0.24, -0.26, 0.24), V3(0.82, -0.68, 0.46), V3(0.62, -0.42, 0.28)),
+            (V3(-0.26, 0.00, 0.24), V3(-0.88, 0.14, 0.44), V3(-0.62, 0.04, 0.26)),
+        ],
+        2 => [
+            (V3(0.10,  0.30, 0.22), V3(0.56,  0.88, 0.32), V3(1.06,  0.96, 0.07)),
+            (V3(0.46, -0.52, 0.11), V3(0.96, -0.78, 0.16), V3(1.18, -0.44, 0.07)), // detached leg!
+            (V3(-0.36, 0.04, 0.18), V3(-0.92, -0.18, 0.24), V3(-1.26, 0.12, 0.07)),
+        ],
+        _ => [
+            (V3(0.22,  0.26, 0.24), V3(0.68,  0.82, 0.36), V3(1.12,  0.96, 0.07)),
+            (V3(0.22, -0.26, 0.16), V3(0.76, -0.78, 0.22), V3(0.58, -1.16, 0.06)),
+            (V3(-0.26, 0.02, 0.20), V3(-0.84, 0.16, 0.28), V3(-1.24, -0.08, 0.07)),
+        ],
+    };
+    for (hip, knee, claw) in legs {
+        h = h.u(sd_taper_cap(p, hip, knee, 0.075, 0.058), Mat::HullDark);
+        h = h.u(sd_sphere(p, knee, 0.092), Mat::ArmorTrim);
+        h = h.u(sd_taper_cap(p, knee, knee.add(V3(0.0, 0.0, 0.14)), 0.042, 0.010), Mat::FactionTrim);
+        h = h.u(sd_taper_cap(p, knee, claw, 0.068, 0.026), Mat::HullMid);
+        h = h.u(sd_cyl_z(p, claw, 0.105, 0.040), Mat::ArmorTrim);
+    }
+
+    h = h.u(sd_taper_cap(p, V3(-0.34, -0.62, 0.09), V3(-0.96, -0.74, 0.06), 0.11, 0.024), Mat::HullDark);
+    h = h.u(sd_cyl_x(p, V3(0.46, 0.56, 0.07), 0.032, 0.28), Mat::WeaponMetal);
+
+    h.d = h.d.max(-p.2);
+    h
+}
+
+// ============================================================================
+// FALLEN 3D INFANTRY COMBAT DROID CORPSES (6 Unit Roles x 3 Ground Poses!)
+//   variant 0: Rifle / Command droid (dropped rifle)
+//   variant 1: Shield Breacher droid (battered ballistic riot shield)
+//   variant 2: ATGM / MG Heavy-Weapon droid (dropped launcher tube / rotary MG)
+//   variant 3: Jetpack Jump-Trooper droid (crumpled twin V-wing thruster pack)
+//   variant 4: Phase / Sniper / Recon Stealth droid (fanned dark trench-cloak + long rail barrel)
+//   variant 5: Heavy Exosuit / Overseer droid (bulky toppled exo-frame + power-pack / snapped halo)
+//   pose 0: Supine sprawled | pose 1: Face-down curled | pose 2: Blast-torn / split waist!
+// ============================================================================
+
+fn sdf_corpse_droid(p: V3, variant: u8, pose: u8) -> Hit {
+    let mut h = Hit::far();
+    let sc = if variant == 5 { 1.24f32 } else if matches!(variant, 1 | 2) { 1.08f32 } else { 1.0f32 };
+    let q = p.mul(1.0 / sc);
+    let mode = pose % 3;
+
+    let cw = if variant == 5 { 0.24 } else if matches!(variant, 1 | 2) { 0.20 } else { 0.175 };
+    let ch = if variant == 5 { 0.14 } else { 0.105 };
+    let body_mat = if variant == 4 { Mat::TrenchCloth } else { Mat::HullMid };
+
+    if mode == 0 {
+        // ---- POSE 0: Supine sprawled fallen combat droid lying flat on its back ----
+        let head = V3(0.47, 0.05, 0.14);
+        h = h.u(sd_sphere(q, head, 0.135), if variant == 4 { Mat::HullDark } else { Mat::HullLight });
+        h = h.u(sd_box(q, head.add(V3(0.03, 0.04, 0.085)), V3(0.085, 0.095, 0.036), 0.008), Mat::HullDark);
+        h = h.u(sd_capsule(q, V3(0.32, 0.02, 0.12), head, 0.056), Mat::ChromePiston);
+
+        let chest = V3(0.16, 0.0, 0.14);
+        h = h.u(sd_box(q, chest, V3(0.20, cw, ch), 0.028), body_mat);
+        h = h.u(sd_box(q, chest.add(V3(0.04, 0.0, ch * 0.72)), V3(0.13, cw * 0.76, 0.032), 0.010), Mat::TeamMain);
+        h = h.u(sd_sphere(q, chest.add(V3(-0.02, 0.04, ch * 0.85)), 0.068), Mat::RustOxide);
+        h = h.u(sd_capsule(q, chest.add(V3(-0.08, -0.02, ch * 0.90)), chest.add(V3(0.05, 0.07, ch * 0.95)), 0.018), Mat::ChromePiston);
+        for s in [-1.0f32, 1.0] {
+            h = h.u(sd_sphere(q, V3(0.24, s * (cw + 0.05), 0.14), if variant == 5 { 0.12 } else { 0.090 }), Mat::TeamMain);
+        }
+
+        h = h.u(sd_capsule(q, V3(0.02, 0.0, 0.11), V3(-0.12, -0.02, 0.11), 0.070), Mat::ArmorTrim);
+        h = h.u(sd_box(q, V3(-0.14, -0.02, 0.11), V3(0.10, 0.15, 0.08), 0.020), Mat::HullDark);
+
+        // Splayed robotic legs (left straight, right bent at knee)
+        let l_hip = V3(-0.18, 0.10, 0.11);
+        let l_knee = V3(-0.42, 0.19, 0.13);
+        let l_foot = V3(-0.68, 0.22, 0.09);
+        h = h.u(sd_capsule(q, l_hip, l_knee, 0.066), body_mat);
+        h = h.u(sd_sphere(q, l_knee, 0.064), Mat::ChromePiston);
+        h = h.u(sd_capsule(q, l_knee, l_foot, 0.058), Mat::ArmorTrim);
+        h = h.u(sd_box(q, l_foot.add(V3(-0.05, 0.02, 0.02)), V3(0.08, 0.055, 0.065), 0.012), Mat::HullDark);
+
+        let r_hip = V3(-0.18, -0.11, 0.11);
+        let r_knee = V3(-0.36, -0.30, 0.16);
+        let r_foot = V3(-0.56, -0.17, 0.08);
+        h = h.u(sd_capsule(q, r_hip, r_knee, 0.066), body_mat);
+        h = h.u(sd_sphere(q, r_knee, 0.064), Mat::ChromePiston);
+        h = h.u(sd_capsule(q, r_knee, r_foot, 0.058), Mat::ArmorTrim);
+        h = h.u(sd_box(q, r_foot.add(V3(-0.04, -0.03, 0.01)), V3(0.08, 0.055, 0.060), 0.012), Mat::HullDark);
+
+        // Sprawled arms
+        h = h.u(sd_capsule(q, V3(0.24, cw + 0.04, 0.13), V3(0.18, cw + 0.25, 0.10), 0.050), body_mat);
+        h = h.u(sd_capsule(q, V3(0.18, cw + 0.25, 0.10), V3(0.34, cw + 0.36, 0.07), 0.044), Mat::ChromePiston);
+        h = h.u(sd_capsule(q, V3(0.22, -(cw + 0.04), 0.13), V3(0.06, -(cw + 0.22), 0.09), 0.050), body_mat);
+        h = h.u(sd_capsule(q, V3(0.06, -(cw + 0.22), 0.09), V3(0.16, -(cw + 0.34), 0.07), 0.044), Mat::ArmorTrim);
+    } else if mode == 1 {
+        // ---- POSE 1: Face-down / curled sideways fallen droid ----
+        let head = V3(0.42, -0.10, 0.12);
+        h = h.u(sd_sphere(q, head, 0.130), Mat::HullDark);
+        h = h.u(sd_box(q, head.add(V3(-0.02, -0.02, 0.08)), V3(0.075, 0.085, 0.040), 0.010), body_mat);
+
+        let chest = V3(0.14, -0.02, 0.14);
+        h = h.u(sd_box(q, chest, V3(0.20, cw, ch), 0.028), body_mat);
+        h = h.u(sd_box(q, chest.add(V3(0.0, 0.0, ch + 0.03)), V3(0.14, 0.12, 0.065), 0.016), Mat::ArmorTrim);
+        h = h.u(sd_box(q, chest.add(V3(-0.04, 0.0, ch + 0.08)), V3(0.08, 0.09, 0.022), 0.006), Mat::RustOxide);
+        for s in [-1.0f32, 1.0] {
+            h = h.u(sd_sphere(q, V3(0.22, s * (cw + 0.04), 0.14), if variant == 5 { 0.115 } else { 0.088 }), Mat::TeamMain);
+        }
+
+        h = h.u(sd_box(q, V3(-0.15, 0.02, 0.11), V3(0.11, 0.15, 0.08), 0.020), Mat::HullDark);
+        h = h.u(sd_capsule(q, V3(-0.18, 0.11, 0.11), V3(-0.34, 0.30, 0.14), 0.064), body_mat);
+        h = h.u(sd_capsule(q, V3(-0.34, 0.30, 0.14), V3(-0.60, 0.24, 0.08), 0.056), Mat::ArmorTrim);
+        h = h.u(sd_box(q, V3(-0.60, 0.24, 0.08), V3(0.08, 0.055, 0.055), 0.012), Mat::HullDark);
+
+        h = h.u(sd_capsule(q, V3(-0.18, -0.10, 0.11), V3(-0.44, -0.16, 0.12), 0.064), body_mat);
+        h = h.u(sd_capsule(q, V3(-0.44, -0.16, 0.12), V3(-0.68, -0.26, 0.08), 0.056), Mat::ArmorTrim);
+        h = h.u(sd_box(q, V3(-0.68, -0.26, 0.08), V3(0.08, 0.055, 0.055), 0.012), Mat::HullDark);
+
+        h = h.u(sd_capsule(q, V3(0.22, cw + 0.03, 0.12), V3(0.42, cw + 0.16, 0.08), 0.046), Mat::ChromePiston);
+        h = h.u(sd_capsule(q, V3(0.20, -(cw + 0.03), 0.12), V3(0.02, -(cw + 0.26), 0.08), 0.046), body_mat);
+    } else {
+        // ---- POSE 2: Blast-torn / split-waist metallic droid wreck (upper chassis separated from legs!) ----
+        let head = V3(0.56, 0.14, 0.13);
+        h = h.u(sd_sphere(q, head, 0.130), Mat::HullLight);
+        h = h.u(sd_box(q, head.add(V3(0.02, 0.03, 0.08)), V3(0.08, 0.09, 0.032), 0.008), Mat::HullDark);
+        // Upper torso skewed forward-left with jagged severed waist wires
+        let ut = q.sub(V3(0.26, 0.10, 0.14)).rot_z(0.92, 0.39);
+        h = h.u(sd_box(ut, V3(0.0, 0.0, 0.0), V3(0.19, cw, ch), 0.026), body_mat);
+        h = h.u(sd_box(ut, V3(0.03, 0.0, ch * 0.72), V3(0.12, cw * 0.74, 0.030), 0.008), Mat::TeamMain);
+        h = h.u(sd_capsule(ut, V3(-0.18, -0.05, 0.0), V3(-0.34, -0.10, 0.02), 0.022), Mat::ChromePiston);
+        h = h.u(sd_capsule(ut, V3(-0.18,  0.06, 0.0), V3(-0.32,  0.14, 0.03), 0.020), Mat::RustOxide);
+        h = h.u(sd_capsule(ut, V3(0.06, cw + 0.04, 0.0), V3(0.26, cw + 0.22, -0.04), 0.048), Mat::ArmorTrim);
+        h = h.u(sd_capsule(ut, V3(0.04, -(cw + 0.04), 0.0), V3(-0.08, -(cw + 0.24), -0.04), 0.048), body_mat);
+
+        // Severed pelvis + splayed lower legs lying slightly offset behind
+        let lp = V3(-0.28, -0.14, 0.11);
+        h = h.u(sd_box(q, lp, V3(0.10, 0.15, 0.08), 0.020), Mat::HullDark);
+        h = h.u(sd_sphere(q, lp.add(V3(0.10, 0.0, 0.02)), 0.055), Mat::RustOxide);
+        h = h.u(sd_capsule(q, lp.add(V3(-0.04, 0.10, 0.0)), V3(-0.68, 0.12, 0.09), 0.060), body_mat);
+        h = h.u(sd_capsule(q, lp.add(V3(-0.04, -0.10, 0.0)), V3(-0.52, -0.44, 0.10), 0.060), Mat::ArmorTrim);
+        h = h.u(sd_box(q, V3(-0.70, 0.12, 0.08), V3(0.08, 0.055, 0.055), 0.012), Mat::HullDark);
+        h = h.u(sd_box(q, V3(-0.54, -0.46, 0.08), V3(0.08, 0.055, 0.055), 0.012), Mat::HullDark);
+    }
+
+    // ---- Role-specific signature fallen gear (unmistakable per infantry class!) ----
+    match variant {
+        1 => {
+            // Shield Breacher: battered ballistic riot shield dropped flat beside/near torso
+            let sp = if mode == 1 {
+                q.sub(V3(0.18, 0.42, 0.06)).rot_z(0.86, 0.51)
+            } else {
+                q.sub(V3(0.28, -0.44, 0.06)).rot_z(0.92, -0.39)
+            };
+            h = h.u(sd_box(sp, V3(0.0, 0.0, 0.0), V3(0.25, 0.17, 0.032), 0.010), Mat::ArmorTrim);
+            h = h.u(sd_box(sp, V3(0.04, 0.0, 0.028), V3(0.17, 0.065, 0.014), 0.004), Mat::TeamMain);
+        }
+        2 => {
+            // ATGM / Heavy MG: long dropped launcher tube / rotary barrel + dark ammo drum
+            let wp = q.sub(V3(0.24, -0.42, 0.08)).rot_z(0.88, 0.47);
+            h = h.u(sd_cyl_x(wp, V3(0.0, 0.0, 0.0), 0.058, 0.34), Mat::WeaponMetal);
+            h = h.u(sd_cyl_x(wp, V3(0.32, 0.0, 0.0), 0.072, 0.045), Mat::RustOxide);
+            h = h.u(sd_cyl_z(q, V3(-0.08, 0.38, 0.07), 0.085, 0.065), Mat::HazardYellow);
+        }
+        3 => {
+            // Jetpack Jump-Trooper: crumpled twin V-wing thruster pack (one wing sheared in pose 2!)
+            let w1 = q.sub(V3(0.04, 0.34, 0.12)).rot_z(0.82, 0.57);
+            let w2 = q.sub(V3(0.06, -0.36, 0.10)).rot_z(0.80, -0.60);
+            h = h.u(sd_box(w1, V3(0.0, 0.0, 0.0), V3(0.24, 0.095, 0.032), 0.008), Mat::HullLight);
+            h = h.u(sd_box(w1, V3(-0.04, 0.0, 0.028), V3(0.14, 0.042, 0.012), 0.004), Mat::TeamMain);
+            h = h.u(sd_box(w2, V3(if mode == 2 { 0.18 } else { 0.0 }, 0.0, 0.0), V3(0.22, 0.090, 0.030), 0.008), Mat::ArmorTrim);
+        }
+        4 => {
+            // Stealth / Phase / Sniper: fanned dark trench-cloak skirt + extra-long thin rail barrel!
+            h = h.u(sd_box(q, V3(-0.14, 0.04, 0.045), V3(0.34, 0.24, 0.025), 0.014), Mat::TrenchCloth);
+            let rp = q.sub(V3(0.26, -0.36, 0.06)).rot_z(0.95, 0.31);
+            h = h.u(sd_box(rp, V3(-0.06, 0.0, 0.0), V3(0.18, 0.036, 0.032), 0.006), Mat::WeaponMetal);
+            h = h.u(sd_cyl_x(rp, V3(0.32, 0.0, 0.0), 0.018, 0.26), Mat::ChromePiston);
+        }
+        5 => {
+            // Heavy Exosuit / Overseer: ruptured dorsal power-pack cylinder + snapped command halo / heavy cannon
+            h = h.u(sd_cyl_x(q, V3(0.24, -0.36, 0.10), 0.095, 0.16), Mat::RustOxide);
+            h = h.u(sd_cyl_x(q, V3(0.42, -0.36, 0.10), 0.038, 0.18), Mat::WeaponMetal);
+            if mode == 2 {
+                h = h.u(sd_torus_z(q, V3(0.42, 0.32, 0.05), 0.13, 0.022), Mat::ArmorTrim);
+            }
+        }
+        _ => {
+            // Standard Rifle Droid: dropped dark metallic assault carbine beside the fallen arm
+            let rp = q.sub(V3(0.32, -0.38, 0.06)).rot_z(0.94, 0.34);
+            h = h.u(sd_box(rp, V3(0.0, 0.0, 0.0), V3(0.25, 0.040, 0.034), 0.006), Mat::WeaponMetal);
+            h = h.u(sd_cyl_x(rp, V3(0.28, 0.0, 0.0), 0.020, 0.14), Mat::ChromePiston);
+        }
+    }
+
+    h.d = (h.d * sc).max(-p.2);
+    h
 }

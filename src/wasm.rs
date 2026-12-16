@@ -31,6 +31,12 @@ pub fn wasm_init() {
     console_error_panic_hook::set_once();
 }
 
+/// Install the deduplicated `NO3D` v1 3D sprite pack (`assets/unit_pack_3d.no3d`) before `launch_neon_order`.
+#[wasm_bindgen]
+pub fn web_load_unit_pack_3d(bytes: &[u8]) -> bool {
+    crate::render::sprites::install_unit_pack_3d(bytes.to_vec())
+}
+
 /// Boot NEON ORDER inside the HTML `<canvas>` identified by `canvas_id`.
 #[wasm_bindgen]
 pub fn launch_neon_order(canvas_id: &str) -> Result<(), JsValue> {

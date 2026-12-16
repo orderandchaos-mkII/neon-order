@@ -1,6 +1,10 @@
 /target
 /assets/sprites
 /assets/concepts
+/assets/models_3d
+/assets/baked_3d
+/exports
+**/__pycache__/
 *.nor
 *.png
 !docs/screenshots/*.png
@@ -11,3 +15,5 @@
 !site/**/*.jpg
 .DS_Store
 *~
+.env
+.env.*
