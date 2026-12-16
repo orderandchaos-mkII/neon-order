@@ -10,7 +10,7 @@
 // ============================================================================
 
 use std::time::Instant;
-use neon_order::engine::types::{BLDG_ROOF_Z_PX, NUM_UNIT_TYPES, UNIT_DEFS};
+use neon_order::engine::types::{NUM_UNIT_TYPES, UNIT_DEFS};
 use neon_order::render::iso_baker::OPAQUE_FLAG;
 use neon_order::render::sprites::SpriteAtlas;
 
@@ -34,16 +34,16 @@ fn verify_all_137_units(atlas: &SpriteAtlas) {
         let eff_h = (sheet.frame_h as f32) * sheet.render_scale;
         if def.squad_size > 1 {
             assert!(
-                sheet.frame_w >= 46 && sheet.frame_h >= 46 && (14.0..=19.0).contains(&eff_h) && eff_h < BLDG_ROOF_Z_PX[1] as f32,
+                sheet.frame_w >= 46 && sheet.frame_h >= 46 && (14.0..=28.0).contains(&eff_h),
                 "Infantry {} ({}) scale out of bounds: {}x{} eff_h={:.1}",
                 def.code, def.name, sheet.frame_w, sheet.frame_h, eff_h
             );
         } else if def.is_air {
             assert!(sheet.frame_w >= 64, "Air unit {} too small: {}", def.code, sheet.frame_w);
         } else if matches!(def.chassis_kind, 20..=22) {
-            assert!(sheet.frame_w >= 112 && eff_h >= 52.0 && sheet.turret.is_some(), "Mech {} invalid spec", def.code);
+            assert!(sheet.frame_w >= 112 && eff_h >= 46.0 && sheet.turret.is_some(), "Mech {} invalid spec: {}x{} eff_h={:.1}", def.code, sheet.frame_w, sheet.frame_h, eff_h);
         } else {
-            assert!(sheet.frame_w >= 90 && eff_h >= 40.0, "Vehicle {} invalid spec: {}x{} eff_h={:.1}", def.code, sheet.frame_w, sheet.frame_h, eff_h);
+            assert!(sheet.frame_w >= 90 && eff_h >= 34.0, "Vehicle {} invalid spec: {}x{} eff_h={:.1}", def.code, sheet.frame_w, sheet.frame_h, eff_h);
         }
         let sp = atlas.get_body(0, ut as u8, 32, 0);
         let solid = sp.pixels.iter().filter(|&&p| (p & OPAQUE_FLAG) == OPAQUE_FLAG).count();

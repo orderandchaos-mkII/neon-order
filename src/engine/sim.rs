@@ -3300,8 +3300,27 @@ impl Simulation {
             }
 
             let can_fire = can_fire_pos || can_fire_unit || can_fire_bldg;
+            // Halt cleanly at standoff range when executing an explicit Attack-Unit order (where the move destination
+            // is the enemy unit's own coordinates), and halt at physical contact (`<= 28px`) on general Attack-Move
+            // so advancing tanks still push into woods/ambushes while NEVER driving into or colliding with enemies!
+            let marching_onto_target = can_fire_unit && tgt >= 0 && {
+                let tu = tgt as usize;
+                let gdx = ((s.u_target_x[i] - s.u_x[tu]) >> FP_SHIFT).abs();
+                let gdy = ((s.u_target_y[i] - s.u_y[tu]) >> FP_SHIFT).abs();
+                gdx <= 20 && gdy <= 20
+            };
+            let explicit_atk_standoff = marching_onto_target
+                && s.u_state[i] == STATE_ATTACK_MOVE
+                && !def.is_air
+                && dist_to_tgt <= ((def.range_px * 88) / 100).max(52);
+            let close_combat_halt = can_fire_unit
+                && s.u_state[i] == STATE_ATTACK_MOVE
+                && !def.is_air
+                && dist_to_tgt <= 28;
             let stop_to_fire = can_fire_pos
                 || (can_fire_unit && s.u_state[i] == STATE_ATTACK_MOVE && (def.move_class == MOVE_INFANTRY || is_indirect_arty))
+                || explicit_atk_standoff
+                || close_combat_halt
                 || can_fire_bldg;
 
             // Flow-Field Driven Movement (garrisoned units stay put inside their building!)
@@ -3658,13 +3677,13 @@ impl Simulation {
                         move_dist_px = dist_after_px;
 
                         let made_real_progress = dist_after_px < dist_px || (!wall_clipped && moved_fp >= 56);
-                        let min_turn_fp = if wall_clipped { 72 } else { 48 };
+                        let min_turn_fp = if wall_clipped { 72 } else if def.move_class == MOVE_WALKER { 28 } else { 44 };
                         if moved_fp >= min_turn_fp && (s.u_vx[i] != 0 || s.u_vy[i] != 0) {
                             let move_ang = atan2_256(s.u_vy[i], s.u_vx[i]);
                             let desired = if (s.u_order_flags[i] & FLAG_REVERSE) != 0 { (move_ang + 128) & 255 } else { move_ang };
                             let diff = angle_diff_256(s.u_heading[i], desired);
-                            if diff.abs() >= if wall_clipped { 10 } else { 6 } {
-                                let tr = if wall_clipped { 6 } else if def.move_class == MOVE_WALKER || def.front_armor >= 14 { 8 } else { 14 };
+                            if diff.abs() >= if wall_clipped { 10 } else { 5 } {
+                                let tr = if wall_clipped { 6 } else if def.move_class == MOVE_WALKER { 10 } else if def.front_armor >= 14 { 8 } else { 14 };
                                 s.u_heading[i] = if diff > tr { (s.u_heading[i] + tr) & 255 }
                                     else if diff < -tr { (s.u_heading[i] - tr) & 255 }
                                     else { desired };
@@ -3841,7 +3860,6 @@ impl Simulation {
                     && ((tgt >= 0 && dist_to_tgt <= 360)
                         || cur_tile == TERRAIN_ROAD && s.aoc_at_world(s.u_x[i] >> FP_SHIFT, s.u_y[i] >> FP_SHIFT).abs() <= 180);
                 let sep_r_q4: i32 = if is_holding { 12 * 16 } else if near_front { 24 * 16 } else { 18 * 16 };
-                let sep_r_sq: i64 = (sep_r_q4 as i64) * (sep_r_q4 as i64);
                 let cx = ((s.u_x[i] >> GRID_SHIFT).clamp(0, GRID_W as i32 - 1)) as usize;
                 let cy = ((s.u_y[i] >> GRID_SHIFT).clamp(0, GRID_H as i32 - 1)) as usize;
                 let mut o = self.cell_head[cy * GRID_W + cx];
@@ -3850,18 +3868,27 @@ impl Simulation {
                 let mut pushed = 0;
                 while o != -1 && pushed < 4 {
                     let oi = o as usize;
-                    if oi != i && s.u_state[oi] != STATE_GARRISONED && !UNIT_DEFS[s.u_type[oi] as usize].is_air {
+                    let o_def = &UNIT_DEFS[s.u_type[oi] as usize];
+                    if oi != i && s.u_state[oi] != STATE_GARRISONED && !o_def.is_air {
+                        let is_enemy_pair = s.u_team[oi] != team;
+                        let eff_sep_q4 = if is_enemy_pair {
+                            let either_veh = def.squad_size == 1 || o_def.squad_size == 1;
+                            sep_r_q4.max(if either_veh { 28 * 16 } else { 18 * 16 })
+                        } else {
+                            sep_r_q4
+                        };
+                        let eff_sep_sq: i64 = (eff_sep_q4 as i64) * (eff_sep_q4 as i64);
                         let ddx = (s.u_x[i] - s.u_x[oi]) / 16; // symmetric Q4 (1/16 px)!
                         let ddy = (s.u_y[i] - s.u_y[oi]) / 16;
                         let d_sq = (ddx as i64) * (ddx as i64) + (ddy as i64) * (ddy as i64);
-                        if d_sq < sep_r_sq {
+                        if d_sq < eff_sep_sq {
                             if d_sq == 0 {
                                 push_x += if (i & 1) == 0 { 48 } else { -48 };
                                 push_y += if (i & 2) == 0 { 48 } else { -48 };
                             } else {
                                 let d = isqrt(d_sq).max(1);
-                                let overlap = sep_r_q4 - d;
-                                let mag = ((overlap * 9) / 16).clamp(16, if near_front { 96 } else { 72 });
+                                let overlap = eff_sep_q4 - d;
+                                let mag = ((overlap * 9) / 16).clamp(16, if is_enemy_pair { 112 } else if near_front { 96 } else { 72 });
                                 push_x += (ddx * mag) / d;
                                 push_y += (ddy * mag) / d;
                             }
@@ -3926,18 +3953,33 @@ impl Simulation {
                     (bcx << FP_SHIFT, bcy << FP_SHIFT)
                 };
                 let aim_ang = atan2_256(aim_ty - s.u_y[i], aim_tx - s.u_x[i]);
-                if angle_diff_256(s.u_turret_heading[i], aim_ang).abs() >= 3 {
-                    s.u_turret_heading[i] = aim_ang;
+                // Smooth powered turret / mech torso traverse (eliminates instant 1-frame turret teleports!)
+                let t_diff = angle_diff_256(s.u_turret_heading[i], aim_ang);
+                if t_diff.abs() >= 3 {
+                    let tr_tur = if def.move_class == MOVE_WALKER { 14 } else if def.front_armor >= 14 { 12 } else { 18 };
+                    s.u_turret_heading[i] = if t_diff > tr_tur {
+                        (s.u_turret_heading[i] + tr_tur) & 255
+                    } else if t_diff < -tr_tur {
+                        (s.u_turret_heading[i] - tr_tur) & 255
+                    } else {
+                        aim_ang
+                    };
                 }
                 if s.u_vx[i] == 0 && s.u_vy[i] == 0 {
                     let diff = angle_diff_256(s.u_heading[i], aim_ang);
                     if diff.abs() >= 5 {
-                        let tr = if def.move_class == MOVE_WALKER || def.front_armor >= 14 { 6 } else { 14 };
+                        let tr = if def.move_class == MOVE_WALKER { 8 } else if def.front_armor >= 14 { 6 } else { 14 };
                         s.u_heading[i] = if diff > tr { (s.u_heading[i] + tr) & 255 }
                             else if diff < -tr { (s.u_heading[i] - tr) & 255 }
                             else { aim_ang };
                     }
                 }
+
+                // Wait until powered turret / mech torso finishes swinging onto target before releasing the shot!
+                let turret_aligned = def.is_air
+                    || def.move_class == MOVE_INFANTRY
+                    || is_indirect_arty
+                    || angle_diff_256(s.u_turret_heading[i], aim_ang).abs() <= 14;
 
                 if s.u_reload_timer[i] == 0 {
                     if s.u_aim_timer[i] == 0 {
@@ -3946,7 +3988,7 @@ impl Simulation {
                             aim_t = (aim_t * 85) / 100;
                         }
                         s.u_aim_timer[i] = aim_t.max(2) as i16;
-                    } else {
+                    } else if turret_aligned {
                         s.u_aim_timer[i] -= 1;
                         if s.u_aim_timer[i] == 0 {
                             if can_fire_pos {
@@ -3968,6 +4010,20 @@ impl Simulation {
                 }
             } else {
                 s.u_aim_timer[i] = 0;
+                // When marching without an active target, smoothly swing turrets & mech torsos forward along hull/leg heading!
+                if !def.is_air && def.move_class != MOVE_INFANTRY && (s.u_vx[i] != 0 || s.u_vy[i] != 0) {
+                    let t_diff = angle_diff_256(s.u_turret_heading[i], s.u_heading[i]);
+                    if t_diff.abs() >= 4 {
+                        let tr_rec = if def.move_class == MOVE_WALKER { 10 } else { 12 };
+                        s.u_turret_heading[i] = if t_diff > tr_rec {
+                            (s.u_turret_heading[i] + tr_rec) & 255
+                        } else if t_diff < -tr_rec {
+                            (s.u_turret_heading[i] - tr_rec) & 255
+                        } else {
+                            s.u_heading[i]
+                        };
+                    }
+                }
             }
         }
     }

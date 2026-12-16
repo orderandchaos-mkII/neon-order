@@ -162,7 +162,7 @@ def build_all():
     AEG_DECK_RAD = part("vehicles/aegis_deck_radar_mast.glb",    1.30, "max_xy", yaw=90.0, ground_z=None, offset=(-0.02, 0, 0), sink_z=0.06, auto_ring="bottom")
     AEG_DECK_SUP = part("vehicles/aegis_deck_supply_crane.glb",  1.75, "max_xy", yaw=90.0, ground_z=None, offset=(-0.10, 0, 0), sink_z=0.06, auto_ring="bottom")
 
-    AEG_LEGS_STR = part("walkers/aegis_legs_strider.glb",        1.18, "z",      yaw=0.0,  ground_z=0.0, auto_ring="top")
+    AEG_LEGS_STR = part("walkers/aegis_legs_strider.glb",        1.18, "z",      yaw=90.0, ground_z=0.0, auto_ring="top")
     AEG_LEGS_QUD = part("walkers/aegis_legs_quad_crawler.glb",   1.05, "z",      yaw=90.0, ground_z=0.0, auto_ring="top")
     AEG_TOR_STR  = part("walkers/aegis_torso_strider.glb",       1.16, "max_xy", yaw=90.0, ground_z=None, sink_z=0.08, auto_ring="bottom")
     AEG_POD_AC   = part("walkers/aegis_pod_autocannon.glb",      1.15, "max_xy", yaw=90.0, ground_z=None, offset=(0.16, -0.04, -0.02))
@@ -307,7 +307,7 @@ def build_all():
     # --- FERRUM-9 Walker (1 unit: Goliath Quad-Mech) ---
     add(make_walker(
         51, "ferrum_goliath_quad",
-        part("walkers/ferrum_legs_goliath_quad.glb", 1.12, "z", yaw=90.0, ground_z=0.0, auto_ring="top"),
+        part("walkers/ferrum_legs_goliath_quad.glb", 1.12, "z", yaw=45.0, ground_z=0.0, auto_ring="top"),
         part("walkers/ferrum_torso_goliath.glb",     1.22, "max_xy", yaw=90.0, ground_z=None, sink_z=0.10, auto_ring="bottom"),
         pod_l=part("vehicles/ferrum_turret_mlrs_tos.glb", 0.78, "max_xy", yaw=90.0, ground_z=None, offset=(0.06, -0.02, 0.06)),
         pod_r=part("vehicles/ferrum_turret_bmpt.glb",     0.92, "max_xy", yaw=90.0, ground_z=None, offset=(0.14, -0.04, 0.00)),

@@ -346,6 +346,144 @@ fn find_clear_target_pos(
     (dwx, dwy)
 }
 
+fn corridor_init_heading(cor: StageCorridor) -> i16 {
+    match (cor.dir_x, cor.dir_y) {
+        (1, 0) => 0,
+        (1, 1) => 32,
+        (0, 1) => 64,
+        (-1, 1) => 96,
+        (-1, 0) => 128,
+        (-1, -1) => 160,
+        (0, -1) => 192,
+        (1, -1) => 224,
+        _ => 32,
+    }
+}
+
+/// Guaranteed cross-faction enemy target selection for ALL 137 unit clips & reels.
+/// Never pits a faction against itself, and matches target domain (AIR / SEAD / Armor / Infantry)!
+fn pick_rival_target_type(def: &UnitDef) -> u8 {
+    let is_anti_armor = matches!(def.dmg_family, DMG_KINETIC_AP | DMG_HEAT_AT);
+    let dt = match (def.faction, def.target_domain) {
+        // AEGIS fights FERRUM-9 (high-contrast rust-orange/steel rival!)
+        (FACTION_AEGIS, TARGET_AIR) => 45,   // FERRUM Moth Survey Drone
+        (FACTION_AEGIS, TARGET_SEAD) => 58,  // FERRUM Shredder Quad-23 Radar AA
+        (FACTION_AEGIS, _) => if is_anti_armor { 50 } else { 35 }, // FERRUM Moloch-80U MBT / Rivet-Husk Swarm
+        // FERRUM-9 fights AEGIS (high-contrast ceramic-white/cyan rival!)
+        (FACTION_FERRUM, TARGET_AIR) => 4,   // AEGIS Kestrel Drone
+        (FACTION_FERRUM, TARGET_SEAD) => 27, // AEGIS Halcyon 35mm Flak Radar AA
+        (FACTION_FERRUM, _) => if is_anti_armor { 19 } else { UTYPE_BREACHER }, // AEGIS Paladin MBT / Breachers
+        // CHIMERA fights AEGIS armor/air/radar & FERRUM infantry (zero Chimera-on-Chimera!)
+        (_, TARGET_AIR) => 4,                // AEGIS Kestrel Drone
+        (_, TARGET_SEAD) => 27,              // AEGIS Halcyon 35mm Flak Radar AA
+        (_, _) => if is_anti_armor { 19 } else { 35 }, // AEGIS Paladin MBT / FERRUM Rivet-Husk Swarm
+    };
+    debug_assert_ne!(UNIT_DEFS[dt as usize].faction, def.faction, "rival target must be a different faction");
+    dt
+}
+
+/// Minimum distance from point `(px, py)` to line segment `(ax, ay) -> (bx, by)`.
+fn point_seg_dist(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+    let abx = bx - ax;
+    let aby = by - ay;
+    let len2 = abx * abx + aby * aby;
+    if len2 < 1e-3 {
+        return (px - ax).hypot(py - ay);
+    }
+    let t = (((px - ax) * abx + (py - ay) * aby) / len2).clamp(0.0, 1.0);
+    (px - (ax + abx * t)).hypot(py - (ay + aby * t))
+}
+
+/// Phase-1 advance waypoint clamped cleanly short of any enemy unit so fast tanks/APCs NEVER drive into it.
+fn safe_advance_waypoint(cor: StageCorridor, target_spec: Option<(i32, i32, u8)>) -> (i32, i32) {
+    let Some((dwx, dwy, _)) = target_spec else {
+        return (cor.mid_wx, cor.mid_wy);
+    };
+    let dx = (cor.mid_wx - cor.start_wx) as f32;
+    let dy = (cor.mid_wy - cor.start_wy) as f32;
+    // Keep Phase 1 march waypoint at least 66px clear of the enemy target!
+    let mut best_t = 1.0f32;
+    for step in (2..=10).rev() {
+        let t = (step as f32) / 10.0;
+        let wx = cor.start_wx as f32 + dx * t;
+        let wy = cor.start_wy as f32 + dy * t;
+        let d_end = (wx - dwx as f32).hypot(wy - dwy as f32);
+        let d_seg = point_seg_dist(dwx as f32, dwy as f32, cor.start_wx as f32, cor.start_wy as f32, wx, wy);
+        if d_end >= 66.0 && d_seg >= 62.0 {
+            best_t = t;
+            break;
+        }
+        best_t = 0.25;
+    }
+    (
+        (cor.start_wx as f32 + dx * best_t).round() as i32,
+        (cor.start_wy as f32 + dy * best_t).round() as i32,
+    )
+}
+
+/// Phase-3 flank maneuver waypoint: peels laterally/obliquely clear of buildings & water AND keeps
+/// the entire travel path >= 60px away from any defending enemy target (zero drive-through collisions!).
+fn safe_flank_waypoint(
+    s: &SimState,
+    hero_wx: i32,
+    hero_wy: i32,
+    cor: StageCorridor,
+    target_spec: Option<(i32, i32, u8)>,
+) -> (i32, i32) {
+    let Some((dwx, dwy, _)) = target_spec else {
+        return (cor.end_wx, cor.end_wy);
+    };
+    let seg_clear_of_enemy = |tx: i32, ty: i32| -> bool {
+        let d_seg = point_seg_dist(dwx as f32, dwy as f32, hero_wx as f32, hero_wy as f32, tx as f32, ty as f32);
+        let d_end = ((tx - dwx) as f32).hypot((ty - dwy) as f32);
+        d_seg >= 60.0 && d_end >= 64.0
+    };
+    let path_passable = |tx: i32, ty: i32| -> bool {
+        for st in 1..=8 {
+            let wx = hero_wx + ((tx - hero_wx) * st) / 8;
+            let wy = hero_wy + ((ty - hero_wy) * st) / 8;
+            let gx = wx / TILE_PX;
+            let gy = wy / TILE_PX;
+            if gx < 14 || gy < 14 || gx >= MAP_W as i32 - 14 || gy >= MAP_H as i32 - 14 {
+                return false;
+            }
+            let idx = (gy as usize) * MAP_W + (gx as usize);
+            let tt = s.tile_type[idx];
+            if s.tile_bldg[idx] != u16::MAX
+                || matches!(tt, TERRAIN_BUILDING | TERRAIN_WALL | TERRAIN_WATER)
+            {
+                return false;
+            }
+        }
+        true
+    };
+
+    // If the standard corridor end doesn't come anywhere near the enemy (e.g. off-screen long-range target), use it!
+    if seg_clear_of_enemy(cor.end_wx, cor.end_wy) && path_passable(cor.end_wx, cor.end_wy) {
+        return (cor.end_wx, cor.end_wy);
+    }
+
+    // Otherwise peel off laterally / obliquely at 55-80px keeping standoff distance from the enemy!
+    let base_ang = (cor.dir_y as f32).atan2(cor.dir_x as f32);
+    let cand_angles = [1.15f32, -1.15, 1.55, -1.55, 2.05, -2.05, 0.85, -0.85, 2.65, -2.65];
+    for &dist in &[68.0f32, 54.0, 44.0] {
+        for &da in &cand_angles {
+            let a = base_ang + da;
+            let wx = (hero_wx + (a.cos() * dist).round() as i32)
+                .clamp(16 * TILE_PX, (MAP_W as i32 - 16) * TILE_PX);
+            let wy = (hero_wy + (a.sin() * dist).round() as i32)
+                .clamp(16 * TILE_PX, (MAP_H as i32 - 16) * TILE_PX);
+            if seg_clear_of_enemy(wx, wy) && path_passable(wx, wy) {
+                return (wx, wy);
+            }
+        }
+    }
+    // Fallback: tactical pull-back along reverse corridor vector
+    let rx = (hero_wx - cor.dir_x * 42).clamp(16 * TILE_PX, (MAP_W as i32 - 16) * TILE_PX);
+    let ry = (hero_wy - cor.dir_y * 42).clamp(16 * TILE_PX, (MAP_H as i32 - 16) * TILE_PX);
+    (rx, ry)
+}
+
 fn assign_stage_idx(uid: usize, def: &UnitDef) -> usize {
     if def.is_air {
         match uid % 3 {
@@ -1042,36 +1180,29 @@ fn main() {
             let hero_id = sess.state.spawn_unit(0, uid as u8, cor.start_wx << FP_SHIFT, cor.start_wy << FP_SHIFT, 1);
             if hero_id < 0 { continue; }
             let hi = hero_id as usize;
-            let init_heading: i16 = match (cor.dir_x, cor.dir_y) {
-                (1, 1) => 0,
-                (1, 0) => 224,
-                _ => 32,
-            };
+            let init_heading: i16 = corridor_init_heading(cor);
             let opp_heading: i16 = ((init_heading as i32 + 128) & 255) as i16;
             sess.state.u_heading[hi] = init_heading;
             sess.state.u_turret_heading[hi] = init_heading;
 
-            // Pre-place defending enemy target BEFORE frame 0 so ZERO enemy units ever pop/flash in!
+            // Pre-place defending RIVAL-FACTION enemy target BEFORE frame 0 (zero pop-in, zero same-faction!)
             let target_spec: Option<(i32, i32, u8)> = if can_fire {
                 let anchor_wx = cor.start_wx + cor.dir_x * 20;
                 let anchor_wy = cor.start_wy + cor.dir_y * 20;
                 let r_dist = if in_frame_tgt {
-                    86.min((def.range_px - 22).max(58))
+                    96.min((def.range_px - 18).max(68))
                 } else if def.min_range_px > 0 {
                     (def.min_range_px + 90).min(def.range_px - 16).max(220)
                 } else {
                     ((def.range_px * 88) / 100).clamp(195, 260).min((def.range_px - 8).max(115))
                 };
                 let (dwx, dwy) = find_clear_target_pos(&sess.state, anchor_wx, anchor_wy, cor, r_dist, !is_arty);
-                let dt = match def.target_domain {
-                    TARGET_AIR => 4,
-                    TARGET_SEAD => 27,
-                    _ => if in_frame_tgt && def.faction != FACTION_FERRUM { 35 } else { UTYPE_BREACHER },
-                };
+                let dt = pick_rival_target_type(def);
                 Some((dwx, dwy, dt))
             } else {
                 None
             };
+            let (adv_wx, adv_wy) = safe_advance_waypoint(cor, target_spec);
 
             let base_zoom: f32 = if is_inf { 4.00 } else if is_mech { 3.30 } else if is_air { 2.70 } else { 3.15 };
 
@@ -1119,7 +1250,7 @@ fn main() {
                         (cor.start_wy + cor.dir_y * 68 - 12) << FP_SHIFT, 0,
                     ));
                 } else {
-                    probe.enqueue_command(Command::move_units(0, vec![pid.max(0) as u16], cor.mid_wx << FP_SHIFT, cor.mid_wy << FP_SHIFT, 0));
+                    probe.enqueue_command(Command::move_units(0, vec![pid.max(0) as u16], adv_wx << FP_SHIFT, adv_wy << FP_SHIFT, 0));
                 }
                 for t in 0..CLIP_TICKS {
                     if is_air && t == 30 {
@@ -1145,7 +1276,8 @@ fn main() {
                         }
                     }
                     if !is_air && t == 62 {
-                        probe.enqueue_command(Command::move_units(0, vec![pid.max(0) as u16], cor.end_wx << FP_SHIFT, cor.end_wy << FP_SHIFT, 0));
+                        let (fwx, fwy) = safe_flank_waypoint(&probe.state, probe.state.u_x[pi] >> FP_SHIFT, probe.state.u_y[pi] >> FP_SHIFT, cor, target_spec);
+                        probe.enqueue_command(Command::move_units(0, vec![pid.max(0) as u16], fwx << FP_SHIFT, fwy << FP_SHIFT, 0));
                     }
                     if pdummy >= 0 {
                         let di = pdummy as usize;
@@ -1198,7 +1330,7 @@ fn main() {
                     (cor.start_wy + cor.dir_y * 68 - 12) << FP_SHIFT, 0,
                 ));
             } else {
-                sess.enqueue_command(Command::move_units(0, vec![hero_id as u16], cor.mid_wx << FP_SHIFT, cor.mid_wy << FP_SHIFT, 0));
+                sess.enqueue_command(Command::move_units(0, vec![hero_id as u16], adv_wx << FP_SHIFT, adv_wy << FP_SHIFT, 0));
             }
 
             u_renderer.set_zoom_instant(zoom);
@@ -1255,7 +1387,8 @@ fn main() {
                     }
                     if !is_air && sim_ticks_done == 62 && !exit_issued {
                         exit_issued = true;
-                        sess.enqueue_command(Command::move_units(0, vec![hero_id as u16], cor.end_wx << FP_SHIFT, cor.end_wy << FP_SHIFT, 0));
+                        let (fwx, fwy) = safe_flank_waypoint(&sess.state, sess.state.u_x[hi] >> FP_SHIFT, sess.state.u_y[hi] >> FP_SHIFT, cor, target_spec);
+                        sess.enqueue_command(Command::move_units(0, vec![hero_id as u16], fwx << FP_SHIFT, fwy << FP_SHIFT, 0));
                     }
                     if dummy_id >= 0 {
                         let di = dummy_id as usize;
@@ -1275,8 +1408,8 @@ fn main() {
                     }
                     if has_turret && (!can_fire || (!engage_issued && sim_ticks_done < 18)) {
                         let base = sess.state.u_heading[hi] as f32;
-                        let u = (sim_ticks_done as f32) / 28.0;
-                        sess.state.u_turret_heading[hi] = ((base + (u * std::f32::consts::TAU).sin() * 44.0).round() as i32 & 255) as i16;
+                        let u = (sim_ticks_done as f32) / 36.0;
+                        sess.state.u_turret_heading[hi] = ((base + (u * std::f32::consts::TAU).sin() * 28.0).round() as i32 & 255) as i16;
                     }
                     shots_fired += sess.sim.events[..sess.sim.ev_count].iter().filter(|e| e.kind == VEV_MUZZLE).count();
                     u_renderer.ingest_events(&sess.sim, &sess.state);
@@ -1339,6 +1472,7 @@ fn main() {
                     "-i", tmp_wav.to_str().unwrap(),
                     "-map", "0:v", "-map", "1:a",
                     "-c:v", "copy",
+                    "-af", "volume=8.5dB,alimiter=limit=0.88:attack=3:release=50",
                     "-c:a", "aac", "-b:a", "96k", "-ar", "44100",
                     "-shortest",
                     "-movflags", "+faststart",
@@ -1501,38 +1635,29 @@ fn main() {
 
                 let hero_id = sess.state.spawn_unit(0, uid as u8, cor.start_wx << FP_SHIFT, cor.start_wy << FP_SHIFT, 1);
                 let hi = hero_id.max(0) as usize;
-                let init_heading: i16 = match (cor.dir_x, cor.dir_y) {
-                    (1, 1) => 0,
-                    (1, 0) => 224,
-                    _ => 32,
-                };
+                let init_heading: i16 = corridor_init_heading(cor);
                 let opp_heading: i16 = ((init_heading as i32 + 128) & 255) as i16;
                 sess.state.u_heading[hi] = init_heading;
                 sess.state.u_turret_heading[hi] = init_heading;
 
-                // Pre-place defending enemy target BEFORE frame 0 so ZERO enemy units ever pop/flash in mid-clip!
+                // Pre-place defending RIVAL-FACTION enemy target BEFORE frame 0 so ZERO enemy units ever pop/flash in!
                 let target_spec: Option<(i32, i32, u8)> = if can_fire {
                     let anchor_wx = cor.start_wx + cor.dir_x * 16;
                     let anchor_wy = cor.start_wy + cor.dir_y * 16;
                     let r_dist = if in_frame_tgt && !is_arty {
-                        88.min((def.range_px - 24).max(62))
+                        96.min((def.range_px - 18).max(68))
                     } else if def.min_range_px > 0 {
                         (def.min_range_px + 90).min(def.range_px - 16).max(220)
                     } else {
                         ((def.range_px * 88) / 100).clamp(195, 255).min((def.range_px - 8).max(115))
                     };
                     let (dwx, dwy) = find_clear_target_pos(&sess.state, anchor_wx, anchor_wy, cor, r_dist, !is_arty);
-                    let dt = if in_frame_tgt && def.dmg_family == DMG_KINETIC_AP {
-                        50
-                    } else if in_frame_tgt && fac_idx != 1 {
-                        35 // FERRUM Rivet-Husk infantry (distinct rust-orange rival vs AEGIS/CHIMERA!)
-                    } else {
-                        UTYPE_BREACHER // AEGIS Breachers (distinct cyan-blue rival vs FERRUM!)
-                    };
+                    let dt = pick_rival_target_type(def);
                     Some((dwx, dwy, dt))
                 } else {
                     None
                 };
+                let (adv_wx, adv_wy) = safe_advance_waypoint(cor, target_spec);
 
                 // Fast action timing: enemy already deployed from frame 0; hero advances 8 ticks (0.40s) then engages!
                 let clip_ticks = ((clip_frames * 20) / FPS) as i32 + 2;
@@ -1583,7 +1708,7 @@ fn main() {
                             (cor.start_wy + cor.dir_y * 76 - 10) << FP_SHIFT, 0,
                         ));
                     } else {
-                        probe.enqueue_command(Command::move_units(0, vec![pid.max(0) as u16], cor.mid_wx << FP_SHIFT, cor.mid_wy << FP_SHIFT, 0));
+                        probe.enqueue_command(Command::move_units(0, vec![pid.max(0) as u16], adv_wx << FP_SHIFT, adv_wy << FP_SHIFT, 0));
                     }
                     for t in 0..clip_ticks {
                         if t == 8 && pdummy >= 0 {
@@ -1648,7 +1773,7 @@ fn main() {
                         (cor.start_wy + cor.dir_y * 76 - 10) << FP_SHIFT, 0,
                     ));
                 } else {
-                    sess.enqueue_command(Command::move_units(0, vec![hero_id as u16], cor.mid_wx << FP_SHIFT, cor.mid_wy << FP_SHIFT, 0));
+                    sess.enqueue_command(Command::move_units(0, vec![hero_id as u16], adv_wx << FP_SHIFT, adv_wy << FP_SHIFT, 0));
                 }
 
                 renderer.set_zoom_instant(zoom);
@@ -1920,36 +2045,29 @@ fn main() {
             );
             if hero_id < 0 { continue; }
             let hi = hero_id as usize;
-            let init_heading: i16 = match (cor.dir_x, cor.dir_y) {
-                (1, 1) => 0,
-                (1, 0) => 224,
-                _ => 32,
-            };
+            let init_heading: i16 = corridor_init_heading(cor);
             let opp_heading: i16 = ((init_heading as i32 + 128) & 255) as i16;
             sess.state.u_heading[hi] = init_heading;
             sess.state.u_turret_heading[hi] = init_heading;
 
-            // Pre-place defending enemy target BEFORE frame 0 so ZERO enemy units ever pop/flash into existence!
+            // Pre-place defending RIVAL-FACTION enemy target BEFORE frame 0 (zero pop-in, zero same-faction!)
             let target_spec: Option<(i32, i32, u8)> = if can_fire {
                 let anchor_wx = cor.start_wx + cor.dir_x * 20;
                 let anchor_wy = cor.start_wy + cor.dir_y * 20;
                 let r_dist = if in_frame_tgt {
-                    88.min((def.range_px - 22).max(58))
+                    96.min((def.range_px - 18).max(68))
                 } else if def.min_range_px > 0 {
                     (def.min_range_px + 90).min(def.range_px - 16).max(220)
                 } else {
                     ((def.range_px * 88) / 100).clamp(195, 260).min((def.range_px - 8).max(115))
                 };
                 let (dwx, dwy) = find_clear_target_pos(&sess.state, anchor_wx, anchor_wy, cor, r_dist, !is_arty);
-                let dt = match def.target_domain {
-                    TARGET_AIR => 4,
-                    TARGET_SEAD => 27,
-                    _ => if in_frame_tgt && def.faction != FACTION_FERRUM { 35 } else { UTYPE_BREACHER },
-                };
+                let dt = pick_rival_target_type(def);
                 Some((dwx, dwy, dt))
             } else {
                 None
             };
+            let (adv_wx, adv_wy) = safe_advance_waypoint(cor, target_spec);
 
             let base_zoom = (if is_inf { 4.10 } else if is_mech { 3.35 } else if is_air { 2.75 } else { 3.20 }) * scale_vs_512;
 
@@ -1997,7 +2115,7 @@ fn main() {
                         (cor.start_wy + cor.dir_y * 68 - 12) << FP_SHIFT, 0,
                     ));
                 } else {
-                    probe.enqueue_command(Command::move_units(0, vec![pid.max(0) as u16], cor.mid_wx << FP_SHIFT, cor.mid_wy << FP_SHIFT, 0));
+                    probe.enqueue_command(Command::move_units(0, vec![pid.max(0) as u16], adv_wx << FP_SHIFT, adv_wy << FP_SHIFT, 0));
                 }
                 for t in 0..92 {
                     if is_air && t == 32 {
@@ -2023,7 +2141,8 @@ fn main() {
                         }
                     }
                     if !is_air && t == 64 {
-                        probe.enqueue_command(Command::move_units(0, vec![pid.max(0) as u16], cor.end_wx << FP_SHIFT, cor.end_wy << FP_SHIFT, 0));
+                        let (fwx, fwy) = safe_flank_waypoint(&probe.state, probe.state.u_x[pi] >> FP_SHIFT, probe.state.u_y[pi] >> FP_SHIFT, cor, target_spec);
+                        probe.enqueue_command(Command::move_units(0, vec![pid.max(0) as u16], fwx << FP_SHIFT, fwy << FP_SHIFT, 0));
                     }
                     if pdummy >= 0 {
                         let di = pdummy as usize;
@@ -2077,7 +2196,7 @@ fn main() {
                     (cor.start_wy + cor.dir_y * 68 - 12) << FP_SHIFT, 0,
                 ));
             } else {
-                sess.enqueue_command(Command::move_units(0, vec![hero_id as u16], cor.mid_wx << FP_SHIFT, cor.mid_wy << FP_SHIFT, 0));
+                sess.enqueue_command(Command::move_units(0, vec![hero_id as u16], adv_wx << FP_SHIFT, adv_wy << FP_SHIFT, 0));
             }
 
             renderer.set_zoom_instant(zoom);
@@ -2122,7 +2241,8 @@ fn main() {
                     if sim_ticks_done == 64 && !phase3_issued {
                         phase3_issued = true;
                         if !is_air {
-                            sess.enqueue_command(Command::move_units(0, vec![hero_id as u16], cor.end_wx << FP_SHIFT, cor.end_wy << FP_SHIFT, 0));
+                            let (fwx, fwy) = safe_flank_waypoint(&sess.state, sess.state.u_x[hi] >> FP_SHIFT, sess.state.u_y[hi] >> FP_SHIFT, cor, target_spec);
+                            sess.enqueue_command(Command::move_units(0, vec![hero_id as u16], fwx << FP_SHIFT, fwy << FP_SHIFT, 0));
                         }
                     }
 
@@ -2147,8 +2267,8 @@ fn main() {
 
                     if has_turret && (!can_fire || (!engage_issued && sim_ticks_done < 24)) {
                         let base = sess.state.u_heading[hi] as f32;
-                        let u = (sim_ticks_done as f32) / 34.0;
-                        let sweep = (u * std::f32::consts::TAU).sin() * 48.0;
+                        let u = (sim_ticks_done as f32) / 40.0;
+                        let sweep = (u * std::f32::consts::TAU).sin() * 28.0;
                         sess.state.u_turret_heading[hi] = ((base + sweep).round() as i32 & 255) as i16;
                     }
 

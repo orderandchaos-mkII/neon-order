@@ -1432,6 +1432,10 @@ struct SquadMember {
     wy: f32,
     vx: f32,
     vy: f32,
+    /// Persistent world-space lane offset relative to squad centroid — NEVER rotated rigidly
+    /// by `u_heading` so turning squads pivot & advance independently instead of orbiting in a circle!
+    home_ox: f32,
+    home_oy: f32,
     heading: i16,
     moving: bool,
     inited: bool,
@@ -1445,6 +1449,7 @@ impl Default for SquadMember {
     fn default() -> Self {
         Self {
             wx: 0.0, wy: 0.0, vx: 0.0, vy: 0.0,
+            home_ox: 0.0, home_oy: 0.0,
             heading: 0, moving: false, inited: false,
             walk_dist: 0.0, fire_timer: 0,
         }
@@ -8361,16 +8366,21 @@ impl PixelRenderer {
             if need_init {
                 for m in 0..5 {
                     let h = ((i as u32).wrapping_mul(37) ^ (m as u32).wrapping_mul(97)) & 255;
-                    let jx = ((h & 15) as f32 - 7.5) * 0.20;
-                    let jy = (((h >> 4) & 15) as f32 - 7.5) * 0.20;
+                    let jx = ((h & 15) as f32 - 7.5) * 0.22;
+                    let jy = (((h >> 4) & 15) as f32 - 7.5) * 0.22;
                     let (ox_b, oy_b) = offs[m.min(max_off)];
                     let loc_f = ox_b as f32 * 1.05;
                     let loc_r = oy_b as f32 * 1.05;
+                    // Anchor each soldier's personal world-space offset ONCE at spawn — never spin as a rigid carousel!
+                    let hox = fwd_x * loc_f + rgt_x * loc_r + jx;
+                    let hoy = fwd_y * loc_f + rgt_y * loc_r + jy;
                     self.squad_members[base + m] = SquadMember {
-                        wx: sx + fwd_x * loc_f + rgt_x * loc_r + jx,
-                        wy: sy + fwd_y * loc_f + rgt_y * loc_r + jy,
+                        wx: sx + hox,
+                        wy: sy + hoy,
                         vx: 0.0,
                         vy: 0.0,
+                        home_ox: hox,
+                        home_oy: hoy,
                         heading: s.u_heading[i],
                         moving: false,
                         inited: true,
@@ -8380,37 +8390,25 @@ impl PixelRenderer {
                 }
             }
 
-            // Unified cohesive formation: identical spacing while advancing AND while halting/firing!
-            // Zero sudden spreading on fire, zero sinusoidal crab-wobble, zero ice-skating!
+            // Independent per-trooper world-space movement (zero rigid circle/carousel rotation on turns!):
+            // Each soldier translates along their own natural lane around `(sx, sy)`, pivots independently on the spot
+            // when the squad changes direction, weaves cleanly around walls/buildings, and plants boots still when firing!
             let iters = if need_init { 4 } else { 1 };
             let step = if need_init { 0.50 } else { dt_step };
             let hold_ground = !squad_moving;
 
             for _ in 0..iters {
-                let mut targets = [(sx, sy); 5];
-                for m in 0..alive_men {
-                    let (ox_b, oy_b) = offs[m.min(max_off)];
-                    let h = ((i as u32).wrapping_mul(37) ^ (m as u32).wrapping_mul(97)) & 255;
-                    let jf = ((h & 15) as f32 - 7.5) * 0.16;
-                    let jr = (((h >> 4) & 15) as f32 - 7.5) * 0.16;
-                    let loc_fwd = ox_b as f32 * 1.05 + jf;
-                    let loc_rgt = oy_b as f32 * 1.05 + jr;
-                    targets[m] = (
-                        sx + fwd_x * loc_fwd + rgt_x * loc_rgt,
-                        sy + fwd_y * loc_fwd + rgt_y * loc_rgt,
-                    );
-                }
-
                 for m in 0..alive_men {
                     let cur = self.squad_members[base + m];
-                    let (tx, ty) = targets[m];
+                    let tx = sx + cur.home_ox;
+                    let ty = sy + cur.home_oy;
                     let mut ax = if hold_ground {
                         // When halted or firing, HOLD CURRENT FOOTING (never spread or shuffle across the map!)
                         0.0f32
                     } else {
-                        (tx - cur.wx) * 0.38
+                        (tx - cur.wx) * 0.42
                     };
-                    let mut ay = if hold_ground { 0.0f32 } else { (ty - cur.wy) * 0.38 };
+                    let mut ay = if hold_ground { 0.0f32 } else { (ty - cur.wy) * 0.42 };
 
                     // 1. Solid building / wall / water collision push only (never violently yank halted firing troops!)
                     let mtx = ((cur.wx as i32) / TILE_PX).clamp(1, MAP_W as i32 - 2);
@@ -8482,6 +8480,16 @@ impl PixelRenderer {
                         nwy = sy + ldy * k;
                     }
 
+                    // Gently adapt each soldier's personal world-space lane offset when weaving around cover/allies
+                    // so they naturally hold their new flank instead of crossing back over teammates!
+                    let (mut nhox, mut nhoy) = (cur.home_ox, cur.home_oy);
+                    if !hold_ground {
+                        let rel_x = (nwx - sx).clamp(-13.0, 13.0);
+                        let rel_y = (nwy - sy).clamp(-13.0, 13.0);
+                        nhox += (rel_x - nhox) * 0.06;
+                        nhoy += (rel_y - nhoy) * 0.06;
+                    }
+
                     let move_d = if need_init { 0.0 } else { (nwx - cur.wx).hypot(nwy - cur.wy) };
                     let nwalk = cur.walk_dist + move_d;
                     let own_moving = move_d > 0.06;
@@ -8489,7 +8497,7 @@ impl PixelRenderer {
                     let desired_head = if let Some((atx, aty)) = aim_target_pt.filter(|_| firing || hold_ground) {
                         let ang = (aty - nwy).atan2(atx - nwx);
                         ((ang * (256.0 / std::f32::consts::TAU)).round() as i32 & 255) as i16
-                    } else if own_moving && move_d > 0.14 {
+                    } else if own_moving && move_d > 0.20 {
                         let ang = (nwy - cur.wy).atan2(nwx - cur.wx);
                         ((ang * (256.0 / std::f32::consts::TAU)).round() as i32 & 255) as i16
                     } else {
@@ -8509,6 +8517,8 @@ impl PixelRenderer {
                         wy: nwy,
                         vx: nvx,
                         vy: nvy,
+                        home_ox: nhox,
+                        home_oy: nhoy,
                         heading: nhead,
                         moving: own_moving,
                         inited: true,

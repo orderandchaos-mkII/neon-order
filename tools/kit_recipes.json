@@ -1249,7 +1249,7 @@
       "glb": "assets/models_3d/walkers/aegis_legs_strider.glb",
       "size": 1.18,
       "size_axis": "z",
-      "yaw_offset_deg": 0.0,
+      "yaw_offset_deg": 90.0,
       "ground_z": 0.0,
       "auto_ring_pivot": "top"
     },
@@ -1300,7 +1300,7 @@
       "glb": "assets/models_3d/walkers/aegis_legs_strider.glb",
       "size": 1.18,
       "size_axis": "z",
-      "yaw_offset_deg": 0.0,
+      "yaw_offset_deg": 90.0,
       "ground_z": 0.0,
       "auto_ring_pivot": "top"
     },
@@ -1359,7 +1359,7 @@
       "glb": "assets/models_3d/walkers/aegis_legs_strider.glb",
       "size": 1.18,
       "size_axis": "z",
-      "yaw_offset_deg": 0.0,
+      "yaw_offset_deg": 90.0,
       "ground_z": 0.0,
       "auto_ring_pivot": "top"
     },
@@ -2944,7 +2944,7 @@
       "glb": "assets/models_3d/walkers/ferrum_legs_goliath_quad.glb",
       "size": 1.12,
       "size_axis": "z",
-      "yaw_offset_deg": 90.0,
+      "yaw_offset_deg": 45.0,
       "ground_z": 0.0,
       "auto_ring_pivot": "top"
     },

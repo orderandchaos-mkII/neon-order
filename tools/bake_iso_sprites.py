@@ -63,6 +63,7 @@ def parse_blender_args():
     ap.add_argument("--preview-walk", action="store_true", help="Fast 2-angle looping walk-cycle GIF + strip QA (~15s)")
     ap.add_argument("--style", choices=["neon", "raw", "synth_noir", "crisp_ink"], default="synth_noir",
                     help="Shader/lighting preset: synth_noir (moody rim + hot neon bloom, default), crisp_ink, neon, raw")
+    ap.add_argument("--body-only", action="store_true", help="Re-bake body/legs sheet only, keeping existing turret.png/webp")
     return ap.parse_args(argv)
 
 
@@ -1801,7 +1802,7 @@ def run_selftest(samples: int, supersample: int):
     print(f"[SELFTEST OK] Baked 8-dir modular hull + turret in {time.time()-t0:.2f}s -> {out_dir / 'selftest_combined_preview.png'}")
 
 
-def bake_recipe_unit(uid: str, cfg: dict, base_dir: Path, samples: int, supersample: int, preview_pose: bool = False, preview_walk: bool = False, style: str = "neon"):
+def bake_recipe_unit(uid: str, cfg: dict, base_dir: Path, samples: int, supersample: int, preview_pose: bool = False, preview_walk: bool = False, style: str = "neon", body_only: bool = False):
     t0 = time.time()
     out_dir = base_dir / cfg.get("out_dir", f"assets/baked_3d/{uid}")
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -2099,15 +2100,18 @@ def bake_recipe_unit(uid: str, cfg: dict, base_dir: Path, samples: int, supersam
     has_turret = False
     if turret_pivot is not None:
         has_turret = True
-        set_hierarchy_visibility(body_pivot, False)
-        set_hierarchy_visibility(turret_pivot, True)
-        turret_frames = render_turntable_frames(
-            turret_pivot, shadow_plane, cast_shadow=False,
-            facings=facings, anim_frames=1,
-            out_dir=raw_dir, prefix="turret",
-        )
         turret_sheet = out_dir / "turret.png"
-        pack_sheet_and_gif(turret_frames, turret_sheet, cols=facings, rows=1, fw=fw, fh=fh, style=style)
+        if body_only and turret_sheet.exists() and turret_sheet.with_suffix(".webp").exists():
+            print(f"  [KEEP-TURRET] {uid} keeping existing turret sheet (--body-only)")
+        else:
+            set_hierarchy_visibility(body_pivot, False)
+            set_hierarchy_visibility(turret_pivot, True)
+            turret_frames = render_turntable_frames(
+                turret_pivot, shadow_plane, cast_shadow=False,
+                facings=facings, anim_frames=1,
+                out_dir=raw_dir, prefix="turret",
+            )
+            pack_sheet_and_gif(turret_frames, turret_sheet, cols=facings, rows=1, fw=fw, fh=fh, style=style)
 
         # Build an assembled animated turnaround preview GIF (hull + turret) for visual QA!
         comb_frames = []
@@ -2157,7 +2161,7 @@ def main():
         base_dir = Path(__file__).resolve().parent.parent
         targets = list(recipes.keys()) if (not args.unit or args.unit == "all") else [args.unit]
         for uid in targets:
-            bake_recipe_unit(uid, recipes[uid], base_dir, samples=args.samples, supersample=args.supersample, preview_pose=args.preview_pose, preview_walk=args.preview_walk, style=args.style)
+            bake_recipe_unit(uid, recipes[uid], base_dir, samples=args.samples, supersample=args.supersample, preview_pose=args.preview_pose, preview_walk=args.preview_walk, style=args.style, body_only=args.body_only)
         return
     print("Specify --selftest, --inspect <file.glb>, or --recipe <recipes.json> --unit <id>")
 
