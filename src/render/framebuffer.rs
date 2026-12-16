@@ -10273,11 +10273,12 @@ impl PixelRenderer {
                 if max_r <= 0 { continue; }
 
                 let origin_fb = self.world3_to_fb(ox, oy, base_ez + if g_st > 0 { 4 } else { 0 });
-                let facing_256 = if def.id == UTYPE_WALKER || def.id == UTYPE_IFV {
+                let facing_256 = if Simulation::unit_has_independent_turret(def) {
                     s.u_turret_heading[u] as i32
                 } else {
                     s.u_heading[u] as i32
                 };
+                let fof_cone = (Simulation::weapon_firing_arc_half_256(def) as i32).max(8);
 
                 // Reuse exact world-space LOS raycast distances across steady/pan/zoom frames when
                 // observer position, elevation, terrain_ver, and active smokes are unchanged!
@@ -10317,7 +10318,7 @@ impl PixelRenderer {
                     let mut adiff = (a as i32) - facing_256;
                     while adiff > 128 { adiff -= 256; }
                     while adiff < -128 { adiff += 256; }
-                    in_cone[r] = adiff.abs() <= 30;
+                    in_cone[r] = adiff.abs() <= fof_cone;
 
                     let fd = cd.min(vis_r);
                     let fwx = ox + ((ca * fd) >> 8);

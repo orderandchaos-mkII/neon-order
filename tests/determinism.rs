@@ -5255,3 +5255,195 @@ fn test_36_map_hygiene_watchtower_spacing_and_vehicle_obstacles() {
 
     println!("[PASS] Test 36: Unified Map Hygiene (0 wall-bldg clips, 0 doubled/orphan walls, 0 trees on roads, 0 city watchtowers, 0 runway buildings, felled trees, clean pillbox footprints) verified across all 3 maps!");
 }
+
+#[test]
+fn test_37_turn_speeds_turret_traverse_and_narrow_firing_arcs() {
+    use neon_order::engine::math::{angle_diff_256, atan2_256};
+    use neon_order::engine::sim::Simulation;
+
+    // 1. Verify realistic turn-speed hierarchy: foot troops >> light/IFV > heavy tanks & walkers!
+    let inf_def = &UNIT_DEFS[13];     // AEGIS Line Squad (foot infantry)
+    let ifv_def = &UNIT_DEFS[6];      // AEGIS Razorback IFV
+    let mbt_def = &UNIT_DEFS[19];     // AEGIS Paladin Heavy Rail-MBT
+    let walker_def = &UNIT_DEFS[7];   // AEGIS Vanguard Bipedal Mech
+    let quad_def = &UNIT_DEFS[51];    // FERRUM Goliath Heavy Quad-Mech
+    let aa_def = &UNIT_DEFS[27];      // AEGIS Halcyon 35mm Flak (Radar AA)
+    let air_def = &UNIT_DEFS[29];     // AEGIS Valkyrie Attack Gunship
+    let sph_def = &UNIT_DEFS[24];     // AEGIS Verdict 155mm SPH
+
+    assert!(Simulation::hull_turn_rate_256(inf_def) >= 20, "Foot troops must pivot rapidly");
+    assert!(Simulation::hull_turn_rate_256(inf_def) > Simulation::hull_turn_rate_256(ifv_def) * 2);
+    assert!(Simulation::hull_turn_rate_256(ifv_def) > Simulation::hull_turn_rate_256(mbt_def));
+    assert!(Simulation::hull_turn_rate_256(mbt_def) <= 5, "Heavy MBT hull must turn slowly");
+    assert!(Simulation::hull_turn_rate_256(walker_def) <= 6, "Bipedal mech legs must turn slower than infantry");
+    assert!(Simulation::hull_turn_rate_256(quad_def) <= 5, "Heavy quad walker must turn slowly");
+    assert!(Simulation::turret_turn_rate_256(mbt_def) > Simulation::hull_turn_rate_256(mbt_def));
+    assert!(Simulation::turret_turn_rate_256(walker_def) > Simulation::hull_turn_rate_256(walker_def));
+    assert!(Simulation::turret_turn_rate_256(aa_def) > Simulation::turret_turn_rate_256(mbt_def));
+    assert!(Simulation::turret_turn_rate_256(sph_def) <= Simulation::turret_turn_rate_256(mbt_def));
+    assert!(Simulation::weapon_firing_arc_half_256(mbt_def) == 10, "16-way tank firing cone must be tight ±14.1° (10) with clean seam overlap");
+    assert!(Simulation::weapon_firing_arc_half_256(air_def) == 10, "16-way aircraft nose cone must be tight ±14.1° (10) with clean seam overlap");
+    assert!(Simulation::weapon_firing_arc_half_256(inf_def) == 18, "8-way infantry firing cone must be ±25.3° (18) with clean seam overlap");
+
+    // 1b. Verify ZERO blind spots across all 360° (every angle 0..255 falls strictly inside its nearest sprite facing's arc!)
+    for a in 0..256i16 {
+        let q16 = ((((a as i32 + 8) & 255) / 16) * 16) as i16;
+        let q8 = ((((a as i32 + 16) & 255) / 32) * 32) as i16;
+        assert!(
+            angle_diff_256(q16, a).abs() < Simulation::weapon_firing_arc_half_256(mbt_def),
+            "Blind spot at 16-way angle {a} (nearest sprite facing {q16})!"
+        );
+        assert!(
+            angle_diff_256(q8, a).abs() < Simulation::weapon_firing_arc_half_256(inf_def),
+            "Blind spot at 8-way angle {a} (nearest sprite facing {q8})!"
+        );
+    }
+
+    // 2. Live simulation test: units facing 120°..180° away from an enemy MUST wait to turn into
+    //    their narrow field of fire before releasing a single shot — ZERO 90° off-axis projectiles!
+    let cases: [(&str, u8, i32, i16); 6] = [
+        ("Infantry Line",   13, 120, 128), // facing West (128), enemy East (0) -> 180° turn!
+        ("Paladin MBT",     19, 180, 128), // facing West (128), enemy East (0) -> 180° turret+hull turn!
+        ("Vanguard Mech",    7, 150, 128), // facing West (128), enemy East (0) -> 180° legs + ±90° waist!
+        ("Goliath Quad",    51, 160, 128), // facing West (128), enemy East (0) -> slow quad legs + torso!
+        ("Valkyrie VTOL",   29, 140,  96), // facing SW (96), enemy East (0) -> 135° nose yaw!
+        ("Verdict SPH",     24, 320, 128), // indirect artillery turret MUST swing onto azimuth!
+    ];
+    let mut first_fire_ticks = [0i32; 6];
+
+    for (ci, &(label, ut, dist, init_hdg)) in cases.iter().enumerate() {
+        let mut sess = GameSession::new_on_map(0xA061 + ci as u32, 0, 2);
+        sess.state.phase = PHASE_BATTLE;
+        sess.state.u_active.fill(0);
+        sess.state.unit_alive = 0;
+
+        let cx = 1400i32;
+        let cy = 1000i32;
+        // Ensure flat open terrain around test arena
+        for ty in 55..75 {
+            for tx in 75..125 {
+                let idx = ty * MAP_W + tx;
+                sess.state.tile_type[idx] = TERRAIN_OPEN;
+                sess.state.tile_elev[idx] = 1;
+            }
+        }
+        sess.state.terrain_ver = sess.state.terrain_ver.wrapping_add(1);
+
+        let shooter = sess.state.spawn_unit(0, ut, cx << FP_SHIFT, cy << FP_SHIFT, 0) as usize;
+        let dummy = sess.state.spawn_unit(1, 50, (cx + dist) << FP_SHIFT, cy << FP_SHIFT, 0) as usize;
+        sess.state.u_heading[shooter] = init_hdg;
+        sess.state.u_turret_heading[shooter] = init_hdg;
+        sess.state.u_ammo[dummy] = 0; // silent target dummy
+        sess.state.u_hp[dummy] = 2000;
+        sess.state.u_max_hp[dummy] = 2000;
+        sess.state.u_hp[shooter] = 2000;
+        sess.state.u_max_hp[shooter] = 2000;
+        sess.state.u_spotted[dummy] = 3;
+
+        let def = &UNIT_DEFS[ut as usize];
+        let has_tur = Simulation::unit_has_independent_turret(def);
+        let max_err = Simulation::weapon_firing_arc_half_256(def);
+        let is_mech = Simulation::is_mech_walker(def);
+
+        let mut fired_tick = -1i32;
+        for t in 1..=140 {
+            sess.state.u_spotted[dummy] = 3;
+            sess.step_live();
+
+            if is_mech {
+                let waist = angle_diff_256(sess.state.u_heading[shooter], sess.state.u_turret_heading[shooter]).abs();
+                assert!(waist <= 64, "{label} mech torso twisted past ±90° waist stop (waist={waist})!");
+            }
+
+            for ei in 0..sess.sim.ev_count {
+                let ev = &sess.sim.events[ei];
+                if ev.kind == VEV_MUZZLE && ev.src_unit == shooter as i16 {
+                    let aim_ang = atan2_256(
+                        sess.state.u_y[dummy] - sess.state.u_y[shooter],
+                        sess.state.u_x[dummy] - sess.state.u_x[shooter],
+                    );
+                    let w_hdg = if has_tur {
+                        sess.state.u_turret_heading[shooter]
+                    } else {
+                        sess.state.u_heading[shooter]
+                    };
+                    let err = angle_diff_256(w_hdg, aim_ang).abs();
+                    assert!(
+                        err <= max_err,
+                        "{label} fired OUTSIDE narrow field-of-fire! err={err} > max={max_err} (tick={t}, w_hdg={w_hdg}, aim={aim_ang})"
+                    );
+                    if fired_tick < 0 {
+                        fired_tick = t;
+                    }
+                }
+            }
+            if fired_tick > 0 && t > fired_tick + 25 {
+                break;
+            }
+        }
+        assert!(fired_tick > 0, "{label} never turned and fired within 140 ticks!");
+        assert!(fired_tick >= 4, "{label} fired instantaneously without turning (tick={fired_tick})!");
+        first_fire_ticks[ci] = fired_tick;
+    }
+
+    // Foot infantry (facing 180° away) MUST pivot & open fire faster than heavy Paladin MBT and Goliath Quad-Mech!
+    assert!(
+        first_fire_ticks[0] < first_fire_ticks[1],
+        "Infantry (t={}) must turn & fire faster than Paladin MBT (t={})",
+        first_fire_ticks[0], first_fire_ticks[1]
+    );
+    assert!(
+        first_fire_ticks[0] < first_fire_ticks[3],
+        "Infantry (t={}) must turn & fire faster than Goliath Quad-Mech (t={})",
+        first_fire_ticks[0], first_fire_ticks[3]
+    );
+
+    // 3. Moving perpendicular on pure STATE_MOVE: foot infantry & gunship MUST NOT fire 90° sideways!
+    for &(label, ut) in &[("Moving Infantry", 13u8), ("Moving Gunship", 29u8)] {
+        let mut sess = GameSession::new_on_map(0xB071 + ut as u32, 0, 2);
+        sess.state.phase = PHASE_BATTLE;
+        sess.state.u_active.fill(0);
+        sess.state.unit_alive = 0;
+        for ty in 55..75 {
+            for tx in 75..125 {
+                let idx = ty * MAP_W + tx;
+                sess.state.tile_type[idx] = TERRAIN_OPEN;
+                sess.state.tile_elev[idx] = 1;
+            }
+        }
+        sess.state.terrain_ver = sess.state.terrain_ver.wrapping_add(1);
+        let runner = sess.state.spawn_unit(0, ut, 1400 << FP_SHIFT, 1000 << FP_SHIFT, 0) as usize;
+        let flank_e = sess.state.spawn_unit(1, 50, 1440 << FP_SHIFT, 1090 << FP_SHIFT, 0) as usize; // ~90° South!
+        sess.state.u_heading[runner] = 0; // East
+        sess.state.u_turret_heading[runner] = 0;
+        sess.state.u_ammo[flank_e] = 0;
+        sess.state.u_state[runner] = STATE_MOVE;
+        sess.state.u_target_x[runner] = 1720 << FP_SHIFT; // run straight East
+        sess.state.u_target_y[runner] = 1000 << FP_SHIFT;
+
+        let mut illegal_shots = 0usize;
+        for _ in 0..45 {
+            sess.state.u_spotted[flank_e] = 3;
+            sess.step_live();
+            for ei in 0..sess.sim.ev_count {
+                let ev = &sess.sim.events[ei];
+                if ev.kind == VEV_MUZZLE && ev.src_unit == runner as i16 {
+                    let aim_ang = atan2_256(
+                        sess.state.u_y[flank_e] - sess.state.u_y[runner],
+                        sess.state.u_x[flank_e] - sess.state.u_x[runner],
+                    );
+                    let err = angle_diff_256(sess.state.u_heading[runner], aim_ang).abs();
+                    if err > Simulation::weapon_firing_arc_half_256(&UNIT_DEFS[ut as usize]) {
+                        illegal_shots += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(illegal_shots, 0, "{label} fired {illegal_shots} illegal sideways shots while running perpendicular!");
+    }
+
+    println!(
+        "[PASS] Test 37: Turn speeds, turret traverse & narrow firing arcs verified (first-fire ticks: Inf={}, MBT={}, Vanguard={}, Goliath={}, VTOL={}, SPH={}, 0 off-axis shots)!",
+        first_fire_ticks[0], first_fire_ticks[1], first_fire_ticks[2], first_fire_ticks[3], first_fire_ticks[4], first_fire_ticks[5]
+    );
+}

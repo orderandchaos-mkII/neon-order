@@ -329,6 +329,90 @@ impl Simulation {
         max_dist_px
     }
 
+    /// True for bipedal, quad, and spider mech walkers (separate legs + upper torso with ±90° waist twist).
+    #[inline]
+    pub fn is_mech_walker(def: &UnitDef) -> bool {
+        matches!(
+            def.chassis_kind,
+            CHASSIS_MECH_STRIDER | CHASSIS_MECH_QUAD | CHASSIS_MECH_SPIDER
+        )
+    }
+
+    /// True if this unit has a separate powered rotating turret or mech upper torso
+    /// (matches our 137 3D sprite recipes 1-to-1: 56 armed ground vehicles + 11 walkers).
+    #[inline]
+    pub fn unit_has_independent_turret(def: &UnitDef) -> bool {
+        !def.is_air
+            && def.move_class != MOVE_INFANTRY
+            && (Self::is_mech_walker(def) || def.range_px > 0)
+    }
+
+    /// Per-tick (20 Hz) hull / body / leg turning speed in 256-angle units (`1 unit/tick = 28.125 deg/sec`).
+    /// Foot troops pivot rapidly; light scouts/IFVs nimble; heavy tanks, SPH & walkers turn noticeably slower!
+    #[inline]
+    pub fn hull_turn_rate_256(def: &UnitDef) -> i16 {
+        if def.move_class == MOVE_INFANTRY {
+            return match def.chassis_kind {
+                CHASSIS_INF_MG | CHASSIS_INF_ATGM | CHASSIS_INF_SNIPER | CHASSIS_INF_EXOSUIT => 18,
+                _ => 24,
+            };
+        }
+        if def.is_air {
+            return match def.chassis_kind {
+                CHASSIS_AIR_SWARM | CHASSIS_AIR_RECON => 12,
+                CHASSIS_AIR_GUNSHIP => 8,
+                _ => 7,
+            };
+        }
+        match def.chassis_kind {
+            CHASSIS_VEH_SCOUT | CHASSIS_VEH_HOVER | CHASSIS_VEH_APC | CHASSIS_LOG_TRUCK => 8,
+            CHASSIS_VEH_IFV | CHASSIS_AA_RADAR | CHASSIS_AA_SAM | CHASSIS_ART_MORTAR | CHASSIS_VEH_EW | CHASSIS_CMD_MAST => 6,
+            CHASSIS_MECH_SPIDER => 6,
+            CHASSIS_MECH_STRIDER => 5,
+            CHASSIS_MECH_QUAD
+            | CHASSIS_VEH_MBT
+            | CHASSIS_VEH_TD
+            | CHASSIS_VEH_FLAME
+            | CHASSIS_VEH_DRILL
+            | CHASSIS_ART_SPH
+            | CHASSIS_ART_MLRS
+            | CHASSIS_LOG_CRANE => 4,
+            _ if def.front_armor >= 14 => 4,
+            _ => 6,
+        }
+    }
+
+    /// Per-tick (20 Hz) powered turret / mech torso traverse rate in 256-angle units.
+    #[inline]
+    pub fn turret_turn_rate_256(def: &UnitDef) -> i16 {
+        if !Self::unit_has_independent_turret(def) {
+            return Self::hull_turn_rate_256(def);
+        }
+        match def.chassis_kind {
+            CHASSIS_AA_RADAR | CHASSIS_AA_SAM => 13,
+            CHASSIS_VEH_SCOUT | CHASSIS_VEH_HOVER | CHASSIS_VEH_APC => 10,
+            CHASSIS_VEH_IFV => 9,
+            CHASSIS_MECH_SPIDER => 8,
+            CHASSIS_MECH_STRIDER => 7,
+            CHASSIS_VEH_MBT | CHASSIS_VEH_TD | CHASSIS_VEH_FLAME | CHASSIS_VEH_DRILL => 6,
+            CHASSIS_MECH_QUAD | CHASSIS_ART_SPH | CHASSIS_ART_MLRS | CHASSIS_ART_MORTAR => 5,
+            _ => 7,
+        }
+    }
+
+    /// Tight weapon field-of-fire half-angle in 256-angle units, calibrated with a clean ~2.8° seam overlap
+    /// past each sprite facing's half-step so there are ZERO blind spots across all 360° while eliminating 90° shots!
+    ///   - 16-facing vehicles / tanks / walkers / artillery / aircraft (22.5° step, ±11.25° seam): `10` (±14.1°, 28° cone)
+    ///   - 8-facing foot infantry (45.0° step, ±22.5° seam): `18` (±25.3°, 50.6° cone)
+    #[inline]
+    pub fn weapon_firing_arc_half_256(def: &UnitDef) -> i16 {
+        if def.move_class == MOVE_INFANTRY {
+            18 // ±25.3° (overlaps 8-way 45° sprite seams by +2.8° each side -> zero blind spots!)
+        } else {
+            10 // ±14.1° (overlaps 16-way 22.5° sprite seams by +2.8° each side -> zero blind spots!)
+        }
+    }
+
     /// Exact weapon muzzle world coordinates `(mx_fp, my_fp, mz_px)` aligned with the unit's
     /// rendered 16-way turret/walker pod or 8-way infantry barrel tip (deterministic integer Q24.8!).
     pub fn unit_muzzle_world(s: &SimState, u: usize, shot_seq: u32, fam: u8) -> (i32, i32, i16) {
@@ -348,17 +432,8 @@ impl Simulation {
         let alt_sign: i32 = if (shot_seq & 1) == 0 { 1 } else { -1 };
 
         // Determine facing angle quantized cleanly to match the rendered 3D sprite sheet facings!
-        let is_mech = matches!(
-            def.chassis_kind,
-            CHASSIS_MECH_STRIDER | CHASSIS_MECH_QUAD | CHASSIS_MECH_SPIDER
-        );
-        let uses_turret = !def.is_air && def.move_class != MOVE_INFANTRY && (is_mech || matches!(
-            def.chassis_kind,
-            CHASSIS_VEH_IFV | CHASSIS_VEH_MBT | CHASSIS_VEH_TD | CHASSIS_VEH_HOVER
-            | CHASSIS_VEH_FLAME | CHASSIS_VEH_APC | CHASSIS_VEH_SCOUT
-            | CHASSIS_ART_SPH | CHASSIS_ART_MLRS | CHASSIS_ART_MORTAR
-            | CHASSIS_AA_RADAR | CHASSIS_AA_SAM
-        ));
+        let is_mech = Self::is_mech_walker(def);
+        let uses_turret = Self::unit_has_independent_turret(def);
         let raw_hdg = if uses_turret { s.u_turret_heading[u] } else { s.u_heading[u] };
         let q_step: i32 = if def.move_class == MOVE_INFANTRY { 32 } else { 16 };
         let q_hdg = (((((raw_hdg as i32) + q_step / 2) & 255) / q_step) * q_step) as i16;
@@ -3317,10 +3392,27 @@ impl Simulation {
                 && s.u_state[i] == STATE_ATTACK_MOVE
                 && !def.is_air
                 && dist_to_tgt <= 28;
+            // Hovering gunships/VTOLs & SEAD on Attack-Move halt at firing standoff so they pivot nose onto target!
+            let air_atk_standoff = can_fire_unit
+                && def.is_air
+                && s.u_state[i] == STATE_ATTACK_MOVE
+                && dist_to_tgt <= ((def.range_px * 86) / 100).max(48);
+            // Mech walkers with a target behind their ±90° waist arc halt on Attack-Move to pivot legs toward the threat!
+            let mech_rear_pivot = can_fire_unit
+                && Self::is_mech_walker(def)
+                && s.u_state[i] == STATE_ATTACK_MOVE
+                && tgt >= 0
+                && {
+                    let tu = tgt as usize;
+                    let a_t = atan2_256(s.u_y[tu] - s.u_y[i], s.u_x[tu] - s.u_x[i]);
+                    angle_diff_256(s.u_heading[i], a_t).abs() > 60
+                };
             let stop_to_fire = can_fire_pos
                 || (can_fire_unit && s.u_state[i] == STATE_ATTACK_MOVE && (def.move_class == MOVE_INFANTRY || is_indirect_arty))
                 || explicit_atk_standoff
                 || close_combat_halt
+                || air_atk_standoff
+                || mech_rear_pivot
                 || can_fire_bldg;
 
             // Flow-Field Driven Movement (garrisoned units stay put inside their building!)
@@ -3682,11 +3774,15 @@ impl Simulation {
                             let move_ang = atan2_256(s.u_vy[i], s.u_vx[i]);
                             let desired = if (s.u_order_flags[i] & FLAG_REVERSE) != 0 { (move_ang + 128) & 255 } else { move_ang };
                             let diff = angle_diff_256(s.u_heading[i], desired);
-                            if diff.abs() >= if wall_clipped { 10 } else { 5 } {
-                                let tr = if wall_clipped { 6 } else if def.move_class == MOVE_WALKER { 10 } else if def.front_armor >= 14 { 8 } else { 14 };
+                            if diff.abs() >= if wall_clipped { 10 } else { 3 } {
+                                let base_tr = Self::hull_turn_rate_256(def);
+                                let tr = if wall_clipped { (base_tr / 2).max(2) } else { base_tr };
                                 s.u_heading[i] = if diff > tr { (s.u_heading[i] + tr) & 255 }
                                     else if diff < -tr { (s.u_heading[i] - tr) & 255 }
                                     else { desired };
+                                if !Self::unit_has_independent_turret(def) {
+                                    s.u_turret_heading[i] = s.u_heading[i];
+                                }
                             }
                         }
 
@@ -3941,7 +4037,9 @@ impl Simulation {
                 }
             }
 
-            // Combat & Firing (direct fire, indirect artillery, smoke barrages & direct building demolition!)
+            // Combat & Firing (class-calibrated hull/turret turn rates & strict narrow field-of-fire gating!)
+            let has_turret = Self::unit_has_independent_turret(def);
+            let is_mech = Self::is_mech_walker(def);
             if can_fire {
                 let (aim_tx, aim_ty) = if can_fire_pos {
                     (s.u_fire_pos_x[i], s.u_fire_pos_y[i])
@@ -3953,33 +4051,62 @@ impl Simulation {
                     (bcx << FP_SHIFT, bcy << FP_SHIFT)
                 };
                 let aim_ang = atan2_256(aim_ty - s.u_y[i], aim_tx - s.u_x[i]);
-                // Smooth powered turret / mech torso traverse (eliminates instant 1-frame turret teleports!)
-                let t_diff = angle_diff_256(s.u_turret_heading[i], aim_ang);
-                if t_diff.abs() >= 3 {
-                    let tr_tur = if def.move_class == MOVE_WALKER { 14 } else if def.front_armor >= 14 { 12 } else { 18 };
-                    s.u_turret_heading[i] = if t_diff > tr_tur {
-                        (s.u_turret_heading[i] + tr_tur) & 255
-                    } else if t_diff < -tr_tur {
-                        (s.u_turret_heading[i] - tr_tur) & 255
-                    } else {
-                        aim_ang
-                    };
-                }
+
+                // 1. Stationary hull / infantry body / aircraft nose / walker legs turn toward target at true hull turn speed!
                 if s.u_vx[i] == 0 && s.u_vy[i] == 0 {
                     let diff = angle_diff_256(s.u_heading[i], aim_ang);
-                    if diff.abs() >= 5 {
-                        let tr = if def.move_class == MOVE_WALKER { 8 } else if def.front_armor >= 14 { 6 } else { 14 };
-                        s.u_heading[i] = if diff > tr { (s.u_heading[i] + tr) & 255 }
-                            else if diff < -tr { (s.u_heading[i] - tr) & 255 }
-                            else { aim_ang };
+                    if diff != 0 {
+                        let tr_hull = Self::hull_turn_rate_256(def);
+                        s.u_heading[i] = if diff > tr_hull {
+                            (s.u_heading[i] + tr_hull) & 255
+                        } else if diff < -tr_hull {
+                            (s.u_heading[i] - tr_hull) & 255
+                        } else {
+                            aim_ang
+                        };
                     }
                 }
 
-                // Wait until powered turret / mech torso finishes swinging onto target before releasing the shot!
-                let turret_aligned = def.is_air
-                    || def.move_class == MOVE_INFANTRY
-                    || is_indirect_arty
-                    || angle_diff_256(s.u_turret_heading[i], aim_ang).abs() <= 14;
+                // 2. Powered turret / mech torso traverse (respecting realistic ±90° waist stop on walkers!)
+                if has_turret {
+                    let tr_tur = Self::turret_turn_rate_256(def);
+                    if is_mech {
+                        // Mech upper torso smoothly slews within ±90° (±64) of legs without ever twisting 180° backwards!
+                        let cur_rel = angle_diff_256(s.u_heading[i], s.u_turret_heading[i]).clamp(-64, 64);
+                        let tgt_rel = angle_diff_256(s.u_heading[i], aim_ang).clamp(-64, 64);
+                        let r_diff = tgt_rel - cur_rel;
+                        let next_rel = if r_diff > tr_tur {
+                            cur_rel + tr_tur
+                        } else if r_diff < -tr_tur {
+                            cur_rel - tr_tur
+                        } else {
+                            tgt_rel
+                        };
+                        s.u_turret_heading[i] = (s.u_heading[i] + next_rel) & 255;
+                    } else {
+                        let t_diff = angle_diff_256(s.u_turret_heading[i], aim_ang);
+                        if t_diff != 0 {
+                            s.u_turret_heading[i] = if t_diff > tr_tur {
+                                (s.u_turret_heading[i] + tr_tur) & 255
+                            } else if t_diff < -tr_tur {
+                                (s.u_turret_heading[i] - tr_tur) & 255
+                            } else {
+                                aim_ang
+                            };
+                        }
+                    }
+                } else {
+                    s.u_turret_heading[i] = s.u_heading[i];
+                }
+
+                // 3. STRICT Field-of-Fire Gate: NO unit (infantry, tank, walker, artillery, or aircraft!)
+                //    may release a shot unless the target lies inside its narrow weapon firing cone!
+                //    (Only infantry garrisoned inside a multi-window building have 360° loophole fire.)
+                let garrisoned = s.u_state[i] == STATE_GARRISONED || s.u_garrison_bldg[i] >= 0;
+                let active_weapon_hdg = if has_turret { s.u_turret_heading[i] } else { s.u_heading[i] };
+                let fof_half = Self::weapon_firing_arc_half_256(def);
+                let weapon_in_arc = garrisoned
+                    || angle_diff_256(active_weapon_hdg, aim_ang).abs() <= fof_half;
 
                 if s.u_reload_timer[i] == 0 {
                     if s.u_aim_timer[i] == 0 {
@@ -3988,7 +4115,7 @@ impl Simulation {
                             aim_t = (aim_t * 85) / 100;
                         }
                         s.u_aim_timer[i] = aim_t.max(2) as i16;
-                    } else if turret_aligned {
+                    } else if weapon_in_arc {
                         s.u_aim_timer[i] -= 1;
                         if s.u_aim_timer[i] == 0 {
                             if can_fire_pos {
@@ -4010,19 +4137,33 @@ impl Simulation {
                 }
             } else {
                 s.u_aim_timer[i] = 0;
-                // When marching without an active target, smoothly swing turrets & mech torsos forward along hull/leg heading!
-                if !def.is_air && def.move_class != MOVE_INFANTRY && (s.u_vx[i] != 0 || s.u_vy[i] != 0) {
-                    let t_diff = angle_diff_256(s.u_turret_heading[i], s.u_heading[i]);
-                    if t_diff.abs() >= 4 {
-                        let tr_rec = if def.move_class == MOVE_WALKER { 10 } else { 12 };
-                        s.u_turret_heading[i] = if t_diff > tr_rec {
-                            (s.u_turret_heading[i] + tr_rec) & 255
-                        } else if t_diff < -tr_rec {
-                            (s.u_turret_heading[i] - tr_rec) & 255
+                // When marching without an active target, smoothly recenter turrets & mech torsos forward along hull/legs!
+                if has_turret && (s.u_vx[i] != 0 || s.u_vy[i] != 0) {
+                    let tr_rec = (Self::turret_turn_rate_256(def) * 3 / 4).max(3);
+                    if is_mech {
+                        let cur_rel = angle_diff_256(s.u_heading[i], s.u_turret_heading[i]).clamp(-64, 64);
+                        let next_rel = if cur_rel > tr_rec {
+                            cur_rel - tr_rec
+                        } else if cur_rel < -tr_rec {
+                            cur_rel + tr_rec
                         } else {
-                            s.u_heading[i]
+                            0
                         };
+                        s.u_turret_heading[i] = (s.u_heading[i] + next_rel) & 255;
+                    } else {
+                        let t_diff = angle_diff_256(s.u_turret_heading[i], s.u_heading[i]);
+                        if t_diff != 0 {
+                            s.u_turret_heading[i] = if t_diff > tr_rec {
+                                (s.u_turret_heading[i] + tr_rec) & 255
+                            } else if t_diff < -tr_rec {
+                                (s.u_turret_heading[i] - tr_rec) & 255
+                            } else {
+                                s.u_heading[i]
+                            };
+                        }
                     }
+                } else if !has_turret {
+                    s.u_turret_heading[i] = s.u_heading[i];
                 }
             }
         }
