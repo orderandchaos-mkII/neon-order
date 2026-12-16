@@ -404,9 +404,64 @@
   let armoryQuery = '';
   let selectedUnitId = units[7]?.id ?? units[0]?.id ?? 0;
 
+  const inspStage = $('#insp-stage');
+  const inspVideo = $('#insp-video');
+  const inspPlayBtn = $('#insp-play-btn');
+  const inspCloseBtn = $('#insp-close-btn');
+
+  function unitClipUrl(uid) {
+    return `assets/unit_clips/u${String(uid).padStart(3, '0')}.mp4`;
+  }
+
+  function stopInspectorVideo() {
+    if (!inspStage || !inspVideo) return;
+    if (inspStage.classList.contains('is-playing')) {
+      inspStage.classList.remove('is-playing');
+    }
+    try {
+      inspVideo.pause();
+      inspVideo.removeAttribute('src');
+      inspVideo.load();
+    } catch (_) {}
+  }
+
+  function playInspectorVideo(uid) {
+    if (!inspStage || !inspVideo) return;
+    const url = unitClipUrl(uid);
+    inspStage.classList.add('is-playing');
+    inspVideo.muted = false;
+    inspVideo.src = url;
+    inspVideo.currentTime = 0;
+    const p = inspVideo.play();
+    if (p && typeof p.catch === 'function') {
+      p.catch(() => {});
+    }
+  }
+
+  if (inspStage) {
+    inspStage.addEventListener('click', (e) => {
+      if (inspStage.classList.contains('is-playing')) return;
+      if (e.target && e.target.closest('#insp-close-btn')) return;
+      playInspectorVideo(selectedUnitId);
+    });
+  }
+  if (inspPlayBtn) {
+    inspPlayBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      playInspectorVideo(selectedUnitId);
+    });
+  }
+  if (inspCloseBtn) {
+    inspCloseBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      stopInspectorVideo();
+    });
+  }
+
   function renderInspector(u) {
     if (!u || !$('#insp-name')) return;
     selectedUnitId = u.id;
+    stopInspectorVideo();
     const facNames = { aegis: 'AEGIS', ferrum: 'FERRUM-9', chimera: 'CHIMERA' };
     const facCols = { aegis: 'var(--aegis)', ferrum: 'var(--ferrum)', chimera: 'var(--chimera)' };
     const col = facCols[u.fac] || 'var(--aegis)';

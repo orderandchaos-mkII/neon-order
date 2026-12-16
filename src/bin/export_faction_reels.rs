@@ -897,15 +897,15 @@ struct RawVideoPipe {
 }
 
 impl RawVideoPipe {
-    fn open(path: &Path) -> Self {
+    fn open_sized(path: &Path, w: usize, h: usize, crf: &str, preset: &str) -> Self {
         let mut child = ProcCommand::new("ffmpeg")
             .args([
                 "-y", "-loglevel", "error",
                 "-f", "rawvideo", "-pix_fmt", "rgb24",
-                "-s", &format!("{SIZE}x{SIZE}"),
+                "-s", &format!("{w}x{h}"),
                 "-r", &format!("{FPS}"),
                 "-i", "-",
-                "-c:v", "libx264", "-preset", "fast", "-crf", "15",
+                "-c:v", "libx264", "-preset", preset, "-crf", crf,
                 "-pix_fmt", "yuv420p",
                 path.to_str().unwrap(),
             ])
@@ -914,12 +914,16 @@ impl RawVideoPipe {
             .stderr(Stdio::inherit())
             .spawn()
             .expect("spawn ffmpeg raw video pipe");
-        let stdin = BufWriter::with_capacity(SIZE * SIZE * 3, child.stdin.take().unwrap());
+        let stdin = BufWriter::with_capacity(w * h * 3, child.stdin.take().unwrap());
         Self {
             child,
             stdin,
-            rgb: vec![0u8; SIZE * SIZE * 3],
+            rgb: vec![0u8; w * h * 3],
         }
+    }
+
+    fn open(path: &Path) -> Self {
+        Self::open_sized(path, SIZE, SIZE, "15", "fast")
     }
 
     fn push_fb(&mut self, fb: &[u32], brightness: f32) {
@@ -941,6 +945,8 @@ fn main() {
     let mut only_fac: Option<String> = None;
     let mut preview_cards_dir: Option<PathBuf> = None;
     let mut showreel_30s: Option<PathBuf> = None;
+    let mut unit_clips_dir: Option<PathBuf> = None;
+    let mut uid_range: (usize, usize) = (0, NUM_UNIT_TYPES);
 
     let mut ai = 1;
     while ai < args.len() {
@@ -949,11 +955,412 @@ fn main() {
             "--faction" => { ai += 1; only_fac = Some(args[ai].to_ascii_lowercase()); }
             "--preview-cards" => { ai += 1; preview_cards_dir = Some(PathBuf::from(&args[ai])); }
             "--showreel-30s" => { ai += 1; showreel_30s = Some(PathBuf::from(&args[ai])); }
+            "--unit-clips" => { ai += 1; unit_clips_dir = Some(PathBuf::from(&args[ai])); }
+            "--range" => {
+                ai += 1;
+                if let Some((a, b)) = args[ai].split_once("..") {
+                    let s = a.parse::<usize>().unwrap_or(0).min(NUM_UNIT_TYPES);
+                    let e = b.parse::<usize>().unwrap_or(NUM_UNIT_TYPES).min(NUM_UNIT_TYPES);
+                    uid_range = (s, e);
+                }
+            }
             _ => {}
         }
         ai += 1;
     }
     fs::create_dir_all(&out_dir).expect("create out_dir");
+
+    // === PER-UNIT CLICK-TO-PLAY MP4 CLIPS (512x512 @ 25fps, SOUND ONLY — RAIN + WEAPON SFX, NO MUSIC!) ===
+    if let Some(clips_dir) = unit_clips_dir {
+        fs::create_dir_all(&clips_dir).expect("create unit_clips_dir");
+        const CLIP_SZ: usize = 512;
+        const CLIP_FRAMES: usize = 105; // 4.20s @ 25 FPS (84 sim ticks)
+        const CLIP_TICKS: i32 = 86;
+
+        let mut u_renderer = PixelRenderer::with_size(760, 520);
+        u_renderer.set_clean_viewport(true);
+        u_renderer.show_launch_menu = false;
+        u_renderer.show_armory = false;
+        u_renderer.show_video_menu = false;
+        u_renderer.show_keys_overlay = false;
+        u_renderer.show_objectives = false;
+        u_renderer.fog_of_war = false;
+        u_renderer.zone_fill_on = false;
+        let u_fb_w = u_renderer.fb_w;
+        let u_fb_h = u_renderer.fb_h;
+        let u_cx0 = (u_fb_w.saturating_sub(CLIP_SZ)) / 2;
+        let u_cy0 = (u_fb_h.saturating_sub(CLIP_SZ)) / 2;
+        let mut u_crop = vec![0u32; CLIP_SZ * CLIP_SZ];
+        let u_disp = DisplaySettings { win_w: u_fb_w, win_h: u_fb_h, ..DisplaySettings::default() };
+        let empty_sel = BTreeSet::new();
+
+        let mut u_base: [Option<GameSession>; 3] = [None, None, None];
+        let mut u_cors: [Option<StageCorridor>; 6] = [None; 6];
+        for (si, st) in STAGES.iter().enumerate() {
+            let mi = st.map_id as usize;
+            if u_base[mi].is_none() {
+                let mut s = GameSession::new_on_map(st.seed, 0, st.map_id);
+                s.state.blue_ai = 0;
+                s.sim.enable_red_ai = false;
+                s.enqueue_command(Command::launch_battle());
+                s.step_live();
+                u_base[mi] = Some(s);
+            }
+            u_cors[si] = Some(find_scenic_corridor(u_base[mi].as_ref().unwrap(), *st));
+        }
+
+        let t_all = Instant::now();
+        let mut frame_audio = vec![0.0f32; SAMPLES_PER_FRAME * 2];
+        let mut audio_out: Vec<f32> = Vec::with_capacity((CLIP_FRAMES + 4) * SAMPLES_PER_FRAME * 2);
+
+        for uid in uid_range.0..uid_range.1 {
+            let def = &UNIT_DEFS[uid];
+            let sidx = assign_stage_idx(uid, def);
+            let st = STAGES[sidx];
+            let cor = u_cors[sidx].unwrap();
+
+            let mut sess = GameSession::new_on_map(st.seed, 0, st.map_id);
+            sess.state.blue_ai = 0;
+            sess.sim.enable_red_ai = false;
+            sess.enqueue_command(Command::launch_battle());
+            sess.step_live();
+            for i in 0..MAX_UNITS { sess.state.u_active[i] = 0; }
+            for i in 0..MAX_PROJ { sess.state.p_active[i] = 0; }
+            for i in 0..MAX_WRECKS { sess.state.w_active[i] = 0; }
+            u_renderer.clear_cosmetics();
+            u_renderer.rain_fx = true;
+
+            let is_inf = def.squad_size > 1;
+            let is_mech = matches!(def.chassis_kind, CHASSIS_MECH_STRIDER | CHASSIS_MECH_QUAD | CHASSIS_MECH_SPIDER);
+            let is_air = def.is_air;
+            let has_turret = u_renderer.atlas.unit_sheet(uid as u8).turret.is_some();
+            let can_fire = def.damage > 0 && def.range_px > 0 && !is_air;
+            let is_arty = (def.traits & TRAIT_INDIRECT_ARTY) != 0 || def.min_range_px > 0;
+            // Show close-range flamers/plasma/CQB targets cleanly in-frame from frame 0; longer-range targets off-frame!
+            let in_frame_tgt = can_fire && !is_arty && def.target_domain == TARGET_GROUND && def.range_px <= 195;
+
+            let hero_id = sess.state.spawn_unit(0, uid as u8, cor.start_wx << FP_SHIFT, cor.start_wy << FP_SHIFT, 1);
+            if hero_id < 0 { continue; }
+            let hi = hero_id as usize;
+            let init_heading: i16 = match (cor.dir_x, cor.dir_y) {
+                (1, 1) => 0,
+                (1, 0) => 224,
+                _ => 32,
+            };
+            let opp_heading: i16 = ((init_heading as i32 + 128) & 255) as i16;
+            sess.state.u_heading[hi] = init_heading;
+            sess.state.u_turret_heading[hi] = init_heading;
+
+            // Pre-place defending enemy target BEFORE frame 0 so ZERO enemy units ever pop/flash in!
+            let target_spec: Option<(i32, i32, u8)> = if can_fire {
+                let anchor_wx = cor.start_wx + cor.dir_x * 20;
+                let anchor_wy = cor.start_wy + cor.dir_y * 20;
+                let r_dist = if in_frame_tgt {
+                    86.min((def.range_px - 22).max(58))
+                } else if def.min_range_px > 0 {
+                    (def.min_range_px + 90).min(def.range_px - 16).max(220)
+                } else {
+                    ((def.range_px * 88) / 100).clamp(195, 260).min((def.range_px - 8).max(115))
+                };
+                let (dwx, dwy) = find_clear_target_pos(&sess.state, anchor_wx, anchor_wy, cor, r_dist, !is_arty);
+                let dt = match def.target_domain {
+                    TARGET_AIR => 4,
+                    TARGET_SEAD => 27,
+                    _ => if in_frame_tgt && def.faction != FACTION_FERRUM { 35 } else { UTYPE_BREACHER },
+                };
+                Some((dwx, dwy, dt))
+            } else {
+                None
+            };
+
+            let base_zoom: f32 = if is_inf { 4.00 } else if is_mech { 3.30 } else if is_air { 2.70 } else { 3.15 };
+
+            // Pre-probe steady tripod camera cleanly framing the entire 4.20s showcase!
+            let (tripod_wx, tripod_wy, zoom) = {
+                let mut probe = GameSession::new_on_map(st.seed, 0, st.map_id);
+                probe.state.blue_ai = 0;
+                probe.sim.enable_red_ai = false;
+                probe.enqueue_command(Command::launch_battle());
+                probe.step_live();
+                for i in 0..MAX_UNITS { probe.state.u_active[i] = 0; }
+                let pid = probe.state.spawn_unit(0, uid as u8, cor.start_wx << FP_SHIFT, cor.start_wy << FP_SHIFT, 1);
+                let pi = pid.max(0) as usize;
+                probe.state.u_heading[pi] = init_heading;
+                probe.state.u_turret_heading[pi] = init_heading;
+
+                let (mut min_ix, mut max_ix, mut min_iy, mut max_iy) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+                let (mut sum_wx, mut sum_wy, mut cnt) = (0.0f32, 0.0f32, 0.0f32);
+                let mut pdummy: i16 = -1;
+                if let Some((dwx, dwy, dt)) = target_spec {
+                    let did = probe.state.spawn_unit(1, dt, dwx << FP_SHIFT, dwy << FP_SHIFT, 1);
+                    if did >= 0 {
+                        let di = did as usize;
+                        probe.state.u_ammo[di] = 0;
+                        probe.state.u_hp[di] = 9999;
+                        probe.state.u_max_hp[di] = 9999;
+                        probe.state.u_spotted[di] = 3;
+                        probe.state.u_noise_timer[di] = 30;
+                        probe.state.u_heading[di] = opp_heading;
+                        probe.state.u_turret_heading[di] = opp_heading;
+                        pdummy = did;
+                        if in_frame_tgt {
+                            let dix = (dwx - dwy) as f32;
+                            let diy = ((dwx + dwy) as f32) * 0.5;
+                            min_ix = min_ix.min(dix); max_ix = max_ix.max(dix);
+                            min_iy = min_iy.min(diy); max_iy = max_iy.max(diy);
+                            sum_wx += (dwx as f32) * 24.0; sum_wy += (dwy as f32) * 24.0; cnt += 24.0;
+                        }
+                    }
+                }
+                if is_air {
+                    probe.enqueue_command(Command::move_units(
+                        0, vec![pid.max(0) as u16],
+                        (cor.start_wx + cor.dir_x * 68 + 16) << FP_SHIFT,
+                        (cor.start_wy + cor.dir_y * 68 - 12) << FP_SHIFT, 0,
+                    ));
+                } else {
+                    probe.enqueue_command(Command::move_units(0, vec![pid.max(0) as u16], cor.mid_wx << FP_SHIFT, cor.mid_wy << FP_SHIFT, 0));
+                }
+                for t in 0..CLIP_TICKS {
+                    if is_air && t == 30 {
+                        probe.enqueue_command(Command::move_units(
+                            0, vec![pid.max(0) as u16],
+                            (cor.start_wx + cor.dir_x * 26 - 24) << FP_SHIFT,
+                            (cor.start_wy + cor.dir_y * 26 + 34) << FP_SHIFT, 0,
+                        ));
+                    } else if is_air && t == 58 {
+                        probe.enqueue_command(Command::move_units(
+                            0, vec![pid.max(0) as u16],
+                            (cor.start_wx + cor.dir_x * 80) << FP_SHIFT,
+                            (cor.start_wy + cor.dir_y * 80) << FP_SHIFT, 0,
+                        ));
+                    }
+                    if t == 18 && pdummy >= 0 {
+                        if let Some((dwx, dwy, _)) = target_spec {
+                            if is_arty {
+                                probe.enqueue_command(Command::fire_pos(0, vec![pid.max(0) as u16], dwx << FP_SHIFT, dwy << FP_SHIFT, false));
+                            } else {
+                                probe.enqueue_command(Command::attack_unit(0, vec![pid.max(0) as u16], pdummy));
+                            }
+                        }
+                    }
+                    if !is_air && t == 62 {
+                        probe.enqueue_command(Command::move_units(0, vec![pid.max(0) as u16], cor.end_wx << FP_SHIFT, cor.end_wy << FP_SHIFT, 0));
+                    }
+                    if pdummy >= 0 {
+                        let di = pdummy as usize;
+                        probe.state.u_spotted[di] = 3;
+                        probe.state.u_noise_timer[di] = 30;
+                    }
+                    probe.step_live();
+                    if pdummy >= 0 {
+                        let di = pdummy as usize;
+                        probe.state.u_ammo[di] = 0;
+                        probe.state.u_hp[di] = 9999;
+                        probe.state.u_spotted[di] = 3;
+                    }
+                    let wx = (probe.state.u_x[pi] as f32) / ((1 << FP_SHIFT) as f32);
+                    let wy = (probe.state.u_y[pi] as f32) / ((1 << FP_SHIFT) as f32);
+                    let ix = wx - wy;
+                    let iy = (wx + wy) * 0.5;
+                    min_ix = min_ix.min(ix); max_ix = max_ix.max(ix);
+                    min_iy = min_iy.min(iy); max_iy = max_iy.max(iy);
+                    sum_wx += wx; sum_wy += wy; cnt += 1.0;
+                }
+                let span_x = (max_ix - min_ix).max(1.0);
+                let span_y = (max_iy - min_iy).max(1.0);
+                let max_allowed = (CLIP_SZ as f32) * if in_frame_tgt { 0.64 } else { 0.56 };
+                let min_z = if in_frame_tgt { 2.25 } else if is_air { 1.85 } else if can_fire && def.range_px < 175 { 3.10 } else { 2.35 };
+                let fit_z = (max_allowed / span_x).min(max_allowed / span_y).min(base_zoom).max(min_z);
+                let cwy = (sum_wy / cnt) - if is_air { 10.0 } else { 0.0 };
+                ((sum_wx / cnt).round() as i32, cwy.round() as i32, fit_z)
+            };
+
+            let mut dummy_id: i16 = -1;
+            if let Some((dwx, dwy, dt)) = target_spec {
+                let did = sess.state.spawn_unit(1, dt, dwx << FP_SHIFT, dwy << FP_SHIFT, 1);
+                if did >= 0 {
+                    let di = did as usize;
+                    sess.state.u_ammo[di] = 0;
+                    sess.state.u_hp[di] = 9999;
+                    sess.state.u_max_hp[di] = 9999;
+                    sess.state.u_spotted[di] = 3;
+                    sess.state.u_noise_timer[di] = 30;
+                    sess.state.u_heading[di] = opp_heading;
+                    sess.state.u_turret_heading[di] = opp_heading;
+                    dummy_id = did;
+                }
+            }
+            if is_air {
+                sess.enqueue_command(Command::move_units(
+                    0, vec![hero_id as u16],
+                    (cor.start_wx + cor.dir_x * 68 + 16) << FP_SHIFT,
+                    (cor.start_wy + cor.dir_y * 68 - 12) << FP_SHIFT, 0,
+                ));
+            } else {
+                sess.enqueue_command(Command::move_units(0, vec![hero_id as u16], cor.mid_wx << FP_SHIFT, cor.mid_wy << FP_SHIFT, 0));
+            }
+
+            u_renderer.set_zoom_instant(zoom);
+            u_renderer.center_camera_on_world(tripod_wx, tripod_wy);
+
+            let tmp_vid = PathBuf::from(format!("/tmp/neon_uclip_{uid:03}.mp4"));
+            let tmp_wav = PathBuf::from(format!("/tmp/neon_uclip_{uid:03}.wav"));
+            let out_mp4 = clips_dir.join(format!("u{uid:03}.mp4"));
+            let mut pipe = RawVideoPipe::open_sized(&tmp_vid, CLIP_SZ, CLIP_SZ, "24", "medium");
+
+            // Real game sound ONLY — stereo RainAmbience + frame-synced spatial weapon SFX, NO music!
+            let mut audio = SoundEngine::new(false);
+            audio.set_music_enabled(false);
+            audio.set_sfx_volume(1.12);
+            audio.set_rain_volume(0.92);
+            audio.set_rain_level(0.76);
+            let mut mixer = audio.create_offline_mixer(SR);
+            audio_out.clear();
+
+            let mut sim_ticks_done: i32 = 0;
+            let mut fx_steps_done: i32 = 0;
+            let mut engage_issued = false;
+            let mut exit_issued = false;
+            let mut shots_fired: usize = 0;
+
+            for f in 0..CLIP_FRAMES {
+                let sim_t = (f as f32) * (20.0 / FPS as f32);
+                let target_tick = sim_t.floor() as i32;
+                let alpha = sim_t - (target_tick as f32);
+
+                while sim_ticks_done < target_tick {
+                    if is_air && sim_ticks_done == 30 {
+                        sess.enqueue_command(Command::move_units(
+                            0, vec![hero_id as u16],
+                            (cor.start_wx + cor.dir_x * 26 - 24) << FP_SHIFT,
+                            (cor.start_wy + cor.dir_y * 26 + 34) << FP_SHIFT, 0,
+                        ));
+                    } else if is_air && sim_ticks_done == 58 {
+                        sess.enqueue_command(Command::move_units(
+                            0, vec![hero_id as u16],
+                            (cor.start_wx + cor.dir_x * 80) << FP_SHIFT,
+                            (cor.start_wy + cor.dir_y * 80) << FP_SHIFT, 0,
+                        ));
+                    }
+                    if sim_ticks_done == 18 && !engage_issued && dummy_id >= 0 {
+                        engage_issued = true;
+                        if let Some((dwx, dwy, _)) = target_spec {
+                            if is_arty {
+                                sess.enqueue_command(Command::fire_pos(0, vec![hero_id as u16], dwx << FP_SHIFT, dwy << FP_SHIFT, false));
+                            } else {
+                                sess.enqueue_command(Command::attack_unit(0, vec![hero_id as u16], dummy_id));
+                            }
+                        }
+                    }
+                    if !is_air && sim_ticks_done == 62 && !exit_issued {
+                        exit_issued = true;
+                        sess.enqueue_command(Command::move_units(0, vec![hero_id as u16], cor.end_wx << FP_SHIFT, cor.end_wy << FP_SHIFT, 0));
+                    }
+                    if dummy_id >= 0 {
+                        let di = dummy_id as usize;
+                        sess.state.u_spotted[di] = 3;
+                        sess.state.u_noise_timer[di] = 30;
+                    }
+                    sess.step_live();
+                    if dummy_id >= 0 {
+                        let di = dummy_id as usize;
+                        sess.state.u_ammo[di] = 0;
+                        sess.state.u_hp[di] = 9999;
+                        sess.state.u_spotted[di] = 3;
+                        if def.aim_ticks > 10 {
+                            sess.state.u_aim_timer[hi] = sess.state.u_aim_timer[hi].min(6);
+                            sess.state.u_reload_timer[hi] = sess.state.u_reload_timer[hi].min(13);
+                        }
+                    }
+                    if has_turret && (!can_fire || (!engage_issued && sim_ticks_done < 18)) {
+                        let base = sess.state.u_heading[hi] as f32;
+                        let u = (sim_ticks_done as f32) / 28.0;
+                        sess.state.u_turret_heading[hi] = ((base + (u * std::f32::consts::TAU).sin() * 44.0).round() as i32 & 255) as i16;
+                    }
+                    shots_fired += sess.sim.events[..sess.sim.ev_count].iter().filter(|e| e.kind == VEV_MUZZLE).count();
+                    u_renderer.ingest_events(&sess.sim, &sess.state);
+                    let r_ref = &u_renderer;
+                    audio.ingest_sim_events(
+                        &sess.sim,
+                        |wx, wy| r_ref.world_to_fb(wx, wy),
+                        r_ref.layout.view_w, r_ref.layout.view_h, r_ref.zoom, false,
+                    );
+                    sim_ticks_done += 1;
+                }
+
+                let target_fx = ((f as f32) * (60.0 / FPS as f32)).floor() as i32;
+                while fx_steps_done < target_fx {
+                    u_renderer.step_fx();
+                    fx_steps_done += 1;
+                }
+
+                u_renderer.render_alpha = alpha;
+                u_renderer.render(&sess, &empty_sel, false, 1.0, AudioHudState::default(), &u_disp);
+                for y in 0..CLIP_SZ {
+                    let src_row = (u_cy0 + y) * u_fb_w + u_cx0;
+                    u_crop[y * CLIP_SZ..(y + 1) * CLIP_SZ].copy_from_slice(&u_renderer.fb[src_row..src_row + CLIP_SZ]);
+                }
+                let bright = if f < 4 {
+                    (f as f32 + 1.0) / 4.0
+                } else if f + 4 >= CLIP_FRAMES {
+                    ((CLIP_FRAMES - f) as f32) / 4.0
+                } else {
+                    1.0
+                };
+                pipe.push_fb(&u_crop, bright);
+                mixer.render_interleaved(&mut frame_audio, 2);
+                audio_out.extend_from_slice(&frame_audio);
+            }
+            pipe.finish();
+
+            // Clean soft-limit & fade-in/out on sound-only WAV (rain + spatial weapon SFX, zero music!)
+            let n_sf = audio_out.len() / 2;
+            let fi_n = ((SR as f32) * 0.18) as usize;
+            let fo_n = ((SR as f32) * 0.35) as usize;
+            for s in 0..n_sf {
+                let mut g = 1.18f32;
+                if s < fi_n { g *= (s as f32) / (fi_n.max(1) as f32); }
+                if s + fo_n >= n_sf {
+                    let t = (n_sf.saturating_sub(s) as f32 / fo_n.max(1) as f32).clamp(0.0, 1.0);
+                    g *= t * t;
+                }
+                for ch in 0..2 {
+                    let x = audio_out[s * 2 + ch] * g;
+                    audio_out[s * 2 + ch] = if x.abs() > 0.85 { x.signum() * (0.85 + 0.10 * ((x.abs() - 0.85) * 4.0).tanh()) } else { x };
+                }
+            }
+            write_wav_stereo_16(&tmp_wav, &audio_out, SR);
+
+            let st_mux = ProcCommand::new("ffmpeg")
+                .args([
+                    "-y", "-loglevel", "error",
+                    "-i", tmp_vid.to_str().unwrap(),
+                    "-i", tmp_wav.to_str().unwrap(),
+                    "-map", "0:v", "-map", "1:a",
+                    "-c:v", "copy",
+                    "-c:a", "aac", "-b:a", "96k", "-ar", "44100",
+                    "-shortest",
+                    "-movflags", "+faststart",
+                    out_mp4.to_str().unwrap(),
+                ])
+                .status()
+                .expect("mux unit clip mp4");
+            assert!(st_mux.success(), "ffmpeg mux failed for u{uid:03}");
+            let _ = fs::remove_file(&tmp_vid);
+            let _ = fs::remove_file(&tmp_wav);
+
+            if (uid + 1 - uid_range.0) % 10 == 0 || uid + 1 == uid_range.1 {
+                let kb = fs::metadata(&out_mp4).map(|m| m.len() / 1024).unwrap_or(0);
+                println!(
+                    "  [UNIT-CLIPS] u{:03} ({:<22}) shots={:2} {:3} KB | elapsed {:.1}s",
+                    uid, def.name, shots_fired, kb, t_all.elapsed().as_secs_f32()
+                );
+            }
+        }
+        println!("[UNIT-CLIPS DONE] {}..{} in {:.1}s -> {}", uid_range.0, uid_range.1, t_all.elapsed().as_secs_f32(), clips_dir.display());
+        return;
+    }
 
     let render_w = SIZE.max(760);
     let render_h = SIZE.max(720);

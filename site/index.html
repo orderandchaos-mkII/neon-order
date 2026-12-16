@@ -351,16 +351,22 @@
         <div class="armory-grid-wrap">
           <div class="armory-count-bar">
             <span id="armory-count">LOADING FIELD DOSSIER...</span>
-            <span>SELECT ANY CHASSIS TO INSPECT BALLISTICS</span>
+            <span>SELECT ANY CHASSIS · CLICK STAGE TO WATCH LIVE CLIP</span>
           </div>
           <div class="unit-grid" id="unit-grid"></div>
         </div>
 
         <aside class="unit-inspector" aria-label="Unit Tactical Dossier">
-          <div class="insp-stage">
+          <div class="insp-stage" id="insp-stage" title="Click to play live in-game unit clip with sound">
             <span class="insp-corner tl" id="insp-fac">AEGIS // PAX-0</span>
             <span class="insp-corner tr" id="insp-cost">145 REQ</span>
             <img id="insp-sprite" src="assets/sprites/u007.png" alt="Selected Unit Sprite">
+            <video id="insp-video" class="insp-video" controls playsinline loop preload="none" aria-label="Unit live gameplay video clip"></video>
+            <button type="button" class="insp-play-btn" id="insp-play-btn" aria-label="Watch live unit clip with sound">
+              <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6,4 20,12 6,20"/></svg>
+              <span>WATCH CLIP</span>
+            </button>
+            <button type="button" class="insp-close-btn" id="insp-close-btn" aria-label="Return to unit sprite">✕ SPRITE</button>
             <span class="insp-corner bl" id="insp-tab">ARM // GND</span>
             <span class="insp-corner br" id="insp-deploy">MAIN (22%)</span>
           </div>
