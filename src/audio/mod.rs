@@ -17,6 +17,7 @@ pub mod mixer;
 pub mod music;
 pub mod rain;
 pub mod synth;
+pub mod voice;
 #[cfg(target_arch = "wasm32")]
 mod web_audio;
 
@@ -30,9 +31,10 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 #[cfg(not(target_arch = "wasm32"))]
 use cpal::{SampleFormat, Stream, StreamConfig};
 
-use crate::audio::mixer::{AudioShared, PlayCmd, RealtimeMixer};
+use crate::audio::mixer::{AudioShared, PlayCmd, RealtimeMixer, VoiceCmd};
 use crate::audio::music::{MusicBank, MusicTrack};
 use crate::audio::synth::{SfxId, SoundBank, SFX_COUNT, SFX_POLICIES};
+use crate::audio::voice::{VoiceBank, VoiceCue, VOICE_CATEGORIES, VOICE_POLICIES, VOICE_SLOTS};
 #[cfg(target_arch = "wasm32")]
 use crate::audio::web_audio::WebAudioEngine;
 use crate::engine::factions::UNIT_DEFS;
@@ -177,6 +179,11 @@ pub struct SoundEngine {
     pub backend_label: String,
     rng: u32,
     last_variant: [u8; SFX_COUNT],
+    last_voice_variant: [u8; VOICE_SLOTS],
+    last_voice_ms: [u64; VOICE_CATEGORIES],
+    last_routine_voice_ms: u64,
+    #[cfg(not(target_arch = "wasm32"))]
+    boot_instant: std::time::Instant,
     combat_heat: f32,
 }
 
@@ -189,7 +196,12 @@ impl SoundEngine {
         } else {
             MusicBank::empty()
         };
-        let shared = AudioShared::with_music(bank, music_bank);
+        let voice_bank = if enable_hardware {
+            VoiceBank::load()
+        } else {
+            VoiceBank::empty()
+        };
+        let shared = AudioShared::with_banks(bank, music_bank, voice_bank);
 
         #[cfg(not(target_arch = "wasm32"))]
         let (stream, label) = if enable_hardware {
@@ -219,7 +231,25 @@ impl SoundEngine {
             backend_label: label,
             rng: 0x51a7_c0de,
             last_variant: [255; SFX_COUNT],
+            last_voice_variant: [255; VOICE_SLOTS],
+            last_voice_ms: [0; VOICE_CATEGORIES],
+            last_routine_voice_ms: 0,
+            #[cfg(not(target_arch = "wasm32"))]
+            boot_instant: std::time::Instant::now(),
             combat_heat: 0.18,
+        }
+    }
+
+    #[inline]
+    fn now_ms(&self) -> u64 {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            // Offset by 60_000 so fresh startup never trips initial cooldown comparisons against 0
+            60_000 + self.boot_instant.elapsed().as_millis() as u64
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            60_000 + (js_sys::Date::now() as u64)
         }
     }
 
@@ -378,6 +408,71 @@ impl SoundEngine {
             }
         }
         self.shared.queue.push(cmd);
+    }
+
+    /// Play a faction-authentic corporate-AI tactical telemetry voice callout with
+    /// non-repeating round-robin variants, anti-spam cooldowns, and priority preemption.
+    pub fn play_voice(&mut self, faction: u8, cue: VoiceCue) {
+        if !self.shared.voice_bank.loaded {
+            return;
+        }
+        let cat = cue as usize;
+        let pol = VOICE_POLICIES[cat];
+        let now = self.now_ms();
+
+        // Enforce per-category cooldown AND global anti-spam cadence for routine order chatter (Select/Move/Attack/Spawn)
+        if now.saturating_sub(self.last_voice_ms[cat]) < pol.min_cooldown_ms as u64 {
+            return;
+        }
+        let is_routine = pol.priority <= 4;
+        if is_routine && now.saturating_sub(self.last_routine_voice_ms) < 1650 {
+            return;
+        }
+
+        let slot = VoiceBank::slot_index(faction, cue);
+        let count = self.shared.voice_bank.variant_count(slot);
+        if count == 0 {
+            return;
+        }
+        let prev = self.last_voice_variant[slot] as usize;
+        let pick = if count == 1 {
+            0
+        } else if prev < count {
+            let step = 1 + ((self.next_rand() as usize) % (count - 1));
+            (prev + step) % count
+        } else {
+            (self.next_rand() as usize) % count
+        };
+        self.last_voice_variant[slot] = pick as u8;
+        self.last_voice_ms[cat] = now;
+        if is_routine {
+            self.last_routine_voice_ms = now;
+        }
+
+        let cmd = VoiceCmd {
+            slot: slot as u8,
+            variant: pick as u8,
+            priority: pol.priority,
+            gain: pol.gain,
+        };
+        #[cfg(target_arch = "wasm32")]
+        {
+            if let Some(engine) = self.web_audio.borrow_mut().as_mut() {
+                engine.play_voice(&self.shared, cmd);
+                return;
+            }
+        }
+        self.shared.voice_queue.push(cmd);
+    }
+
+    pub fn set_voice_volume(&self, vol: f32) {
+        self.shared.voice_vol_bits.store(vol.clamp(0.0, 1.2).to_bits(), Ordering::Relaxed);
+        #[cfg(target_arch = "wasm32")]
+        self.sync_web_gains();
+    }
+
+    pub fn voice_volume(&self) -> f32 {
+        f32::from_bits(self.shared.voice_vol_bits.load(Ordering::Relaxed))
     }
 
     /// Spatial 2D playback given projected screen `(sx, sy)` relative to viewport `(vw, vh)` and zoom.

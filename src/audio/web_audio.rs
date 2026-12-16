@@ -28,10 +28,11 @@ use web_sys::{
     BiquadFilterNode, BiquadFilterType, DynamicsCompressorNode, GainNode,
 };
 
-use crate::audio::mixer::{AudioShared, PlayCmd, HDR_HIGH_PRIORITY};
+use crate::audio::mixer::{AudioShared, PlayCmd, VoiceCmd, HDR_HIGH_PRIORITY};
 use crate::audio::music::{MusicTrack, MUSIC_TRACK_COUNT};
 use crate::audio::rain::RainAmbience;
 use crate::audio::synth::{SFX_COUNT, SFX_POLICIES};
+use crate::audio::voice::VOICE_SLOTS;
 
 const MAX_WEB_SFX_VOICES: usize = 48;
 
@@ -52,12 +53,16 @@ pub(crate) struct WebAudioEngine {
     music_enable_gain: GainNode,
     sfx_bus_gain: GainNode,
     low_prio_sfx_gain: GainNode,
+    voice_bus_gain: GainNode,
     rain_bus_gain: GainNode,
     _compressor: DynamicsCompressorNode,
 
     music_buffers: [Option<AudioBuffer>; MUSIC_TRACK_COUNT],
     /// `[sfx_id][variant_idx]` — 3 pre-uploaded mono studio AudioBuffers per combat SFX!
     sfx_buffers: Vec<Vec<Option<AudioBuffer>>>,
+    /// `[slot][variant_idx]` — 69 pre-uploaded mono AI voice telemetry AudioBuffers!
+    voice_buffers: Vec<Vec<Option<AudioBuffer>>>,
+    active_voice: Option<(AudioBufferSourceNode, GainNode, u8, f64)>,
     _rain_source: Option<AudioBufferSourceNode>,
 
     current_music: Option<ActiveMusicTrack>,
@@ -70,6 +75,7 @@ pub(crate) struct WebAudioEngine {
     last_music_en_g: f32,
     last_music_bus_g: f32,
     last_sfx_bus_g: f32,
+    last_voice_bus_g: f32,
     last_rain_bus_g: f32,
 }
 
@@ -97,6 +103,7 @@ impl WebAudioEngine {
         let music_enable_gain = ctx.create_gain().map_err(|e| format!("music_enable_gain: {e:?}"))?;
         let sfx_bus_gain = ctx.create_gain().map_err(|e| format!("sfx_bus_gain: {e:?}"))?;
         let low_prio_sfx_gain = ctx.create_gain().map_err(|e| format!("low_prio_sfx_gain: {e:?}"))?;
+        let voice_bus_gain = ctx.create_gain().map_err(|e| format!("voice_bus_gain: {e:?}"))?;
         let rain_bus_gain = ctx.create_gain().map_err(|e| format!("rain_bus_gain: {e:?}"))?;
 
         master_gain
@@ -117,6 +124,9 @@ impl WebAudioEngine {
         sfx_bus_gain
             .connect_with_audio_node(&master_gain)
             .map_err(|e| format!("sfx->master: {e:?}"))?;
+        voice_bus_gain
+            .connect_with_audio_node(&master_gain)
+            .map_err(|e| format!("voice->master: {e:?}"))?;
         rain_bus_gain
             .connect_with_audio_node(&master_gain)
             .map_err(|e| format!("rain->master: {e:?}"))?;
@@ -127,6 +137,7 @@ impl WebAudioEngine {
         let music_on = shared.music_enabled.load(Ordering::Relaxed);
         let music_vol = f32::from_bits(shared.music_vol_bits.load(Ordering::Relaxed));
         let sfx_vol = f32::from_bits(shared.sfx_vol_bits.load(Ordering::Relaxed));
+        let voice_vol = f32::from_bits(shared.voice_vol_bits.load(Ordering::Relaxed));
         let rain_vol = f32::from_bits(shared.rain_vol_bits.load(Ordering::Relaxed));
         let rain_lvl = f32::from_bits(shared.rain_level_bits.load(Ordering::Relaxed));
         let target_track = MusicTrack::from_u8(shared.target_track.load(Ordering::Relaxed));
@@ -140,6 +151,7 @@ impl WebAudioEngine {
         music_enable_gain.gain().set_value(init_music_en);
         sfx_bus_gain.gain().set_value(sfx_vol);
         low_prio_sfx_gain.gain().set_value(1.0);
+        voice_bus_gain.gain().set_value(voice_vol);
         rain_bus_gain.gain().set_value(init_rain);
 
         // 1. Upload pre-decoded seamless stereo music loops into hardware AudioBuffers
@@ -182,6 +194,26 @@ impl WebAudioEngine {
             sfx_buffers.push(vars);
         }
 
+        // 2b. Upload all 69 pre-decoded mono AI voice telemetry AudioBuffers
+        let voice_sr = shared.voice_bank.sample_rate.max(8000) as f32;
+        let mut voice_buffers = Vec::with_capacity(VOICE_SLOTS);
+        for s in 0..VOICE_SLOTS {
+            let mut vars = Vec::new();
+            if let Some(slot_vars) = shared.voice_bank.slots.get(s) {
+                for pcm in slot_vars {
+                    if pcm.is_empty() {
+                        vars.push(None);
+                    } else if let Ok(ab) = ctx.create_buffer(1, pcm.len() as u32, voice_sr) {
+                        let _ = ab.copy_to_channel(pcm, 0);
+                        vars.push(Some(ab));
+                    } else {
+                        vars.push(None);
+                    }
+                }
+            }
+            voice_buffers.push(vars);
+        }
+
         // 3. Pre-bake a seamless 10-second stereo RainAmbience hardware loop (0% main-thread CPU!)
         let rain_source = Self::start_rain_loop(&ctx, sr as u32, &rain_bus_gain);
 
@@ -195,10 +227,13 @@ impl WebAudioEngine {
             music_enable_gain,
             sfx_bus_gain,
             low_prio_sfx_gain,
+            voice_bus_gain,
             rain_bus_gain,
             _compressor: compressor,
             music_buffers,
             sfx_buffers,
+            voice_buffers,
+            active_voice: None,
             _rain_source: rain_source,
             current_music: None,
             fading_music: Vec::new(),
@@ -209,6 +244,7 @@ impl WebAudioEngine {
             last_music_en_g: init_music_en,
             last_music_bus_g: music_vol,
             last_sfx_bus_g: sfx_vol,
+            last_voice_bus_g: voice_vol,
             last_rain_bus_g: init_rain,
         };
 
@@ -373,6 +409,7 @@ impl WebAudioEngine {
         let music_on = shared.music_enabled.load(Ordering::Relaxed);
         let music_vol = f32::from_bits(shared.music_vol_bits.load(Ordering::Relaxed));
         let sfx_vol = f32::from_bits(shared.sfx_vol_bits.load(Ordering::Relaxed));
+        let voice_vol = f32::from_bits(shared.voice_vol_bits.load(Ordering::Relaxed));
         let rain_vol = f32::from_bits(shared.rain_vol_bits.load(Ordering::Relaxed));
         let rain_lvl = f32::from_bits(shared.rain_level_bits.load(Ordering::Relaxed));
 
@@ -395,6 +432,10 @@ impl WebAudioEngine {
         if (sfx_vol - self.last_sfx_bus_g).abs() > 1e-4 {
             let _ = self.sfx_bus_gain.gain().set_target_at_time(sfx_vol, now, 0.03);
             self.last_sfx_bus_g = sfx_vol;
+        }
+        if (voice_vol - self.last_voice_bus_g).abs() > 1e-4 {
+            let _ = self.voice_bus_gain.gain().set_target_at_time(voice_vol, now, 0.03);
+            self.last_voice_bus_g = voice_vol;
         }
         if (tgt_rain - self.last_rain_bus_g).abs() > 1e-4 {
             let _ = self.rain_bus_gain.gain().set_target_at_time(tgt_rain, now, 0.14);
@@ -493,6 +534,60 @@ impl WebAudioEngine {
             let dur = ab.duration() / (pitch as f64);
             self.active_sfx_ends.push((idx, now + dur));
             shared.active_voices.store(self.active_sfx_ends.len() as u32, Ordering::Relaxed);
+        }
+    }
+
+    /// Single-channel hardware-threaded AI voice bus with priority preemption & music/chatter ducking.
+    pub(crate) fn play_voice(&mut self, shared: &Arc<AudioShared>, cmd: VoiceCmd) {
+        if shared.master_muted.load(Ordering::Relaxed) || !self.is_running() {
+            return;
+        }
+        let slot = cmd.slot as usize;
+        let Some(vars) = self.voice_buffers.get(slot) else { return; };
+        if vars.is_empty() {
+            return;
+        }
+        let Some(ab) = vars[(cmd.variant as usize) % vars.len()].as_ref() else { return; };
+
+        let now = self.ctx.current_time();
+        if let Some((old_src, old_gain, old_prio, old_end)) = self.active_voice.take() {
+            if now < old_end {
+                if cmd.priority <= old_prio {
+                    self.active_voice = Some((old_src, old_gain, old_prio, old_end));
+                    return;
+                }
+                let _ = old_gain.gain().cancel_scheduled_values(now);
+                let _ = old_gain.gain().set_value_at_time(old_gain.gain().value().max(0.001), now);
+                let _ = old_gain.gain().linear_ramp_to_value_at_time(0.0001, now + 0.018);
+                let sched: &AudioScheduledSourceNode = old_src.as_ref();
+                let _ = sched.stop_with_when(now + 0.022);
+            } else {
+                let _ = old_src.disconnect();
+                let _ = old_gain.disconnect();
+            }
+        }
+
+        let Ok(src) = self.ctx.create_buffer_source() else { return; };
+        let Ok(gain) = self.ctx.create_gain() else { return; };
+        src.set_buffer(Some(ab));
+        gain.gain().set_value(cmd.gain.clamp(0.0, 1.3));
+        if src.connect_with_audio_node(&gain).is_err() { return; }
+        if gain.connect_with_audio_node(&self.voice_bus_gain).is_err() { return; }
+
+        if src.start().is_ok() {
+            let dur = ab.duration();
+            // Smoothly dip music & low-priority chatter during AI speech so every word stays crisp!
+            let p_mus = self.music_duck_gain.gain();
+            let _ = p_mus.cancel_scheduled_values(now);
+            let _ = p_mus.set_target_at_time(0.66, now, 0.035);
+            let _ = p_mus.set_target_at_time(1.0, now + dur, 0.18);
+
+            let p_low = self.low_prio_sfx_gain.gain();
+            let _ = p_low.cancel_scheduled_values(now);
+            let _ = p_low.set_target_at_time(0.70, now, 0.025);
+            let _ = p_low.set_target_at_time(1.0, now + dur, 0.14);
+
+            self.active_voice = Some((src, gain, cmd.priority, now + dur));
         }
     }
 }

@@ -822,7 +822,7 @@
           throw new Error('WebAssembly is not supported in this browser.');
         }
 
-        const wasmUrl = new URL('./wasm/neon_order_bg.wasm?v=a5a2fa0', import.meta.url).href;
+        const wasmUrl = new URL('./wasm/neon_order_bg.wasm?v=voice1', import.meta.url).href;
         const packUrl = new URL('./wasm/unit_pack_3d.no3d', import.meta.url).href;
         const [wasmBytes, packBytes] = await fetchPairWithProgress(wasmUrl, packUrl);
 

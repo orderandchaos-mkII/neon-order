@@ -24,6 +24,7 @@ use winit::window::{Window, WindowId};
 
 use crate::audio::music::MusicTrack;
 use crate::audio::synth::SfxId;
+use crate::audio::voice::VoiceCue;
 use crate::audio::SoundEngine;
 use crate::engine::actions::{action_def, unit_supports_action, ActionId};
 use crate::engine::deck::save_army;
@@ -73,6 +74,11 @@ pub struct App {
     known_blue_units: [bool; MAX_UNITS],
     ai_deploy_auto_launch_ticks: i32,
     last_ai_vs_ai: bool,
+    voice_prev_phase: i32,
+    voice_prev_winner: i32,
+    voice_prev_sec_owner: [i32; NUM_SECTORS],
+    voice_prev_cv_hp: i32,
+    voice_prev_blue_losses: i32,
     #[cfg(target_arch = "wasm32")]
     web_canvas: Option<web_sys::HtmlCanvasElement>,
     #[cfg(target_arch = "wasm32")]
@@ -152,6 +158,11 @@ impl App {
             known_blue_units: [false; MAX_UNITS],
             ai_deploy_auto_launch_ticks: 0,
             last_ai_vs_ai: false,
+            voice_prev_phase: PHASE_DEPLOY,
+            voice_prev_winner: -1,
+            voice_prev_sec_owner: [-1; NUM_SECTORS],
+            voice_prev_cv_hp: 0,
+            voice_prev_blue_losses: 0,
             #[cfg(target_arch = "wasm32")]
             web_canvas: None,
             #[cfg(target_arch = "wasm32")]
@@ -390,6 +401,9 @@ impl App {
                 self.renderer.armory.set_launch_faction(team, fid);
                 self.sync_launch_preview(false);
                 self.audio.play_ui(SfxId::UiSelect);
+                if team == 0 {
+                    self.audio.play_voice(fid, VoiceCue::Select);
+                }
             }
             MenuAction::CycleTeamArmy(team, delta) => {
                 self.renderer.armory.cycle_launch_army(team, delta as isize);
@@ -732,6 +746,8 @@ impl App {
         self.active_formation = plt_form;
         self.renderer.active_formation = plt_form;
         self.audio.play_ui(SfxId::UiSelect);
+        let fac = self.player_voice_faction();
+        self.audio.play_voice(fac, VoiceCue::Select);
 
         let now = Instant::now();
         if matches!(self.last_group_key, Some((prev_slot, t)) if prev_slot == slot && now.duration_since(t) < Duration::from_millis(350)) {
@@ -998,6 +1014,9 @@ impl App {
                 if !matching.is_empty() {
                     self.session.enqueue_command(Command::action(0, id, matching, x_fp, y_fp, -1, 0));
                     self.audio.play_ui(SfxId::UiOrder);
+                    let fac = self.player_voice_faction();
+                    let cue = if matches!(id, ActionId::Phase | ActionId::Jetpack) { VoiceCue::Attack } else { VoiceCue::Move };
+                    self.audio.play_voice(fac, cue);
                 }
             }
             ActionId::FirePosHe | ActionId::FirePosSmoke => {
@@ -1010,6 +1029,8 @@ impl App {
                 if !arty_ids.is_empty() {
                     self.session.enqueue_command(Command::action(0, id, arty_ids, x_fp, y_fp, -1, 0));
                     self.audio.play_ui(SfxId::UiOrder);
+                    let fac = self.player_voice_faction();
+                    self.audio.play_voice(fac, if id == ActionId::FirePosSmoke { VoiceCue::Move } else { VoiceCue::Attack });
                     self.renderer.toast(
                         if id == ActionId::FirePosSmoke { "ARTY SMOKE BARRAGE FIRED!" } else { "ARTY FIRE POSITION ORDERED!" },
                         100,
@@ -1022,6 +1043,8 @@ impl App {
                     let flags = 1 | ((self.active_formation & 7) << 2);
                     self.session.enqueue_command(Command::move_formation(0, ids, x_fp, y_fp, -1, flags));
                     self.audio.play_ui(SfxId::UiOrder);
+                    let fac = self.player_voice_faction();
+                    self.audio.play_voice(fac, VoiceCue::Attack);
                 }
             }
             ActionId::Board => {
@@ -1161,6 +1184,8 @@ impl App {
                 }
             }
             self.audio.play_ui(SfxId::UiOrder);
+            let fac = self.player_voice_faction();
+            self.audio.play_voice(fac, VoiceCue::Move);
             return;
         }
 
@@ -1179,6 +1204,8 @@ impl App {
                 if !inf.is_empty() {
                     self.session.enqueue_command(Command::load(0, inf, friendly as i16));
                     self.audio.play_ui(SfxId::UiOrder);
+                    let fac = self.player_voice_faction();
+                    self.audio.play_voice(fac, VoiceCue::Move);
                     self.renderer.toast(format!("BOARDING {} ({}/{})", td.code, self.session.state.u_passenger_cnt[fi], td.transport_cap), 90);
                     return;
                 }
@@ -1187,19 +1214,23 @@ impl App {
 
         let enemy = self.pick_unit_at_fb(rel_fx, rel_fy, Some(1));
         let bldg = self.session.state.building_at_world(wx, wy);
+        let mut is_attack_order = false;
         if enemy >= 0 && self.session.state.u_garrison_bldg[enemy as usize] < 0 {
             self.session.enqueue_command(Command::attack_unit(0, ids, enemy as i16));
+            is_attack_order = true;
         } else if bldg >= 0 {
             let hb = bldg as usize;
             let has_inf = self.selected.iter().any(|&u| UNIT_DEFS[self.session.state.u_type[u] as usize].can_garrison);
             let force_demolish = self.is_alt_held();
             if self.session.state.b_team[hb] == 1 || force_demolish || !has_inf {
                 self.session.enqueue_command(Command::attack_building(0, ids, bldg));
+                is_attack_order = true;
             } else {
                 self.session.enqueue_command(Command::garrison(0, ids, bldg));
             }
         } else if enemy >= 0 {
             self.session.enqueue_command(Command::attack_unit(0, ids, enemy as i16));
+            is_attack_order = true;
         } else if self.is_alt_held() && !is_deploy {
             let arty_ids: Vec<u16> = ids.iter()
                 .copied()
@@ -1209,6 +1240,7 @@ impl App {
                 let smoke = self.is_shift_held();
                 self.session.enqueue_command(Command::fire_pos(0, arty_ids, wx << FP_SHIFT, wy << FP_SHIFT, smoke));
                 self.renderer.toast(if smoke { "ARTY SMOKE BARRAGE ORDERED!" } else { "ARTY FIRE POSITION ORDERED!" }, 100);
+                is_attack_order = !smoke;
             } else {
                 let mut flags = form_bits;
                 if self.is_shift_held() { flags |= 1; }
@@ -1231,6 +1263,8 @@ impl App {
             self.session.enqueue_command(Command::move_formation(0, ids, wx << FP_SHIFT, wy << FP_SHIFT, -1, flags));
         }
         self.audio.play_ui(SfxId::UiOrder);
+        let fac = self.player_voice_faction();
+        self.audio.play_voice(fac, if is_attack_order { VoiceCue::Attack } else { VoiceCue::Move });
     }
 
     fn apply_display_settings(&mut self) {
@@ -1254,12 +1288,88 @@ impl App {
         self.apply_display_settings();
     }
 
+    #[inline]
+    fn player_voice_faction(&self) -> u8 {
+        self.session.state.team_faction_id(0)
+    }
+
+    fn compute_blue_cv_hp(&self) -> i32 {
+        let s = &*self.session.state;
+        let mut hp = 0i32;
+        for i in 0..MAX_UNITS {
+            if s.u_active[i] != 0 && s.u_team[i] == 0 {
+                let ut = s.u_type[i] as usize;
+                if ut < UNIT_DEFS.len() && UNIT_DEFS[ut].is_command {
+                    hp += (s.u_hp[i].max(0)) as i32;
+                }
+            }
+        }
+        hp
+    }
+
+    fn reset_voice_telemetry(&mut self) {
+        self.voice_prev_phase = self.session.state.phase;
+        self.voice_prev_winner = self.session.state.winner;
+        self.voice_prev_sec_owner = self.session.state.sec_owner;
+        self.voice_prev_cv_hp = self.compute_blue_cv_hp();
+        self.voice_prev_blue_losses = self.session.state.kills[1];
+    }
+
+    /// GGPO-safe live battlefield state-diff watcher firing lore-backed AI telemetry alerts.
+    fn update_voice_telemetry(&mut self, fast_forward: bool) {
+        if fast_forward || self.session.mode != SessionMode::Live {
+            return;
+        }
+        let s = &*self.session.state;
+        let fac = s.team_faction_id(0);
+
+        let cur_phase = s.phase;
+        let cur_winner = s.winner;
+        let cur_sec = s.sec_owner;
+        let cur_cv_hp = self.compute_blue_cv_hp();
+        let cur_losses = s.kills[1];
+
+        if self.voice_prev_winner == -1 && cur_winner != -1 {
+            self.audio.play_voice(fac, if cur_winner == 0 { VoiceCue::Victory } else { VoiceCue::Defeat });
+        } else if self.voice_prev_phase == PHASE_DEPLOY && cur_phase == PHASE_BATTLE {
+            self.audio.play_voice(fac, VoiceCue::BattleStart);
+        } else if cur_phase == PHASE_BATTLE {
+            if cur_cv_hp < self.voice_prev_cv_hp && self.voice_prev_cv_hp > 0 {
+                self.audio.play_voice(fac, VoiceCue::CvAlert);
+            } else {
+                let mut gained = false;
+                let mut lost = false;
+                for idx in 0..NUM_SECTORS {
+                    if self.voice_prev_sec_owner[idx] != 0 && cur_sec[idx] == 0 {
+                        gained = true;
+                    } else if self.voice_prev_sec_owner[idx] == 0 && cur_sec[idx] != 0 {
+                        lost = true;
+                    }
+                }
+                if lost {
+                    self.audio.play_voice(fac, VoiceCue::SectorLost);
+                } else if gained {
+                    self.audio.play_voice(fac, VoiceCue::SectorCaptured);
+                } else if cur_losses > self.voice_prev_blue_losses {
+                    self.audio.play_voice(fac, VoiceCue::UnitLost);
+                }
+            }
+        }
+
+        self.voice_prev_phase = cur_phase;
+        self.voice_prev_winner = cur_winner;
+        self.voice_prev_sec_owner = cur_sec;
+        self.voice_prev_cv_hp = cur_cv_hp;
+        self.voice_prev_blue_losses = cur_losses;
+    }
+
     fn sync_launch_preview(&mut self, reset_cam: bool) {
         let map_id = self.renderer.selected_map_id;
         let ai_diff = self.renderer.selected_ai_diff;
         let blue_deck = self.renderer.armory.launch_deck_for(0);
         let red_deck = self.renderer.armory.launch_deck_for(1);
         self.session.init_custom_match_with_diff(0x51a7_c0de, 1, map_id, blue_deck, red_deck, ai_diff);
+        self.reset_voice_telemetry();
         self.renderer.clear_cosmetics();
         self.renderer.fog_of_war = false; // Show full map cleanly in launch menu preview
         if reset_cam {
@@ -1299,6 +1409,7 @@ impl App {
 
         // Single Unified Game Mode: WARNO Conquest Skirmish (Pre-Battle Paced Deploy -> Live Conquest to 2,000 VP!)
         self.session.init_custom_match_with_diff(seed, 1, map_id, blue_deck, red_deck, ai_diff);
+        self.reset_voice_telemetry();
         // Paced AI deployment: 5 ticks (0.25s) per placement beat (~4.5s total, Blue & Red staggered by 0.125s!)
         self.session.enqueue_command(Command::set_deploy_pace(5));
         if ai_vs_ai {
@@ -1756,6 +1867,7 @@ impl App {
                         z,
                         fast_fwd,
                     );
+                    self.update_voice_telemetry(fast_fwd);
                 } else {
                     self.paused = true;
                     break;
@@ -2121,14 +2233,20 @@ impl ApplicationHandler for App {
                                 AbilityMode::Spawn(ut) => {
                                     self.session.enqueue_command(Command::spawn(0, ut, x_fp, y_fp));
                                     self.audio.play_ui(SfxId::UiSpawn);
+                                    let fac = self.player_voice_faction();
+                                    self.audio.play_voice(fac, VoiceCue::Spawn);
                                 }
                                 AbilityMode::SpawnCard(card_slot) => {
                                     self.session.enqueue_command(Command::spawn_card(0, card_slot, x_fp, y_fp));
                                     self.audio.play_ui(SfxId::UiSpawn);
+                                    let fac = self.player_voice_faction();
+                                    self.audio.play_voice(fac, VoiceCue::Spawn);
                                 }
                                 AbilityMode::SpawnPlatoon(plt) => {
                                     self.session.enqueue_command(Command::spawn_platoon(0, plt, x_fp, y_fp));
                                     self.audio.play_ui(SfxId::UiSpawn);
+                                    let fac = self.player_voice_faction();
+                                    self.audio.play_voice(fac, VoiceCue::Spawn);
                                     self.renderer.toast(
                                         format!("PLATOON [{}] REINFORCEMENT WAVE INBOUND!", platoon_key_label(plt)),
                                         120,
@@ -2157,6 +2275,8 @@ impl ApplicationHandler for App {
                                 let hit = self.pick_unit_at_fb(fx, fy, Some(0));
                                 if hit >= 0 {
                                     self.audio.play_ui(SfxId::UiSelect);
+                                    let fac = self.player_voice_faction();
+                                    self.audio.play_voice(fac, VoiceCue::Select);
                                     let now = Instant::now();
                                     if hit == self.last_click_unit && now.duration_since(self.last_click_time) < Duration::from_millis(350) {
                                         let ut = self.session.state.u_type[hit as usize];
@@ -2186,6 +2306,8 @@ impl ApplicationHandler for App {
                                         }
                                         if found > 0 {
                                             self.audio.play_ui(SfxId::UiSelect);
+                                            let fac = self.player_voice_faction();
+                                            self.audio.play_voice(fac, VoiceCue::Select);
                                         }
                                     }
                                 }
@@ -2207,7 +2329,11 @@ impl ApplicationHandler for App {
                                         picked += 1;
                                     }
                                 }
-                                if picked > 0 { self.audio.play_ui(SfxId::UiSelect); }
+                                if picked > 0 {
+                                    self.audio.play_ui(SfxId::UiSelect);
+                                    let fac = self.player_voice_faction();
+                                    self.audio.play_voice(fac, VoiceCue::Select);
+                                }
                             }
                         }
                     }
